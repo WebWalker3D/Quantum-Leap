@@ -1,0 +1,257 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
+import errno
+import hashlib
+import io
+from pathlib import Path
+import socket
+import struct
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import call, patch
+
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+
+from quantum_leap import carriers, cli, transport, wire
+
+
+SOURCE = "192.0.2.40"
+PAYLOAD = wire.packet(wire.PROBE, bytes(16), bytes(40))
+
+
+def ipv4(payload, protocol=253, options=b"", flags_and_offset=0):
+    header = struct.pack(
+        "!BBHHHBBH4s4s",
+        0x45 + len(options) // 4, 0, 20 + len(options) + len(payload), 0,
+        flags_and_offset, 64, protocol, 0, socket.inet_aton(SOURCE),
+        socket.inet_aton("192.0.2.41"),
+    ) + options
+    return header + payload
+
+
+class CarrierValidationTests(unittest.TestCase):
+    def test_direct_demo_rejects_invalid_carrier_without_opening_socket(self):
+        with (patch.object(carriers.socket, "socket") as create_socket,
+              redirect_stdout(io.StringIO()) as output):
+            for carrier, protocol in (("raw_ipv4", 253), ("udp", 253), ("raw-ip", None),
+                                      ("raw-ip", 253.0), ("raw-ip", 17)):
+                with self.subTest(carrier=carrier, protocol=protocol), self.assertRaises(ValueError):
+                    cli.demo(carrier, protocol)
+            create_socket.assert_not_called()
+            self.assertEqual(output.getvalue(), "")
+
+    def test_zero_port_belongs_to_the_native_carrier(self):
+        endpoints = [(SOURCE, 0), (SOURCE, 2048)]
+        for medium, expected in ((socket.SOCK_DGRAM, endpoints[1]), (socket.SOCK_RAW, endpoints[0])):
+            with self.subTest(medium=medium), patch.object(carriers.socket, "socket") as factory:
+                sock = factory.return_value
+                sock.type = medium
+                sock.recvfrom.side_effect = [(PAYLOAD, addr) for addr in endpoints]
+                addr, *_ = transport.read_packet(sock, transport.deadline(1))
+                self.assertEqual(addr, expected)
+
+
+class RawIPUnitTests(unittest.TestCase):
+    def setUp(self):
+        self.create_socket = self.enterContext(patch.object(carriers.socket, "socket"))
+        self.kernel = self.create_socket.return_value
+        self.kernel.gettimeout.return_value = None
+
+    def test_protocol_and_direct_payload(self):
+        self.kernel.sendto.return_value = len(PAYLOAD)
+        self.kernel.getsockname.return_value = ("127.0.0.1", 254)
+        with carriers.raw_ip(254) as raw:
+            raw.bind(("127.0.0.1", 0))
+            self.assertEqual(raw.getsockname(), ("127.0.0.1", 0))
+            self.assertEqual(raw.sendto(PAYLOAD, (SOURCE, 0)), len(PAYLOAD))
+        self.create_socket.assert_called_once_with(socket.AF_INET, socket.SOCK_RAW, 254)
+        self.kernel.bind.assert_called_once_with(("127.0.0.1", 0))
+        self.kernel.sendto.assert_called_once_with(PAYLOAD, (SOURCE, 0))
+        self.kernel.setsockopt.assert_not_called()
+        self.kernel.close.assert_called_once_with()
+
+    def test_invalid_protocol_rejected_before_socket_creation(self):
+        for protocol in (None, 6, 17, 255, 253.0, "253"):
+            with self.subTest(protocol=protocol), self.assertRaisesRegex(ValueError, "253 or 254"):
+                carriers.raw_ip(protocol)
+        self.create_socket.assert_not_called()
+
+    def test_port_rejected_and_socket_closed_on_bind_error(self):
+        with self.assertRaisesRegex(ValueError, "port zero"), carriers.raw_ip(253) as raw:
+            raw.bind(("127.0.0.1", 1))
+        self.kernel.bind.assert_not_called()
+        self.kernel.close.assert_called_once_with()
+        with carriers.raw_ip(253) as raw:
+            with self.assertRaisesRegex(ValueError, "port zero"):
+                raw.sendto(PAYLOAD, (SOURCE, 1))
+        self.kernel.sendto.assert_not_called()
+
+    def test_permission_error_identifies_raw_privilege(self):
+        self.create_socket.side_effect = PermissionError(errno.EPERM, "Operation not permitted")
+        with self.assertRaisesRegex(PermissionError, "CAP_NET_RAW"):
+            carriers.raw_ip(253)
+        self.create_socket.assert_called_once_with(socket.AF_INET, socket.SOCK_RAW, 253)
+
+    def test_ipv4_options_and_dont_fragment_with_maximum_payload(self):
+        payload = wire.packet(wire.RECORD, bytes(16), bytes(wire.MAX_UDP - wire.HEADER.size))
+        packet = ipv4(payload, protocol=254, options=b"\x01" * 40, flags_and_offset=0x4000)
+        self.kernel.recvfrom.return_value = (packet, (SOURCE, 254))
+        with carriers.raw_ip(254) as raw:
+            self.assertEqual(raw.recvfrom(65535), (payload, (SOURCE, 0)))
+        self.kernel.recvfrom.assert_called_once_with(1261)
+
+    def test_bad_packets_are_filtered(self):
+        valid = ipv4(PAYLOAD)
+        malformed = {
+            "truncated IPv4 header": valid[:19],
+            "truncated payload": valid[:-1],
+            "IPv4 length smaller than actual": valid + b"x",
+            "IPv4 version": b"\x65" + valid[1:],
+            "IHL below minimum": b"\x44" + valid[1:],
+            "IHL above total length": b"\x4f" + ipv4(b"")[1:],
+            "wrong protocol": ipv4(PAYLOAD, protocol=254),
+            "more fragments flag": ipv4(PAYLOAD, flags_and_offset=0x2000),
+            "fragment offset": ipv4(PAYLOAD, flags_and_offset=1),
+            "reserved flag": ipv4(PAYLOAD, flags_and_offset=0x8000),
+            "oversized payload": ipv4(PAYLOAD.ljust(wire.MAX_UDP + 1, b"\0")),
+            "wrong magic": ipv4(b"NOPE" + PAYLOAD[4:]),
+            "wrong QLP1 version": ipv4(PAYLOAD[:4] + b"\x02" + PAYLOAD[5:]),
+            "truncated QLP1 header": ipv4(b"QLP1"),
+        }
+        for label, junk in malformed.items():
+            with self.subTest(label=label), carriers.raw_ip(253) as raw:
+                self.kernel.recvfrom.reset_mock()
+                self.kernel.recvfrom.side_effect = [(junk, (SOURCE, 0)), (valid, (SOURCE, 0))]
+                self.assertEqual(raw.recvfrom(65535), (PAYLOAD, (SOURCE, 0)))
+                self.assertEqual(self.kernel.recvfrom.call_count, 2)
+
+    def test_timeout_spans_entire_filtering_loop(self):
+        now = 100.
+        junk = ipv4(b"junk")
+        self.kernel.gettimeout.return_value = 1.
+
+        def receive(_size):
+            nonlocal now
+            now += .25
+            return junk, (SOURCE, 0)
+
+        self.kernel.recvfrom.side_effect = receive
+        with patch.object(carriers.time, "monotonic", lambda: now), carriers.raw_ip(253) as raw:
+            with self.assertRaises(TimeoutError):
+                raw.recvfrom(65535)
+        self.assertEqual(self.kernel.recvfrom.call_count, 4)
+        self.assertEqual(self.kernel.settimeout.call_args_list,
+                         [call(1.), call(.75), call(.5), call(.25), call(1.)])
+
+    def test_nonblocking_junk_does_not_keep_reading(self):
+        self.kernel.gettimeout.return_value = 0.
+        self.kernel.recvfrom.return_value = (ipv4(b"junk"), (SOURCE, 0))
+        with carriers.raw_ip(253) as raw, self.assertRaises(BlockingIOError):
+            raw.recvfrom(65535)
+        self.assertEqual(self.kernel.recvfrom.call_count, 1)
+        self.kernel.settimeout.assert_not_called()
+
+
+class CarrierLoopbackTests(unittest.TestCase):
+    def transfer(self, receiver, sender):
+        client, server = MLDSA65PrivateKey.generate(), MLDSA65PrivateKey.generate()
+        payload = b"loopback through the selected carrier" * 90
+        delivered = []
+        receiver.bind(("127.0.0.1", 0))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            accepting = pool.submit(
+                transport.receive, receiver, server, client.public_key(), delivered.append, 5
+            )
+            digest = transport.send(sender, receiver.getsockname(), client, server.public_key(),
+                                    payload, 5)
+            self.assertEqual(accepting.result(), digest)
+        self.assertEqual(delivered, [payload])
+        self.assertEqual(digest, hashlib.sha256(payload).digest())
+
+    def test_udp_loopback(self):
+        with carriers.udp() as receiver, carriers.udp() as sender:
+            self.transfer(receiver, sender)
+
+    def test_raw_ip_loopback(self):
+        try:
+            receiver = self.enterContext(carriers.raw_ip(253))
+            sender = self.enterContext(carriers.raw_ip(253))
+        except PermissionError as exc:
+            self.skipTest(f"raw loopback requires CAP_NET_RAW or equivalent privileges ({exc})")
+        self.transfer(receiver, sender)
+
+
+class CarrierCLITests(unittest.TestCase):
+    def test_invalid_carrier_options(self):
+        send = ["send", "--host", "127.0.0.1", "--input", "payload",
+                "--identity", "sender.key", "--peer", "receiver.pub"]
+        receive = ["receive", "--output", "payload", "--identity", "receiver.key",
+                   "--peer", "sender.pub"]
+        raw = ["--carrier", "raw-ip", "--ip-protocol", "253"]
+        cases = [
+            (["demo", "--carrier", "raw-ip"], "--ip-protocol is required"),
+            (["demo", "--ip-protocol", "254"], "--ip-protocol requires --carrier raw-ip"),
+            (["demo", "--carrier", "raw-ip", "--ip-protocol", "17"], "invalid choice"),
+            (send, "--port is required"),
+            (receive, "--port is required"),
+            (send + raw + ["--port", "0"], "--port cannot be used"),
+            (receive + raw + ["--port", "0"], "--port cannot be used"),
+            (send + ["--port", "53", "--local-ip", "127.0.0.1"], "--local-ip requires"),
+        ]
+        for args, message in cases:
+            stderr = io.StringIO()
+            with self.subTest(args=args), redirect_stderr(stderr), self.assertRaises(SystemExit) as exc:
+                cli.main(args)
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn(message, stderr.getvalue())
+
+    def test_raw_send_and_receive_use_port_zero(self):
+        local = "127.0.0.1"
+        payload = b"raw CLI carrier"
+        digest = hashlib.sha256(payload).digest()
+        identity, peer = MLDSA65PrivateKey.generate(), MLDSA65PrivateKey.generate().public_key()
+        options = ["--carrier", "raw-ip", "--ip-protocol", "254",
+                   "--identity", "identity.key", "--peer", "peer.pub"]
+
+        def receive(_sock, _identity, _peer, deliver, _timeout):
+            deliver(payload)
+            return digest
+
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(carriers, "raw_ip") as raw_ip,
+            patch.object(cli, "read_limit") as read_limit,
+            patch.object(transport, "send", return_value=digest) as send,
+            patch.object(transport, "receive", side_effect=receive) as accept,
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            sock = raw_ip.return_value.__enter__.return_value
+            output = Path(directory, "output")
+            read_limit.side_effect = [
+                identity.private_bytes_raw(), peer.public_bytes_raw(), payload,
+                identity.private_bytes_raw(), peer.public_bytes_raw(),
+            ]
+            self.assertEqual(cli.main(["send", "--host", local, "--local-ip", local,
+                                       "--input", "input"] + options), 0)
+            self.assertEqual(cli.main(["receive", "--bind", local, "--output", str(output)]
+                                      + options), 0)
+            self.assertEqual(output.read_bytes(), payload)
+        self.assertEqual(raw_ip.call_args_list, [call(254), call(254)])
+        self.assertEqual(sock.bind.call_args_list, [call((local, 0)), call((local, 0))])
+        self.assertEqual(send.call_args.args[:2], (sock, (local, 0)))
+        self.assertEqual(send.call_args.args[4], payload)
+        self.assertIs(accept.call_args.args[0], sock)
+        self.assertIn("Listening on 127.0.0.1 (raw IPv4 protocol 254)", stdout.getvalue())
+
+    def test_raw_denial_is_reported_without_udp_fallback(self):
+        with (
+            patch.object(carriers.socket, "socket") as create_socket,
+            patch.object(carriers, "udp") as udp,
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            create_socket.side_effect = PermissionError(errno.EPERM, "Operation not permitted")
+            result = cli.main(["demo", "--carrier", "raw-ip", "--ip-protocol", "254"])
+        self.assertEqual(result, 1)
+        self.assertIn("CAP_NET_RAW", stderr.getvalue())
+        create_socket.assert_called_once_with(socket.AF_INET, socket.SOCK_RAW, 254)
+        udp.assert_not_called()

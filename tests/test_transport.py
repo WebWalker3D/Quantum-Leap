@@ -1,0 +1,395 @@
+from concurrent.futures import ThreadPoolExecutor
+import errno
+import hashlib
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+from quantum_leap import cli, crypto, transport as t, wire as w
+
+
+class TransportTests(unittest.TestCase):
+    def setUp(self):
+        self.client = MLDSA65PrivateKey.generate()
+        self.server = MLDSA65PrivateKey.generate()
+
+    def test_cookie_binding(self):
+        key, sid, addr = bytes(32), bytes(16), ('127.0.0.1', 12345)
+        c = t.cookie(key, sid, addr, 100)
+        self.assertTrue(t.valid_cookie(key, sid, addr, c, 110))
+        for wrong_sid, wrong_addr, timestamp in ((sid, addr, 140), (sid, addr, 99),
+                      (os.urandom(16), addr, 105), (sid, ('127.0.0.1', 1), 105)):
+            self.assertFalse(t.valid_cookie(key, wrong_sid, wrong_addr, c, timestamp))
+
+    def test_absent_peer(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as absent, t.udp() as client:
+            absent.bind(('127.0.0.1', 0))
+            start = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                t.send(client, absent.getsockname(), self.client, self.server.public_key(), b'x', .15)
+            self.assertLess(time.monotonic() - start, 1)
+
+    def test_loopback(self):
+        self.transfer(os.urandom(5000))
+
+    def test_empty(self):
+        self.transfer(b'')
+
+    def test_unreachable_probe_reply_leaves_admission_available(self):
+        attempts = []
+        def wrap(sock, role):
+            if role != 'server':
+                return sock
+            wrapped = Mock(wraps=sock)
+            pending = []
+            def recvfrom(size):
+                if pending:
+                    raise pending.pop()
+                return sock.recvfrom(size)
+            def sendto(data, addr):
+                if w.parse(data)[0] == w.RETRY:
+                    attempts.append(addr)
+                    if len(attempts) == 1:
+                        pending.append(ConnectionRefusedError(errno.ECONNREFUSED, "simulated late ICMP error"))
+                        raise OSError(errno.EHOSTUNREACH, "simulated unavailable endpoint")
+                return sock.sendto(data, addr)
+            wrapped.recvfrom.side_effect = recvfrom
+            wrapped.sendto.side_effect = sendto
+            return wrapped
+        self.transfer(b"next reachable probe", wrap)
+        self.assertEqual(len(attempts), 2)
+
+    def test_loss_and_reordering(self):
+        # Server seq 0 establishes, seq 1 acknowledges chunk 0, seq 3 is receipt.
+        drops = {('server', w.RETRY, None), ('client', w.CLIENT, 2), ('server', w.SERVER, 3),
+                 ('client', w.FINISH, None), ('server', w.RECORD, 0), ('client', w.RECORD, 0),
+                 ('server', w.RECORD, 1), ('server', w.RECORD, 3)}
+        trace = {}
+        self.transfer(os.urandom(2500), lambda s, role: FaultSocket(s, role, drops, trace))
+        self.assertFalse(drops)
+
+    def test_duplicate_responses_back_off(self):
+        events = {}
+        client, server = t.udp(), t.udp()
+        with client, server, ThreadPoolExecutor() as pool:
+            server.bind(('127.0.0.1', 0))
+            address = server.getsockname()
+            rx = Mock(wraps=server)
+            tx = Mock(wraps=client)
+
+            def burst(data, addr):
+                kind, _, _ = w.parse(data)
+                count = 12 if kind in (w.FINISH, w.RECORD) else 1
+                for _ in range(count):
+                    client.sendto(data, addr)
+                return len(data)
+
+            def lose_first(data, addr):
+                kind, _, body = w.parse(data)
+                if kind == w.RECORD:
+                    number = int.from_bytes(body[:8], 'big')
+                    times = events.setdefault(number, [])
+                    times.append(time.monotonic())
+                    if len(times) == 1:
+                        return len(data)
+                return server.sendto(data, addr)
+
+            rx.sendto.side_effect = lose_first
+            tx.sendto.side_effect = burst
+            accepted = []
+            payload = os.urandom(t.CHUNK + 1)
+            task = pool.submit(t.receive, rx, self.server, self.client.public_key(), accepted.append, 5)
+            t.send(tx, address, self.client, self.server.public_key(), payload, 5)
+            task.result()
+            self.assertEqual(accepted, [payload])
+            self.assertEqual(set(events), {0, 1, 2})  # ESTABLISHED, ACK, RECEIPT
+            for times in events.values():
+                self.assertEqual(len(times), 2)
+                self.assertGreaterEqual(times[1] - times[0], t.WAITS[0] - .005)
+
+    def test_deadline_after_callback(self):
+        payload, accepted = b'accepted', []
+        with t.udp() as server, t.udp() as client, ThreadPoolExecutor() as pool:
+            server.bind(('127.0.0.1', 0))
+            def delayed_deliver(data):
+                time.sleep(.3)
+                accepted.append(data)
+            task = pool.submit(t.receive, server, self.server, self.client.public_key(), delayed_deliver, .2)
+            with self.assertRaises(TimeoutError):
+                t.send(client, server.getsockname(), self.client, self.server.public_key(), payload, .5)
+            self.assertEqual(task.result(), hashlib.sha256(payload).digest())
+            self.assertEqual(accepted, [payload])
+
+    def test_callback_timeout_is_delivery_failure(self):
+        def fail(_):
+            raise TimeoutError('application failed')
+        with t.udp() as server, t.udp() as client, ThreadPoolExecutor() as pool:
+            server.bind(('127.0.0.1', 0))
+            task = pool.submit(t.receive, server, self.server, self.client.public_key(), fail, .3)
+            with self.assertRaises(TimeoutError):
+                t.send(client, server.getsockname(), self.client, self.server.public_key(), b'hello', .3)
+            with self.assertRaisesRegex(TimeoutError, 'application failed'):
+                task.result()
+
+    def test_post_delivery_carrier_failures_and_callback_error(self):
+        payload = b"durable callback result"
+        digest = hashlib.sha256(payload).digest()
+        for fault in ("receipt send", "CLOSE read", "callback"):
+            with self.subTest(fault=fault), t.udp() as server, t.udp() as client, ThreadPoolExecutor() as pool:
+                server.bind(("127.0.0.1", 0))
+                calls, receipts = [], []
+                peer_verified = threading.Event()
+                wrapped = Mock(wraps=server)
+                def deliver(data):
+                    calls.append(data)
+                    if fault == "callback":
+                        raise OSError("application write failed")
+                def sendto(data, addr):
+                    if calls:
+                        receipts.append(data)
+                        if fault == "receipt send":
+                            raise OSError(errno.ENETDOWN, "simulated receipt failure")
+                    return server.sendto(data, addr)
+                def recvfrom(size):
+                    if receipts and fault == "CLOSE read":
+                        self.assertTrue(peer_verified.wait(timeout=3))
+                        raise OSError(errno.ENETDOWN, "simulated CLOSE wait failure")
+                    return server.recvfrom(size)
+                wrapped.sendto.side_effect = sendto
+                wrapped.recvfrom.side_effect = recvfrom
+                rx = pool.submit(t.receive, wrapped, self.server, self.client.public_key(), deliver, 1.5)
+                if fault == "CLOSE read":
+                    self.assertEqual(t.send(client, server.getsockname(), self.client, self.server.public_key(),
+                                            payload, 1.5), digest)
+                    peer_verified.set()
+                else:
+                    with self.assertRaises(TimeoutError):
+                        t.send(client, server.getsockname(), self.client, self.server.public_key(), payload, 1.5)
+                if fault == "callback":
+                    with self.assertRaisesRegex(OSError, "application write failed"):
+                        rx.result()
+                    self.assertFalse(receipts)
+                else:
+                    self.assertEqual(rx.result(), digest)
+                    self.assertEqual(len(receipts), 1)
+                self.assertEqual(calls, [payload])
+
+    def test_lost_close(self):
+        # One-chunk transfer: client record 0 is DATA, record 1 is CLOSE.
+        drops, trace = {('client', w.RECORD, 1)}, {}
+        self.transfer(b'final', lambda sock, role: FaultSocket(sock, role, drops, trace))
+        self.assertFalse(drops)
+
+    def test_invalid_client_finished_and_early_data(self):
+        accepted = []
+        with t.udp() as server, t.udp() as client, ThreadPoolExecutor() as pool:
+            server.bind(('127.0.0.1', 0))
+            address, sid = server.getsockname(), os.urandom(16)
+            task = pool.submit(t.receive, server, self.server, self.client.public_key(), accepted.append, .5)
+            client.settimeout(.3)
+            client.sendto(w.packet(w.PROBE, sid, bytes(40)), address)
+            _, _, proof = w.parse(client.recvfrom(1200)[0])
+            hello, eph = crypto.client_hello(self.client, self.server.public_key(), sid, proof)
+            for part in w.fragments(hello):
+                client.sendto(w.packet(w.CLIENT, sid, proof + part), address)
+            collector = w.Collector(w.SERVER_SIZE)
+            response = None
+            while response is None:
+                k, cid, p = w.parse(client.recvfrom(1200)[0])
+                self.assertEqual((k, cid), (w.SERVER, sid))
+                response = collector.add(p)
+            cf, records = crypto.client_finish(eph, self.server.public_key(), sid, hello, response)
+            invalid_cf = cf[:-1] + bytes([cf[-1] ^ 1])
+            client.sendto(w.packet(w.FINISH, sid, invalid_cf), address)
+            client.sendto(records.seal(t.DATA + t.DATA_FIELDS.pack(bytes(16), 0, 1) + b'x'), address)
+            with self.assertRaises(TimeoutError):
+                task.result()
+            self.assertEqual(accepted, [])
+
+    def transfer(self, payload, wrap=lambda sock, role: sock):
+        delivered, errors = [], []
+        with t.udp() as server, t.udp() as client:
+            server.bind(('127.0.0.1', 0))
+            address = server.getsockname()
+            def receive():
+                try:
+                    t.receive(wrap(server, 'server'), self.server, self.client.public_key(),
+                              delivered.append, 6)
+                except Exception as exc:
+                    errors.append(exc)
+            thread = threading.Thread(target=receive)
+            thread.start()
+            try:
+                client.sendto(b'junk', address)
+                client.sendto(os.urandom(1500), address)
+                digest = t.send(wrap(client, 'client'), address, self.client, self.server.public_key(),
+                                payload, 6)
+            finally:
+                thread.join(7)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(delivered, [payload])
+            self.assertEqual(digest, hashlib.sha256(payload).digest())
+
+
+class FaultSocket:
+    """Drop one chosen packet of each type and reorder stale/duplicate frames."""
+
+    def __init__(self, sock, role, drops, trace):
+        self.sock, self.role = sock, role
+        self.drops, self.trace = drops, trace
+        self.held = None
+
+    def __getattr__(self, key):
+        return getattr(self.sock, key)
+
+    def sendto(self, data, addr):
+        kind, _sid, body = w.parse(data)
+        index = None
+        if kind in (w.CLIENT, w.SERVER):
+            index = body[40] if kind == w.CLIENT else body[0]
+        elif kind == w.RECORD:
+            index = int.from_bytes(body[:8], "big")
+        event = self.role, kind, index
+        if event in self.drops:
+            self.trace[event] = data
+            self.drops.remove(event)
+            return len(data)
+        if event in self.trace and kind != w.RETRY:
+            assert self.trace[event] == data, "retry changed its wire bytes"
+        if self.role == 'client' and kind == w.CLIENT and index == 0:
+            self.held = data
+            return len(data)
+        result = self.sock.sendto(data, addr)
+        if self.role == 'client' and kind == w.CLIENT and index == 1 and self.held:
+            self.sock.sendto(self.held, addr)
+            self.held = None
+        if self.role == 'client' and kind == w.RECORD:
+            if index == 0:
+                self.held = data
+            elif self.held and index == 2:
+                self.sock.sendto(self.held, addr)
+                self.sock.sendto(data, addr)
+                self.held = None
+        return result
+
+
+class BoundsTests(unittest.TestCase):
+    def test_valid_packet_returning_at_or_after_absolute_deadline(self):
+        value = w.packet(w.PROBE, bytes(16), bytes(40))
+        addr = ("127.0.0.1", 40000)
+        for after in (99.9, 100.0, 100.1):
+            with self.subTest(after=after), patch.object(t.time, "monotonic", side_effect=(99.0, after)):
+                sock = Mock()
+                sock.type = socket.SOCK_DGRAM
+                sock.recvfrom.return_value = (value, addr)
+                if after < 100:
+                    self.assertEqual(t.read_packet(sock, 100)[0], addr)
+                else:
+                    with self.assertRaises(TimeoutError):
+                        t.read_packet(sock, 100)
+                sock.recvfrom.assert_called_once()
+
+    def test_cached_flight_transmit_limit(self):
+        payload = [b'cached wire bytes']
+        with patch.object(t.time, 'monotonic') as clock, patch.object(t, 'flight') as send:
+            cached = t.CachedFlight(payload)
+            now = 100.
+            for i, wait in enumerate(t.WAITS):
+                clock.return_value = now
+                cached.transmit(None, None, 1000.)
+                self.assertEqual(send.call_count, i + 1)
+                clock.return_value = now + wait / 2
+                for _ in range(20):
+                    cached.transmit(None, None, 1000.)
+                self.assertEqual(send.call_count, i + 1)
+                now += wait
+            clock.return_value = 999.
+            cached.transmit(None, None, 1000.)
+            self.assertEqual(send.call_count, len(t.WAITS))
+
+    def test_file_sync_failure_aborts_exclusive_output(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cli.os, "fsync", side_effect=OSError("delayed write failure")):
+            output = Path(tmp) / "out"
+            with self.assertRaisesRegex(OSError, "delayed write failure"):
+                cli.write_new(output, b"accepted only after successful sync")
+            self.assertFalse(output.exists())
+
+    def test_no_pre_cookie_amplification(self):
+        identity = MLDSA65PrivateKey.generate()
+        with t.udp() as server, t.udp() as client:
+            server.bind(('127.0.0.1', 0))
+            addr = server.getsockname()
+            sid = bytes(16)
+            def listen():
+                with self.assertRaises(TimeoutError):
+                    t.receive(server, identity, identity.public_key(), self.fail, .18)
+            with ThreadPoolExecutor() as pool:
+                future = pool.submit(listen)
+                bogus = bytes(40) + w.fragments(bytes(w.CLIENT_SIZE))[0]
+                client.sendto(w.packet(w.CLIENT, sid, bogus), addr)
+                client.sendto(w.packet(w.FINISH, sid, bytes(48)), addr)
+                client.settimeout(.05)
+                with self.assertRaises(TimeoutError):
+                    client.recvfrom(1500)
+                probe = w.packet(w.PROBE, sid, bytes(40))
+                client.sendto(probe, addr)
+                reply, _ = client.recvfrom(1500)
+                self.assertEqual(len(reply), len(probe))
+                self.assertEqual(w.parse(reply)[:2], (w.RETRY, sid))
+                future.result()
+
+    def test_bounds_before_appending(self):
+        msg = t.Message()
+        mid = bytes(16)
+        for start, size, chunk in ((0, t.MAX_MESSAGE + 1, b'x' * t.CHUNK),
+                    (t.CHUNK, 2 * t.CHUNK, b'x' * t.CHUNK), (0, 2 * t.CHUNK, b'x')):
+            with self.assertRaises(ValueError):
+                msg.append(t.DATA + t.DATA_FIELDS.pack(mid, start, size) + chunk)
+            self.assertEqual(msg.payload, b'')
+        p = t.DATA + t.DATA_FIELDS.pack(mid, 0, t.CHUNK + 1) + bytes(t.CHUNK)
+        self.assertFalse(msg.append(p))
+        with self.assertRaises(ValueError):
+            msg.append(p[:-1] + b'x')
+        with self.assertRaises(ValueError):
+            msg.append(t.DATA + t.DATA_FIELDS.pack(os.urandom(16), t.CHUNK, t.CHUNK + 1) + b'z')
+        self.assertEqual(len(msg.payload), t.CHUNK)
+        self.assertTrue(msg.append(t.DATA + t.DATA_FIELDS.pack(mid, t.CHUNK, t.CHUNK + 1) + b'z'))
+
+    def test_cli(self):
+        cmd = [sys.executable, '-m', 'quantum_leap']
+        with tempfile.TemporaryDirectory() as d:
+            a, ap, b, bp, src, dst = [str(Path(d, name)) for name in ('a','ap','b','bp','src','dst')]
+            for key, pin in [(a, ap), (b, bp)]:
+                subprocess.run(cmd + ['keygen', '--private', key, '--public', pin], check=True, capture_output=True)
+            first = Path(a).read_bytes()
+            refused = subprocess.run(cmd + ['keygen', '--private', a, '--public', ap], capture_output=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertEqual(Path(a).read_bytes(), first)
+            payload = os.urandom(3073)
+            Path(src).write_bytes(payload)
+            args = ['receive', '--port', '0', '--identity', b, '--peer', ap, '--output', dst, '--timeout', '4']
+            with subprocess.Popen(cmd + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as receiver:
+                line = receiver.stdout.readline().strip()
+                port = line.rsplit(':', 1)[-1]
+                send = subprocess.run(cmd + ['send', '--host', '127.0.0.1', '--port', port,
+                        '--identity', a, '--peer', bp, '--input', src, '--timeout', '3'], capture_output=True, text=True)
+                self.assertEqual(send.returncode, 0, send.stderr)
+                self.assertIn(hashlib.sha256(payload).hexdigest(), send.stdout)
+                out, err = receiver.communicate(timeout=5)
+                self.assertEqual(receiver.returncode, 0, err)
+                self.assertIn(hashlib.sha256(payload).hexdigest(), out)
+                self.assertEqual(Path(dst).read_bytes(), payload)
+            refused = subprocess.run(cmd + args, capture_output=True, timeout=1)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertEqual(Path(dst).read_bytes(), payload)
+            demo = subprocess.run(cmd + ['demo'], check=True, capture_output=True, text=True)
+            self.assertIn("SHA-256", demo.stdout)

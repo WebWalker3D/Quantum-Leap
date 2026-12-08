@@ -1,0 +1,80 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install reference implementation
+        run: python -m pip install .
+      - name: Run protocol and security tests
+        run: python -m unittest discover -s tests -v
+      - name: Run live UDP loopback demonstration
+        run: python -m quantum_leap demo
+      - name: Run native raw-IP carrier tests with local privileges
+        if: matrix.python-version == '3.12'
+        run: sudo "$(command -v python)" -m unittest discover -s tests -p test_carriers.py -v
+      - name: Verify native raw-IP loopback without UDP
+        if: matrix.python-version == '3.12'
+        run: sudo "$(command -v python)" -m quantum_leap demo --carrier raw-ip --ip-protocol 253
+
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - name: Check formatting, lint and test
+        run: |
+          cargo +1.100.1 fmt --all -- --check
+          cargo +1.100.1 fmt --manifest-path fuzz/Cargo.toml -- --check
+          cargo +1.100.1 clippy --locked --all-targets -- -D warnings
+          cargo +1.100.1 test --locked --all-targets
+          cargo +1.100.1 build --locked
+      - name: Install Python reference for interoperability
+        run: python -m pip install .
+      - name: Verify Rust UDP loopback
+        run: ./target/debug/quantum-leap demo
+      - name: Verify both implementations across automatic key rotation
+        run: python tools/interop.py
+      - name: Verify native Rust loopback without TCP or UDP
+        run: sudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 253
+      - name: Verify native cross-language transfer
+        run: sudo "$(command -v python)" tools/interop.py --ip-protocol 253
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned fuzz toolchain
+        run: |
+          rustup toolchain install nightly-2026-12-08 --profile minimal
+          cargo +nightly-2026-12-08 install cargo-fuzz --version 0.13.2 --locked
+      - name: Run bounded parser fuzz campaigns
+        run: |
+          cargo +nightly-2026-12-08 metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
+          for target in wire ipv4 message; do
+            mkdir -p "fuzz/corpus/$target"
+            cp "fuzz/seeds/$target/"* "fuzz/corpus/$target/"
+            cargo +nightly-2026-12-08 fuzz run "$target" "fuzz/corpus/$target" -- -max_total_time=30 -max_len=16384 -timeout=5 -seed=20261208 -print_final_stats=1
+          done
