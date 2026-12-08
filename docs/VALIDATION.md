@@ -159,12 +159,48 @@ The local workspace lacks CAP_NET_RAW. The capability-dependent Python test
 skips and a direct native attempt returns EPERM. Neither is counted as native
 success, and neither profile falls back to UDP.
 
-The committed workflow requires separate privileged Linux checks for native
-protocol 253 AND254: Python and Rust demos plus two-way cross-language transfers
-of 1,310,976 bytes through key rotation. A skipped unit test cannot substitute for
-those required CLI executions. It also runs Python 3.11/3.12 at the minimum
-provider and 3.13 within the allowed range, Rust gates, fixed vectors and all four
-fuzz campaigns. The observed hosted run will be recorded here after publication.
+GitHub Actions [run 2](https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48180106376)
+completed successfully on the published implementation commit
+[`374ab55`](https://github.com/WebWalker3D/Quantum-Leap/commit/374ab55a1ffab3888298aaa7df13f4344a195683).
+All five jobs passed: Python 3.11,3.12 and 3.13, Rust, and fuzzing.
+
+| Observed hosted check | Result |
+|---|---|
+| Python 3.11/3.12/3.13 full suites |Each ran 89 tests: 88 passed and the unprivileged native test skipped |
+| Actual Python crypto provider |Each reported cryptography 51.0.1 and OpenSSL 4.1.1 |
+| Privileged Python carrier suite |17/17 passed, including actual raw IPv4 loopback |
+| Python native demos |4097 bytes verified separately on IP protocols 253 and 254 |
+| Rust formatting, Clippy, locked build and tests |Passed; 37 tests passed |
+| Rust native demos |4097 bytes verified separately on IP protocols 253 and 254 |
+| Two-way UDP interoperation |1,310,976 bytes verified in each direction |
+| Two-way native protocol 253 interoperation |1,310,976 bytes verified in each direction, without TCP/UDP |
+| Two-way native protocol 254 interoperation |1,310,976 bytes verified in each direction, without TCP/UDP |
+| Independent fixed transcript/epoch vectors |Passed with the final provider |
+
+Both native cross-language modes verified the default digest listed above and
+crossed the traffic-key rotation boundary. The raw commands ran with local
+privileges on the isolated Linux runner; the unprivileged skips did not replace
+these checks. The implementation retains explicit carrier selection and no
+fallback.
+
+The hosted sanitizer campaigns used the tracked seed corpora, the same 30-second
+requested budget, seed 20261208, 16,384-byte input cap and 5-second input timeout.
+The workflow applied no local LeakSanitizer override. All four exited 0 without a
+sanitizer report or invariant failure:
+
+| Hosted fuzz target | Executed inputs | Reported duration |
+|---|---:|---:|
+| wire |505,899 |31 seconds |
+| ipv4 |5,334,139 |31 seconds |
+| message |3,013,675 |31 seconds |
+| records |107,182 |31 seconds |
+| Total |8,960,895 |Four bounded campaigns |
+
+Together the final local and hosted campaigns executed 18,274,843 inputs across
+eight runs. This counts executions, not unique inputs, coverage completeness or
+security strength. The documentation-only follow-up recording this run changes
+only this validation record; tested source, dependency locks, vectors and workflow
+remain identical to the successful implementation commit.
 
 Even a successful hosted raw-loopback run does not demonstrate that a remote ISP,
 NAT or firewall passes experimental protocols. Native traffic uses no TCP/UDP
