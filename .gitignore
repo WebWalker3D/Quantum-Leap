@@ -1,0 +1,15 @@
+.worktrees/
+.superpowers/
+__pycache__/
+*.py[cod]
+.venv/
+.ql-demo/
+*.egg-info/
+build/
+dist/
+*.key
+*.pub
+.coverage
+target/
+fuzz/artifacts/
+fuzz/corpus/
