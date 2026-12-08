@@ -1,7 +1,8 @@
-"""Socket-like IPv4 carriers for the QLP1 transport."""
+"""Socket-like IPv4 carriers for the QLP2 transport."""
 import errno
 import socket
 import time
+import sys
 
 from . import wire
 
@@ -11,7 +12,7 @@ MAX_IP_HEADER = 60
 
 
 def udp():
-    return socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    return socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
 
 
 def raw_ip(protocol):
@@ -41,13 +42,19 @@ def _decode_ipv4(packet, protocol):
 
 
 class RawIPSocket:
-    """Linux IPv4 raw socket with QLP1 payloads and port-zero endpoint tuples."""
+    """Linux IPv4 raw socket with QLP2 payloads and port-zero endpoint tuples."""
 
     type = socket.SOCK_RAW
+
+    @property
+    def carrier_id(self):
+        return self._protocol - 251
 
     def __init__(self, protocol):
         if not isinstance(protocol, int) or protocol not in RAW_IP_PROTOCOLS:
             raise ValueError("raw IPv4 protocol must be 253 or 254")
+        if not sys.platform.startswith("linux"):
+            raise OSError("raw IPv4 requires Linux")
         self._protocol = protocol
         try:
             self._socket = socket.socket(socket.AF_INET, socket.SOCK_RAW, protocol)
@@ -100,7 +107,7 @@ class RawIPSocket:
                     payload, address = _decode_ipv4(raw, self._protocol)
                 except ValueError:
                     if timeout == 0:
-                        raise BlockingIOError(errno.EAGAIN, "no QLP1 packet available") from None
+                        raise BlockingIOError(errno.EAGAIN, "no QLP2 packet available") from None
                     continue
                 return payload[:size], address
         finally:

@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quantum-leap-transport"
-version = "0.1.0"
-description = "Experimental post-quantum encrypted message transport over UDP"
+version = "0.2.0"
+description = "Experimental post-quantum encrypted message transport over IPv4"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["cryptography>=50.0.0,<51.0.0"]
+dependencies = ["cryptography>=51.0.1,<52.0.0"]
 
 [project.scripts]
 quantum-leap = "quantum_leap.cli:main"

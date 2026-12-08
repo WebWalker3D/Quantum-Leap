@@ -1,195 +1,185 @@
-# Quantum Leap validation record
+# Quantum Leap v2 validation record
 
-Recorded on 2026-12-08. These are engineering checks for an experimental
-implementation. They do not establish a security proof, an external audit,
-production readiness, universal Internet reachability, or a performance
-advantage over an existing transport.
+Recorded 8 December 2026 for QLP2 / software 0.2.0. These are checks on specific
+source, providers and environments. They do not establish an external audit,
+complete vulnerability inventory, formal security proof, production readiness,
+universal Internet reachability or a performance advantage over TCP/QUIC.
+Historical v1 results are in [archive/VALIDATION_V1.md](archive/VALIDATION_V1.md)
+and are not counted as v2 evidence.
 
-## Environment
+## Final local environment
 
-| Component | Local version |
+| Component | Tested value |
 |---|---|
-| Platform | Linux, x86-64 |
-| Rust compiler | 1.100.1 (20ddd0171, 2026-11-25) |
-| Fuzz compiler | 1.102.0-nightly (0d885462f, 2026-12-07) |
+| Platform | Linux x86-64, glibc 2.41, unprivileged process |
+| Rust | 1.100.1 (20ddd0171, 2026-11-25), pinned in rust-toolchain.toml |
+| Fuzz compiler | 1.102.0-nightly (0d885462f, 2026-12-07), nightly-2026-12-08 |
 | cargo-fuzz | 0.13.2 |
-| Python | 3.12.16 |
-| Python cryptography | 50.0.0 |
-| Python OpenSSL backend | 4.0.1, 9 Jun 2026 |
-| Rust ML-KEM / ML-DSA crates | 0.3.4 / 0.1.2, with zeroization enabled |
+| Python | CPython 3.12.16 |
+| Final PyCA wheel | cryptography 51.0.1 |
+| PyCA cryptographic backend | OpenSSL 4.1.1, 1 December2026 |
+| Rust ML-KEM / ML-DSA | 0.3.6 / 0.1.2, with zeroization features |
+| Rust filesystem dependency | rustix 1.1.6 |
 
-The Cargo lockfiles record the Rust dependency graph. The Python package
-requires `cryptography>=50.0.0,<51.0.0` and fails if the necessary algorithms
-are unavailable.
+The earlier development suites used cryptography 50.0.2/OpenSSL 4.0.3. A final
+advisory review found patched upstream wheels excluded by the old `<51` range.
+The release now requires `cryptography>=51.0.1,<52.0.0`; the full Python suite,
+fixed vectors and maximum-size two-way interoperation were rerun with 51.0.1.
+The standard library has a separate OpenSSL dependency; version and reachability
+qualifications are in [the advisory review](audits/V2_DEPENDENCIES.md).
 
-## Unit, integration and compatibility checks
+## Completed local gates
 
-The integrating agent reran the core suites, lint, formatting, locked build and
-interoperability after the final review fixes. Demo and fuzz-crate formatting
-checks were also verified during task integration; their unchanged paths are
-covered by CI on publication. The initial repository snapshot is published
-through the connected GitHub integration, with its Git tree checked against
-the reviewed local checkout before updating the branch.
-
-| Check | Observed result |
+| Check | Observed final result |
 |---|---|
-| Python full suite | 46 collected: 45 passed, 1 native capability skip |
-| Rust full suite | 16 passed, no failures or ignored tests |
-| Rust and fuzz-crate formatting | Passed |
-| Clippy across all targets with warnings denied | Passed |
-| Locked Rust build | Passed |
-| Python and Rust UDP demos | Each verified an exact 4097-byte transfer |
-| Cross-language UDP transfers | Both directions passed across key rotation |
+| Rust unit/integration tests, all targets and features |37 passed;0 failed/ignored |
+| Python full suite with final provider |89 collected;88 passed;1 native-capability skip,22.287s |
+| Application/fuzz formatting |Passed |
+| Application Clippy, all targets/features, warnings denied |Passed |
+| Fuzz-bin Clippy with locked dependencies, warnings denied |Passed |
+| Locked Rust debug build and four sanitizer fuzz binaries |Passed |
+| Independent public fixture checker |KEM, signatures, transcript, Finished, AUTH, roots and epochs0/1/2 matched |
+| Checker under Python optimization |Original fixture accepted; deliberately altered epoch material rejected |
+| Two-way UDP interoperation, default1,310,976 bytes |Both directions passed across first key rotation |
+| Two-way UDP interoperation, maximum8,388,608 bytes, final provider |Both directions passed through epoch7; byte equality and both authenticated receipts checked |
+| Independent review empty-message interoperation |Both Rust/Python directions passed |
+| Closed-stdout CLI transfer checks |Successful output/receipts retained zero exit status; competing/failed output cases separately covered |
+| Git whitespace validation |Passed |
 
-The meaningful checks cover incorrect peer pins, altered handshake and Finished
-values, AEAD tampering and replay, nonce/record bounds, key-transition forgery,
-bounded parsing and assembly, cookie admission, hard deadlines, duplicate
-responses, acceptance callbacks, and identical ciphertext retransmission.
+The full Rust gate was run on the final implementation, including the final
+first-RECEIPT route-error regression. The default interoperation preceded the
+provider refresh; the maximum-size two-way test and fixed vectors were then
+rerun on the final provider and final Rust binary.
 
-Rust and Python exchanged a 1,310,976-byte message in each direction over real
-UDP sockets. Both bytes and authenticated receipts matched this SHA-256:
+Default interoperability SHA-256:
 
 ```text
 6e978a8cfd60f5364bed0472421f602193e07bedc7b98fd22c784d2322298b1d
 ```
 
-Each exchange crossed the first automatic key transition in both directions.
-The test imports identity seeds generated by the other implementation and uses
-the other implementation's public pins. A supplemental Python-to-Rust transfer
-delivered the maximum 8,388,608 bytes through epoch 7, with SHA-256:
+Maximum-size interoperability SHA-256:
 
 ```text
 7d212b9c884f5c77896de960ae17cc341cda43b14d6a971f34ca29ebd4badf7f
 ```
 
-These are correctness checks on loopback, not WAN or performance benchmarks.
+Each transfer verifies the actual received file and independently computed
+plaintext digest, plus the sender and receiver completion output. The tools
+import seeds/pins across implementations. These are real loopback sockets,
+not a simulated transport or WAN performance benchmark.
 
-Reproduce the principal checks after installing Rust and the Python package:
+Reproduction:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
+cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-targets --all-features
 cargo build --locked
+cargo clippy --locked --manifest-path fuzz/Cargo.toml --bins -- -D warnings
+python -m pip install . 'cryptography==51.0.1'
 python -m unittest discover -s tests -v
-./target/debug/quantum-leap demo
-python -m quantum_leap demo
+python tools/check_vectors.py
+python -O tools/check_vectors.py
 python tools/interop.py
+python tools/interop.py --size 8388608 --timeout 120
 ```
 
-## Coverage-guided fuzzing
+## Regression coverage and review
 
-The first completed local campaigns used seed `20261208`, a 30-second time
-budget per target (libFuzzer reported 31 seconds), a 4096-byte input limit and a
-five-second per-input timeout. Each started with the tracked seeds. Address
-Sanitizer, overflow checks and debug assertions were enabled.
+The tests cover incorrect pins, role/carrier/version binding, exact fragment
+bounds, provider failures, one-use activation and client proof ordering,
+copy/fork/thread/reentrancy rejection, forged next epochs, lifetime failed-tag
+accounting, authenticated-progress timers, context and work budgets, one confirmed
+candidate failing while another succeeds, cached retransmission and delayed
+routing errors, receipt preparation before callback, post-acceptance failures,
+empty terminal messages, mutable-input rejection, and filesystem races/errors.
 
-| Target | Inputs executed | Result |
+Filesystem tests include complete-only publication, independent competing
+writers, existing/dangling destinations, symlink/FIFO/device rejection, actual
+read bounds, directory anchoring, seed ownership/modes, failed write/fsync/link
+and post-publication cleanup errors. UID0 ownership behavior was checked through
+the actual predicates and deterministic metadata tests while unprivileged; that
+is not an executed privileged hostile-directory experiment.
+
+The v2 reviews found and closed additional implementation issues after the v1
+redesign: candidate failure isolation, delayed route errors including first
+receipt recovery, idle retention deadlines, supplied-socket carrier validation,
+fallible Rust KEM entropy, optimized-checker comparisons, seed trust under root,
+and postcommit CLI diagnostics. [Findings and dispositions](audits/V2_REMEDIATION.md)
+link the individual review records. These are development reviews, not an
+independent external cryptographic audit.
+
+## Coverage-guided fuzz campaigns
+
+Four final local campaigns each used 30 seconds requested (31 seconds reported),
+seed 20261208, maximum input16,384 bytes and a 5-second per-input timeout. The
+sanitizer-enabled binaries were built with the pinned nightly/cargo-fuzz and run
+against independent copies of the tracked seed corpora. Campaigns ran concurrently;
+execution rates are not benchmark results.
+
+| Target | Executed inputs | Result |
 |---|---:|---|
-| `wire` — envelope and Hello fragment collector | 3,204,042 | Exit 0; no parser panic or ASan finding |
-| `ipv4` — delivered IPv4 framing for protocols 253 and 254 | 5,628,748 | Exit 0; no parser panic or ASan finding |
-| `message` — bounded DATA reassembly | 6,760,675 | Exit 0; no parser panic or ASan finding |
+| wire |627,556 |Exit0; no panic, assertion failure or ASan report |
+| ipv4 |5,584,988 |Exit0; no panic, assertion failure or ASan report |
+| message |2,988,272 |Exit0; no panic, assertion failure or ASan report |
+| records |113,132 |Exit0; no panic, assertion failure or ASan report |
+| Total |9,313,948 |Executions across runs, not unique inputs or a coverage percentage |
 
-The initial attempt to run with leak detection completed 3,250,919 `wire`
-inputs, then LeakSanitizer failed during process exit because the host does not
-permit its required process inspection. The completed runs above used
-`ASAN_OPTIONS=detect_leaks=0`; they provide no leak-detection result. The initial
-environmental failure is not counted as a successful sanitizer run.
+`wire` checks canonical collection and malformed envelopes. `ipv4` checks
+bounded delivered IPv4 framing. `message` asserts unchanged state on rejected
+input, consistent appended bytes and terminal completion. `records` uses public
+fixed test roots and bounded command traces crossing an epoch boundary, asserting
+authentication-before-state-change, replay/range rejection and exact bad-tag
+accounting. It does not fuzz an operational key or the complete authenticated
+handshake, concurrent network scheduler, crypto primitive implementation or
+filesystem. The test hook exists only with the explicit `fuzzing` feature.
 
-The wire input limit was then raised to 16,384 bytes so a fuzz input can carry
-all five fragments of a Hello. Structurally complete client/server Hello seeds
-and a two-piece DATA seed exercise completion paths. Two follow-up campaigns
-used the same seed, time budget and local ASan settings:
-
-| Target with complete-assembly seeds | Inputs executed | Result |
-|---|---:|---|
-| `wire` | 1,808,043 | Exit 0; no parser panic or ASan finding |
-| `message` | 2,541,613 | Exit 0; no parser panic or ASan finding |
-
-The five completed campaigns together executed 19,943,121 inputs. This counts
-executions across runs, not unique inputs or a measured coverage percentage.
-CI uses the larger limit and normal sanitizer settings. Reproduce a bounded
-campaign with a supported nightly toolchain:
+Local LeakSanitizer cannot inspect this host's process state and failed at exit
+during the initial smoke attempt. Completed local campaigns used
+`ASAN_OPTIONS=detect_leaks=0`; address instrumentation and assertions remained
+active. No local leak-detection result is claimed. CI retains normal sanitizer
+settings. The earlier 1,000-input smoke is excluded from the table.
 
 ```bash
-cargo +nightly install cargo-fuzz --version 0.13.2 --locked
-mkdir -p fuzz/corpus/wire
-cp fuzz/seeds/wire/* fuzz/corpus/wire/
-cargo +nightly fuzz run wire fuzz/corpus/wire -- \
+cargo +nightly-2026-12-08 install cargo-fuzz --version 0.13.2 --locked
+mkdir -p fuzz/corpus/records
+cp fuzz/seeds/records/* fuzz/corpus/records/
+cargo +nightly-2026-12-08 fuzz run records fuzz/corpus/records -- \
   -max_total_time=30 -max_len=16384 -timeout=5 \
   -seed=20261208 -print_final_stats=1
 ```
 
-Run the other targets as `ipv4` and `message` with their corresponding seed
-directories. These harnesses exercise parsers and local assembly state. They
-do not exhaustively fuzz the authenticated handshake, concurrent sessions,
-filesystem failures, cryptographic implementations, or whole-network behavior.
-Short campaigns are not a substitute for sustained fuzzing and crash triage.
+Run the other targets with their corresponding seed directories. Short campaigns complement longer sustained
+stateful fuzzing; they do not make absence of vulnerabilities likely by themselves.
 
-## Native IP evidence and CI
+## Native IP and hosted CI
 
-The local host denies raw IPv4 socket creation with `EPERM` and has no
-`CAP_NET_RAW` for the process. The capability-dependent Python integration test
-therefore skips. Both native demos report the privilege requirement; neither
-switches to UDP. Header/parser tests run without privileges.
+The local workspace lacks CAP_NET_RAW. The capability-dependent Python test
+skips and a direct native attempt returns EPERM. Neither is counted as native
+success, and neither profile falls back to UDP.
 
-GitHub Actions [run 1](https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48082225947)
-completed successfully on the published implementation commit
-[`7f26277`](https://github.com/WebWalker3D/Quantum-Leap/commit/7f262770a1201b936bffa32b5da9f221332e4e78).
-All five jobs passed: the Python 3.11/3.12/3.13 matrix, Rust, and fuzzing.
+The committed workflow requires separate privileged Linux checks for native
+protocol 253 AND254: Python and Rust demos plus two-way cross-language transfers
+of 1,310,976 bytes through key rotation. A skipped unit test cannot substitute for
+those required CLI executions. It also runs Python 3.11/3.12 at the minimum
+provider and 3.13 within the allowed range, Rust gates, fixed vectors and all four
+fuzz campaigns. The observed hosted run will be recorded here after publication.
 
-| Observed CI check | Result |
-|---|---|
-| Python matrix | Each ran 46 tests: 45 passed and the unprivileged native test skipped |
-| Privileged Python carrier suite on Linux | All 15 tests passed, including actual raw IPv4 loopback |
-| Python native demo | Verified 4097 bytes over raw IPv4 protocol 253 |
-| Rust formatting, Clippy, locked build and unit tests | Passed; all 16 tests passed |
-| Rust native demo | Verified 4097 bytes over raw IPv4 protocol 253 |
-| UDP cross-language transfer | 1,310,976 bytes verified in each direction |
-| Native cross-language transfer | 1,310,976 bytes verified in each direction using IP protocol 253, without TCP or UDP |
+Even a successful hosted raw-loopback run does not demonstrate that a remote ISP,
+NAT or firewall passes experimental protocols. Native traffic uses no TCP/UDP
+header, but still needs a permitted IP path and raw-socket privilege.
 
-The native cross-language test verified the same digest shown above and crossed
-the traffic-key rotation boundary. Privileged steps were run on the isolated
-Linux CI runner. Protocol 253 has live evidence; protocol 254 shares the
-implementation and parser tests but was not separately exercised live in this
-run.
+## Dependency assurance and remaining work
 
-CI also ran each fuzz target with the complete-assembly seeds, a 16,384-byte
-input cap, seed `20261208`, and the same 30-second requested budget. No local
-leak-detection override was applied. All campaigns exited successfully:
+The [dependency review](audits/V2_DEPENDENCIES.md) records exact lockfile hashes,
+RustSec snapshot and upstream OpenSSL/PyCA source checks. No checked RustSec record
+placed a locked version outside its patched range. The tested replacement PyCA
+backend had no affected-version matches in its branch index at the review date.
+This excludes neither unknown vulnerabilities nor risks in other platforms,
+provider builds, the host interpreter or toolchain. No FIPS validation is claimed.
 
-| CI fuzz target | Inputs executed | Reported duration |
-|---|---:|---:|
-| `wire` | 1,702,748 | 31 seconds |
-| `ipv4` | 5,584,940 | 31 seconds |
-| `message` | 3,426,309 | 31 seconds |
-
-These add 10,713,997 CI executions to the 19,943,121 local executions. Counts
-do not measure uniqueness, exhaustive state coverage, or a security level.
-The later documentation-only commit records this observed run without changing
-the tested implementation, dependency locks or workflow.
-
-Even a successful native loopback check does not demonstrate that an ISP,
-firewall or NAT will pass protocol 253/254 between remote hosts. The prototype
-requires a suitable path and does not modify intermediate routers.
-
-## Review scope and outstanding work
-
-Internal implementation reviews found and prompted corrections to cached-reply
-budgets, delivery status after deadline expiry, unauthenticated reply errors,
-send-timeout normalization, output completion checks, fragment invalidation,
-carrier argument validation and native wire documentation. The final
-whole-branch review additionally required preserving accepted delivery after
-any later carrier failure and checking the Python UDP deadline immediately
-after a read completes. Tests cover receipt-send errors, errors after a sender
-has verified its receipt, callback failures with no receipt, and valid input
-returned before, exactly at, and after the deadline. The scoped re-review
-approved both corrections for this experimental publication.
-These reviews are part of development and are not an independent external
-security audit.
-
-Outstanding evidence includes a complete external construction and code audit,
-long-running state-machine fuzzing, third-party interoperability, realistic WAN
-loss/congestion/fairness trials, NAT/firewall trials, and platform/secret-lifecycle
-assessment. See [the security requirements](SECURITY_REQUIREMENTS.md) and
-[the roadmap](ROADMAP.md).
+Remaining evidence: external construction/code audit, sustained stateful fuzzing,
+third-party interoperation, realistic congestion/fairness/loss and NAT/MTU trials,
+operational key lifecycle and platform/secret-erasure assessment. The roadmap
+keeps those separate from the implemented experimental message profile.

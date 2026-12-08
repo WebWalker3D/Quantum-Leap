@@ -1,68 +1,50 @@
-# Security requirements and acceptance gates
+# V2 security requirements and acceptance gates
 
-These requirements come from the project's owner. The implementations are
-experimental; this document distinguishes protocol behavior from the evidence
-needed to consider a production deployment.
+The wire contract is [PROTOCOL_V2.md](PROTOCOL_V2.md). Evidence is separately
+recorded in [VALIDATION.md](VALIDATION.md). An implementation requirement does
+not imply independent proof that it holds for every execution.
 
-| Requirement | Implementation or acceptance condition |
+| Requirement | Implementation / verification obligation |
 |---|---|
-| Memory-safe application implementation | Primary implementation in Rust with unsafe application code forbidden; evaluate dependency internals separately |
-| No plaintext application mode | Only authenticated encrypted RECORD bodies can reach the delivery callback |
-| Mutual cryptographic authentication | Both identities explicitly pinned; both roles bound into the authenticated handshake |
-| Ephemeral session keys | Fresh ML-KEM exchange for every connection; secure deletion remains a lifecycle assumption |
-| No silent weaker fallback | One mandatory suite; wrong versions/suites rejected; carrier selection explicit |
-| Minimal unauthenticated work | Fixed parsing limits, stateless source cookie, one bounded collector, hard deadlines and bounded replies |
-| Cryptographic identity independent of IP | ML-DSA public key is the identity; network address is a delivery locator and cookie input |
-| Automatic traffic-key rotation | New directional material every 1024 records; no sequence reset; authenticate before committing receive epoch |
-| Fuzz testing | Reproducible malformed-input tests and coverage-guided Rust targets; record actual execution in VALIDATION.md |
-| Independent security audit | Outstanding external production gate; internal agent reviews and tests do not satisfy it |
+| Memory-safe primary application | Rust forbids unsafe code; dependency and OS internals remain separate assessment |
+| Mandatory content encryption | No plaintext application mode; callback accepts only mutually authenticated records |
+| Mutual pinned identities | Distinct configured ML-DSA pins; transcript/role/carrier binding, key confirmation |
+| Server first | No client signing/proof disclosure until pinned server signature and Finished verify |
+| Fresh ephemeral KEM | New SID, nonce and keypair each attempt; single-use activation and no reuse after fork/copy |
+| No fallback | Reject QLP1, unknown suites and carrier mismatch; never silently adopt another profile |
+| Bounded unauthenticated work |16 total/2 per-IP contexts, exact sizes, absolute lifetimes, aggregate/per-IP work budgets |
+| No nonce reuse | Private counters, consume-before-cipher, immutable cached retransmissions, no rollback on provider failure |
+| Traffic-key rotation | Separate roots, 1024-record epochs, 2^20 total direction cap, authenticate-before-commit |
+| Failed-tag bound | 1024 actual failed record verifications across lifetime; terminal error escapes packet-ignore paths |
+| Progress and recovery | Invalid/duplicate traffic cannot refresh idle timers; fresh retries only before first DATA attempt |
+| Accurate acceptance | Receipt prepared before callback, released after; later failures preserve known acceptance |
+| Safe local publication | Regular-file/no-follow reads, restricted seeds, private staging, atomic no-replace commit |
+| Interoperation | Fixed independent project vectors and two-way Rust/Python real transfers across epochs |
+| Fuzzing | Bounded reproducible campaigns with useful state assertions; count/duration/sanitizer limits disclosed |
+| Native coverage | Separate real Linux checks for 253 and 254; unprivileged skips are not native success evidence |
+| External audit | Outstanding; internal reviews and testing do not satisfy this production gate |
 
-## Protection claims
+Tests must distinguish locally injected failures, live loopback observations,
+provider checks and theoretical guarantees. They must exercise failure paths
+before and after application acceptance without pretending that a lost receipt
+can be resolved by network retry alone.
 
-The design targets content interception, active tampering, unauthenticated
-injection, peer impersonation, and session replay under its cryptographic and
-endpoint assumptions. Post-quantum key establishment is intended to protect
-recorded ciphertext against future quantum attacks on older public-key systems.
-These are design goals with limited implementation evidence, not a proof that
-the system is unhackable.
+## Private-service gateway remains separate
 
-IP spoofing does not establish the pinned peer's identity. It can still be used
-to send malicious or distracting traffic. Return-path cookies, size limits,
-reply budgets, and timeouts mitigate particular denial-of-service mechanisms;
-they do not keep a saturated link available or make authentication work free.
+A future gateway could restrict backend services to explicitly authorized QLP
+identities. That requires policy mapping keys to services/operations, isolated
+backend listeners, revocation/recovery, safe adapters and operational tests.
+The present one-message receiver does not hide existing SSH/database listeners,
+configure host firewalls, provide an IP tunnel or authenticate application-level
+permissions beyond the configured callback peer.
 
-Quantum Leap has no TCP handshake, so TCP SYN handling and TCP sequence numbers
-are absent from its own transport. That does not remove the analogous attack
-surface in Quantum Leap's parser, admission logic, handshake and session state.
-The meaningful comparison is with current authenticated encrypted transports,
-not only with an unencrypted TCP socket.
+## Evidence still needed for production consideration
 
-The protocol does not fix malware, stolen signing keys, application bugs,
-incorrect authorization, or compromised trust bootstrap. A known-current-secret
-attacker can derive later symmetric epochs; fresh authenticated KEM entropy and
-the end of compromise are necessary for stronger recovery claims.
-
-## Private-network gateway direction
-
-A gateway could expose an application only to permitted Quantum Leap identities.
-That requires an explicit authorization policy mapping keys to services and
-operations, isolation of backend listeners, service adapters, safe credential
-handling, and operational recovery. Authentication alone is not authorization.
-
-The current reference receiver admits one configured peer to one bounded
-message callback. It does not configure host firewalls, hide existing SSH or
-database listeners, implement an IP tunnel, or automatically convert a server
-into a Quantum Leap-only network. Those are separate gateway features.
-
-## Production acceptance evidence still required
-
-- External cryptographic and implementation review, with public or otherwise
-  reviewable findings and verified fixes.
-- Long-running coverage-guided fuzzing and protocol-state fuzzing, retained
-  corpora and crash triage, including adversarial concurrency.
-- Independent interoperation beyond the two implementations developed here.
-- WAN congestion/fairness testing, realistic NAT and firewall trials, resource
-  exhaustion testing, and platform/secret-lifecycle assessment.
-
-Short local test and fuzz runs are useful engineering checks. Their bounded
-scope must remain visible in any security or deployment claim.
+- Independent cryptographic construction and full implementation audit, with
+  findings and verified fixes.
+- Sustained parser and authenticated-state fuzzing, retained corpora and triage,
+  including concurrency and platform/provider faults.
+- Independently developed interoperation, operational key provisioning/rotation
+  and revocation, provider/hardware side-channel and secret-lifecycle assessment.
+- WAN loss, congestion and fairness experiments; NAT/firewall/MTU trials; resource
+  exhaustion measurements and operational monitoring/recovery.

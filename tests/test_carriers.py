@@ -3,12 +3,13 @@ from contextlib import redirect_stderr, redirect_stdout
 import errno
 import hashlib
 import io
+import os
 from pathlib import Path
 import socket
 import struct
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 
@@ -39,6 +40,41 @@ class CarrierValidationTests(unittest.TestCase):
                     cli.demo(carrier, protocol)
             create_socket.assert_not_called()
             self.assertEqual(output.getvalue(), "")
+
+    def test_udp_profile_verifies_family_and_kernel_protocol(self):
+        with carriers.udp() as udp:
+            self.assertEqual(transport._profile(udp), 1)
+        wrong_family = Mock(type=socket.SOCK_DGRAM, family=socket.AF_INET6)
+        with self.assertRaisesRegex(ValueError, "IPv4"):
+            transport._profile(wrong_family)
+        wrong_family.getsockopt.assert_not_called()
+        if not hasattr(socket, 'SO_PROTOCOL') or not hasattr(socket, 'IPPROTO_UDPLITE'):
+            return
+        try:
+            lite = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDPLITE)
+        except OSError as exc:
+            if exc.errno == errno.EPROTONOSUPPORT:
+                return
+            raise
+        with lite:
+            with self.assertRaisesRegex(ValueError, 'IPPROTO_UDP'):
+                transport._profile(lite)
+            # socket(fileno=...) allows declared metadata that differs from the fd.
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP,
+                               fileno=os.dup(lite.fileno())) as mislabeled:
+                self.assertEqual(mislabeled.proto, socket.IPPROTO_UDP)
+                with self.assertRaisesRegex(ValueError, 'IPPROTO_UDP'):
+                    transport._profile(mislabeled)
+
+    def test_without_kernel_protocol_query_require_explicit_udp(self):
+        with (carriers.udp() as actual, patch.object(socket, "SO_PROTOCOL", None, create=True)):
+            adapter = Mock(wraps=actual)
+            adapter.family, adapter.type, adapter.proto = actual.family, actual.type, actual.proto
+            self.assertEqual(transport._profile(adapter), 1)
+            for unknown in (None, 0, 136):
+                adapter.proto = unknown
+                with self.assertRaisesRegex(ValueError, 'IPPROTO_UDP'):
+                    transport._profile(adapter)
 
     def test_zero_port_belongs_to_the_native_carrier(self):
         endpoints = [(SOURCE, 0), (SOURCE, 2048)]
@@ -115,8 +151,8 @@ class RawIPUnitTests(unittest.TestCase):
             "reserved flag": ipv4(PAYLOAD, flags_and_offset=0x8000),
             "oversized payload": ipv4(PAYLOAD.ljust(wire.MAX_UDP + 1, b"\0")),
             "wrong magic": ipv4(b"NOPE" + PAYLOAD[4:]),
-            "wrong QLP1 version": ipv4(PAYLOAD[:4] + b"\x02" + PAYLOAD[5:]),
-            "truncated QLP1 header": ipv4(b"QLP1"),
+            "wrong QLP2 version": ipv4(PAYLOAD[:4] + b"\x01" + PAYLOAD[5:]),
+            "truncated QLP2 header": ipv4(b"QLP2"),
         }
         for label, junk in malformed.items():
             with self.subTest(label=label), carriers.raw_ip(253) as raw:
@@ -173,12 +209,15 @@ class CarrierLoopbackTests(unittest.TestCase):
             self.transfer(receiver, sender)
 
     def test_raw_ip_loopback(self):
-        try:
-            receiver = self.enterContext(carriers.raw_ip(253))
-            sender = self.enterContext(carriers.raw_ip(253))
-        except PermissionError as exc:
-            self.skipTest(f"raw loopback requires CAP_NET_RAW or equivalent privileges ({exc})")
-        self.transfer(receiver, sender)
+        for protocol in (253, 254):
+            try:
+                receiver = self.enterContext(carriers.raw_ip(protocol))
+                sender = self.enterContext(carriers.raw_ip(protocol))
+            except PermissionError as exc:
+                self.skipTest(f"raw loopback requires CAP_NET_RAW or equivalent privileges ({exc})")
+            with self.subTest(protocol=protocol):
+                sender.bind(("127.0.0.2", 0))
+                self.transfer(receiver, sender)
 
 
 class CarrierCLITests(unittest.TestCase):
@@ -220,12 +259,12 @@ class CarrierCLITests(unittest.TestCase):
         with (
             TemporaryDirectory() as directory,
             patch.object(carriers, "raw_ip") as raw_ip,
-            patch.object(cli, "read_limit") as read_limit,
+            patch.object(cli, "read_regular") as read_limit,
             patch.object(transport, "send", return_value=digest) as send,
             patch.object(transport, "receive", side_effect=receive) as accept,
             redirect_stdout(io.StringIO()) as stdout,
         ):
-            sock = raw_ip.return_value.__enter__.return_value
+            sock = raw_ip.return_value
             output = Path(directory, "output")
             read_limit.side_effect = [
                 identity.private_bytes_raw(), peer.public_bytes_raw(), payload,

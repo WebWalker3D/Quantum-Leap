@@ -1,11 +1,22 @@
 from concurrent.futures import ThreadPoolExecutor
+import copy
 import hashlib
+import os
+from pathlib import Path
+import pickle
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
 from quantum_leap import crypto as c, transport as t, wire as w
+
+
+def damage(data, index=-1):
+    bad = bytearray(data)
+    bad[index] ^= 1
+    return bytes(bad)
 
 
 class CryptoTests(unittest.TestCase):
@@ -14,120 +25,254 @@ class CryptoTests(unittest.TestCase):
         self.b = MLDSA65PrivateKey.generate()
         self.sid = bytes(range(16))
         self.cookie = bytes(range(40))
-        self.hello, self.eph = c.client_hello(self.a, self.b.public_key(), self.sid, self.cookie)
+        self.offer = c._ClientOffer(self.a, self.b.public_key(), self.sid, self.cookie, 1)
+        self.server = self.respond()
 
-    def test_agreement_and_confirmation(self):
-        server, finished, records = c.server_hello(self.b, self.a.public_key(), self.sid, self.hello)
-        check, client = c.client_finish(self.eph, self.b.public_key(), self.sid, self.hello, server)
-        self.assertEqual(check, finished)
-        packet = client.seal(b'hello')
-        self.assertEqual(records.open(packet), b'hello')
-        with self.assertRaises(ValueError):
-            records.open(packet)
+    def respond(self, **kwargs):
+        params = dict(identity=self.b, peer=self.a.public_key(), sid=self.sid,
+                      hello=self.offer.hello, cookie=self.cookie, carrier=1)
+        return c._PendingAuth(**(params | kwargs))
+
+    def test_agreement_activation_and_replay(self):
+        self.assertEqual(len(self.offer.hello), w.INIT_SIZE)
+        self.assertFalse(hasattr(self.server, 'seal'))
+        auth, waiting = self.offer.authenticate(self.server.response)
+        self.assertFalse(hasattr(waiting, 'seal'))
+        with self.assertRaises(RuntimeError):
+            self.offer.authenticate(self.server.response)
+        rx = self.server.activate(auth, lambda: True)
+        with self.assertRaises(RuntimeError):
+            self.server.activate(auth, lambda: True)
+        ack = rx.seal(t.ESTABLISHED)
         with self.assertRaises(InvalidTag):
-            client.open(packet)
-        self.assertNotEqual(records.seal(b'hello'), packet)
+            waiting.confirm(damage(ack))
+        tx = waiting.confirm(ack)
+        with self.assertRaises(RuntimeError):
+            waiting.confirm(ack)
+        packet = tx.seal(b'hello')
+        self.assertEqual(rx.open(packet), b'hello')
+        with self.assertRaises(ValueError):
+            rx.open(packet)
+        with self.assertRaises(InvalidTag):
+            tx.open(tx.seal(b'reflection'))
+        self.assertNotEqual(rx.seal(b'hello'), packet)
 
-    def test_wrong_pins_and_transcript(self):
-        other = MLDSA65PrivateKey.generate()
-        for local, peer, sid, hello in ((other, self.a, self.sid, self.hello),
-                                        (self.b, other, self.sid, self.hello),
-                                        (self.b, self.a, bytes(16), self.hello),
-                                        (self.b, self.a, self.sid, self.hello[:-1] + bytes([self.hello[-1]^1]))):
-            with self.assertRaises((ValueError, InvalidSignature)):
-                c.server_hello(local, peer.public_key(), sid, hello)
-        server, _, _ = c.server_hello(self.b, self.a.public_key(), self.sid, self.hello)
+    def test_wrong_confirmation_consumes_provisional_owner(self):
+        for skip, kind in ((False, t.DATA), (True, t.ESTABLISHED)):
+            offer = c._ClientOffer(self.a, self.b.public_key(), self.sid, self.cookie, 1)
+            pending = self.respond(hello=offer.hello)
+            auth, waiting = offer.authenticate(pending.response)
+            rx = pending.activate(auth, lambda: True)
+            if skip:
+                rx.seal(t.ESTABLISHED)
+            with self.assertRaises(c.ProtocolError):
+                waiting.confirm(rx.seal(kind))
+            with self.assertRaises(RuntimeError):
+                waiting.confirm(rx.seal(t.ESTABLISHED))
+
+    def test_client_withholds_proof_until_valid_server_signature_and_finished(self):
+        signer = Mock(wraps=self.a)
+        offer = c._ClientOffer(signer, self.b.public_key(), self.sid, self.cookie, 1)
+        self.assertFalse(signer.sign.called)
+        self.assertNotIn(c.pin(self.a.public_key()), offer.hello)
+        self.assertNotIn(c.pin(self.b.public_key()), offer.hello)
+        response = self.respond(hello=offer.hello).response
         for index in (0, 32, 1120, -1):
-            damaged = bytearray(server)
-            damaged[index] ^= 1
             with self.assertRaises((ValueError, InvalidSignature)):
-                c.client_finish(self.eph, self.b.public_key(), self.sid, self.hello, bytes(damaged))
+                offer.authenticate(damage(response, index))
+        wrong = self.respond(hello=offer.hello, identity=MLDSA65PrivateKey.generate())
         with self.assertRaises(InvalidSignature):
-            c.client_finish(self.eph, other.public_key(), self.sid, self.hello, server)
+            offer.authenticate(wrong.response)
+        signer.sign.assert_not_called()
+        offer.authenticate(response)
+        signer.sign.assert_called_once()
 
-    def test_aead_aad_and_exhaustion(self):
-        server, _, rx = c.server_hello(self.b, self.a.public_key(), self.sid, self.hello)
-        _, tx = c.client_finish(self.eph, self.b.public_key(), self.sid, self.hello, server)
-        packet = tx.seal(b'secret')
-        for index in (7, w.HEADER.size + 7, -1):
-            bad = bytearray(packet)
-            bad[index] ^= 1
-            with self.assertRaises((ValueError, InvalidTag)):
-                rx.open(bytes(bad))
-        self.assertEqual(rx.open(packet), b'secret')
-        # Exercise the last legal number after advancing through every epoch.
-        for sequence in range(1024, c.LIMIT, 1024):
-            tx.next_number = sequence
-            self.assertEqual(rx.open(tx.seal(b'epoch')), b'epoch')
-        tx.next_number = c.LIMIT - 1
-        last = tx.seal(b'last')
-        self.assertEqual(rx.open(last), b'last')
-        with self.assertRaises(OverflowError):
-            tx.seal(b'over')
+    def test_wrong_client_pin_and_bad_client_finished(self):
+        wrong = self.respond(peer=MLDSA65PrivateKey.generate().public_key())
+        auth, _ = self.offer.authenticate(wrong.response)
+        with self.assertRaises(InvalidSignature):
+            wrong.activate(auth, lambda: True)
+        with self.assertRaises(RuntimeError):
+            wrong.activate(auth, lambda: True)
+        offer = c._ClientOffer(self.a, self.b.public_key(), self.sid, self.cookie, 1)
+        pending = self.respond(hello=offer.hello)
+        with patch.object(c, "_cf", return_value=bytes(48)):
+            bad, _ = offer.authenticate(pending.response)
+        with self.assertRaises(c.ProtocolError):
+            pending.activate(bad, self.fail)
 
-    def test_kem_direction_and_freshness(self):
-        from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
-        key = MLKEM768PrivateKey.generate()
-        shared, enc = key.public_key().encapsulate()
-        self.assertEqual(shared, key.decapsulate(enc))
-        self.assertNotEqual(shared, MLKEM768PrivateKey.generate().decapsulate(enc))
-        fresh_hello, _ = c.client_hello(self.a, self.b.public_key(), self.sid, self.cookie)
-        self.assertNotEqual(fresh_hello[168:1352], self.hello[168:1352])
-        s1, cf1, r1 = c.server_hello(self.b, self.a.public_key(), self.sid, self.hello)
-        s2, cf2, r2 = c.server_hello(self.b, self.a.public_key(), self.sid, self.hello)
-        self.assertNotEqual(s1[:1120], s2[:1120])
-        self.assertNotEqual(cf1, cf2)
-        self.assertNotEqual(r1.seal(b'test'), r2.seal(b'test'))
+    def test_carrier_cookie_kem_validation_and_freshness(self):
+        for fields in (dict(carrier=3), dict(cookie=damage(self.cookie)),
+                       dict(hello=self.offer.hello[:73] + bytes([255]) * 1184)):
+            with self.assertRaises(ValueError):
+                self.respond(**fields)
+        with self.assertRaises(ValueError):
+            self.respond(peer=self.b.public_key())
+        new = c._ClientOffer(self.a, self.b.public_key(), self.sid, self.cookie, 1)
+        self.assertNotEqual(new.hello[41:73], self.offer.hello[41:73])
+        self.assertNotEqual(new.hello[73:], self.offer.hello[73:])
+        self.assertNotEqual(self.respond().response[:1120], self.server.response[:1120])
+        kem = MLKEM768PrivateKey.generate()
+        shared, ct = kem.public_key().encapsulate()
+        self.assertEqual(shared, kem.decapsulate(ct))
+        self.assertNotEqual(shared, MLKEM768PrivateKey.generate().decapsulate(ct))
+
+    def test_four_bad_auth_tags_and_deferred_verification(self):
+        auth, _ = self.offer.authenticate(self.server.response)
+        for _ in range(3):
+            with self.assertRaises(InvalidTag):
+                self.server.activate(damage(auth), self.fail)
+        with self.assertRaises(c.SecurityLimitError):
+            self.server.activate(damage(auth), self.fail)
+        with self.assertRaises(RuntimeError):
+            self.server.activate(auth, lambda: True)
+        offer = c._ClientOffer(self.a, self.b.public_key(), self.sid, self.cookie, 1)
+        pending = self.respond(hello=offer.hello)
+        auth, _ = offer.authenticate(pending.response)
+        self.assertIsNone(pending.activate(auth, lambda: False))
+        with patch.object(c, "_auth_aead", side_effect=AssertionError("duplicate decrypt")):
+            with self.assertRaises(ValueError):
+                pending.activate(damage(auth), self.fail)
+            self.assertIsNotNone(pending.activate(auth, lambda: True))
+
+    def test_auth_provider_failure_spends_owner(self):
+        with patch.object(c, '_auth_aead') as provider:
+            provider.return_value.encrypt.side_effect = OSError("provider failed")
+            with self.assertRaises(OSError):
+                self.offer.authenticate(self.server.response)
+        with self.assertRaises(RuntimeError):
+            self.offer.authenticate(self.server.response)
+
+    def test_reentrant_activation_does_not_release_an_extra_owner(self):
+        auth, _ = self.offer.authenticate(self.server.response)
+        def allow():
+            with self.assertRaisesRegex(RuntimeError, "in progress"):
+                self.server.activate(auth, lambda: True)
+            return True
+        self.assertIsNotNone(self.server.activate(auth, allow))
+        with self.assertRaisesRegex(RuntimeError, "spent"):
+            self.server.activate(auth, lambda: True)
+
+    def test_copy_pickle_fork_and_thread_refused(self):
+        auth, waiting = self.offer.authenticate(self.server.response)
+        records = self.server.activate(auth, lambda: True)
+        ack = records.seal(t.ESTABLISHED)
+        checks = [(self.offer, lambda: self.offer.authenticate(self.server.response)),
+                  (self.server, lambda: self.server.activate(auth, lambda: True)),
+                  (waiting, lambda: waiting.confirm(ack)), (records, lambda: records.seal(b'x'))]
+        with ThreadPoolExecutor() as pool:
+            for owner, operation in checks:
+                for clone in (copy.copy, copy.deepcopy, pickle.dumps):
+                    with self.assertRaises(TypeError):
+                        clone(owner)
+                with self.assertRaisesRegex(RuntimeError, "different process or thread"):
+                    pool.submit(operation).result()
+        if hasattr(os, 'fork'):
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    records.seal(b'child')
+                except RuntimeError:
+                    os._exit(0)
+                os._exit(1)
+            self.assertEqual(os.waitpid(pid, 0)[1], 0)
+        self.assertEqual(waiting.confirm(ack).open(records.seal(b'parent')), b'parent')
 
 
 class RotationTests(unittest.TestCase):
     def setUp(self):
         self.sid = bytes(range(16))
-        self.initial = bytes(range(36))
-        reverse = bytes(reversed(self.initial))
-        self.tx = c.Records(self.sid, self.initial, reverse)
-        self.rx = c.Records(self.sid, reverse, self.initial)
+        root = bytes(range(48))
+        rev = root[::-1]
+        self.tx, self.rx = c._Records(self.sid, root, rev), c._Records(self.sid, rev, root)
 
-    def test_known_epoch_vectors_and_global_nonce(self):
-        # Vectors calculated independently with RFC 5869 Extract/Expand using HMAC.
-        materials = [
-            self.initial,
-            bytes.fromhex('3217875bb12cfc529d5d889990f37312e42142cae6db256b19a82d5007e38603002034b6'),
-            bytes.fromhex('fbf2fc3d0a41b365c4c66a44b78225b8d4add7204df21d248b7ff350b3beb26938b43d22'),
-        ]
-        self.tx.next_number = 1023
-        for n in (1023, 1024, 1025, 2047, 2048):
-            self.tx.next_number = n
-            packet = self.tx.seal(b'epoch test')
-            material = materials[n // 1024]
-            number = n.to_bytes(8, 'big')
-            aad = w.header(w.RECORD, self.sid) + number
-            expected = AESGCM(material[:32]).encrypt(material[32:] + number, b'epoch test', aad)
-            self.assertEqual(packet, aad + expected)
-            self.assertEqual(self.rx.open(packet), b'epoch test')
+    def test_fixed_agreement_and_epoch_vectors(self):
+        path = Path(__file__).resolve().parents[1] / "docs/vectors/qlp2.txt"
+        v = {k: bytes.fromhex(value) for line in path.read_text().splitlines() if not line.startswith('#')
+             for k, value in [line.split('=', 1)]}
+        client = MLDSA65PrivateKey.from_seed_bytes(v['client_seed'])
+        signer = Mock(wraps=client)
+        signer.sign.return_value = v['client_signature']
+        peer = MLDSA65PrivateKey.from_seed_bytes(v['server_seed']).public_key()
+        with (patch.object(c, 'MLKEM768PrivateKey') as module,
+              patch.object(c.os, 'urandom', return_value=v['nonce_c'])):
+            module.generate.return_value = MLKEM768PrivateKey.from_seed_bytes(v['ephemeral_seed'])
+            offer = c._ClientOffer(signer, peer, v['sid'], v['cookie'], 1)
+        self.assertEqual(c.digest(offer.hello), v['ci_sha384'])
+        sc = v['nonce_s'] + v['kem_ciphertext']
+        self.assertEqual(c._transcript(v['sid'], offer.hello, sc), v['t0'])
+        auth, waiting = offer.authenticate(sc + v['server_signature'] + v['server_finished'])
+        signer.sign.assert_called_once_with(v['client_input'])
+        self.assertEqual(auth, v['auth'])
+        rx = c._Records(v['sid'], v['server_root_0'], v['client_root_0'])
+        tx = waiting.confirm(rx.seal(t.ESTABLISHED))
+        for seq in range(2049):
+            record = tx.seal(b'QLP2 public vector')
+            if seq in (0, 1023, 1024, 2048):
+                self.assertEqual(record, v[f'record_{seq}'])
+                self.assertEqual(rx.open(record), b'QLP2 public vector')
 
-    def test_unverified_epoch_does_not_mutate_receiver(self):
-        self.tx.next_number = 1022
-        self.assertEqual(self.rx.open(self.tx.seal(b'previous')), b'previous')
-        last = self.tx.seal(b'current')
-        first = self.tx.seal(b'next')
-        damaged = first[:-1] + bytes([first[-1] ^ 1])
+    def test_preconditions_epoch_rejection_and_exhaustion(self):
+        with patch.object(c, 'LIMIT', 1025):
+            for _ in range(1023):
+                self.tx.seal(b'warmup')
+            last = self.tx.seal(b'current')
+            for bad, error in ((bytearray(b'x'), TypeError), (bytes(w.MAX_UDP), ValueError)):
+                with self.assertRaises(error):
+                    self.tx.seal(bad)
+            first = self.tx.seal(b'next')
+            with self.assertRaises(c.SecurityLimitError):
+                self.tx.seal(b'over')
         with self.assertRaises(InvalidTag):
-            self.rx.open(damaged)
-        # Bogus far-future inputs never enter HKDF or consume replay state.
+            self.rx.open(damage(first))
         with patch.object(c, 'derive', side_effect=AssertionError("unexpected KDF")):
-            for number in (2048, c.LIMIT - 1, c.LIMIT):
-                far = first[:w.HEADER.size] + number.to_bytes(8, 'big') + first[w.HEADER.size + 8:]
+            for seq in (2048, c.LIMIT - 1, c.LIMIT):
+                far = first[:w.HEADER.size] + seq.to_bytes(8, 'big') + first[w.HEADER.size + 8:]
                 with self.assertRaises(ValueError):
                     self.rx.open(far)
-        self.assertEqual(self.rx.open(last), b'current')
-        self.assertEqual(self.rx.open(first), b'next')
+            with self.assertRaises(InvalidTag):
+                self.rx.open(damage(first))
+            self.assertEqual(self.rx.open(last), b'current')
+            self.assertEqual(self.rx.open(first), b'next')
         with self.assertRaises(ValueError):
             self.rx.open(last)
 
+    def test_tag_limit_persists_across_success_and_epoch(self):
+        one = self.tx.seal(b'zero')
+        for _ in range(1023):
+            self.tx.seal(b'advance')
+        two = self.tx.seal(b'new epoch')
+        for _ in range(1023):
+            with self.assertRaises(InvalidTag):
+                self.rx.open(damage(one))
+        self.assertEqual(self.rx.open(one), b'zero')
+        for bad in (one, damage(two, 7), two[:23]):
+            with self.assertRaises(ValueError):
+                self.rx.open(bad)
+        self.assertEqual(self.rx.open(two), b'new epoch')
+        three = self.tx.seal(b'three')
+        with self.assertRaises(c.SecurityLimitError):
+            self.rx.open(damage(three))
+        with self.assertRaises(c.SecurityLimitError):
+            self.rx.open(three)
+        with self.assertRaises(c.SecurityLimitError):
+            self.rx.seal(b'after closure')
+
+    def test_nonce_reserved_and_send_poisoned_on_uncertain_failure(self):
+        with patch.object(c, 'AESGCM') as provider:
+            tx = c._Records(self.sid, bytes(48), bytes(48))
+            provider.return_value.encrypt.side_effect = RuntimeError("uncertain")
+            with self.assertRaisesRegex(RuntimeError, "uncertain"):
+                tx.seal(b'data')
+            with self.assertRaises(c.SecurityLimitError):
+                tx.seal(b'other data')
+            provider.return_value.encrypt.assert_called_once()
+        self.assertFalse(hasattr(tx, "next_number"))
+        self.assertFalse(hasattr(c, "Records"))
+
     def test_udp_transfer_through_rotation(self):
         sender, receiver = MLDSA65PrivateKey.generate(), MLDSA65PrivateKey.generate()
-        payload = bytes(range(256)) * 5120  # 1.25 MiB spans both directional epoch boundaries.
+        payload = bytes(range(256)) * 5120
         accepted = []
         with t.udp() as server, t.udp() as client, ThreadPoolExecutor(max_workers=1) as pool:
             server.bind(('127.0.0.1', 0))

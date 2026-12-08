@@ -8,8 +8,9 @@ Each milestone needs explicit evidence before its claim enters the README.
 - Review the exact authenticated key exchange against contemporary KEM guidance.
 - Model transcript agreement, replay, role confusion, state exhaustion, and
   overlapping/repeated sessions. Analyze forward-secrecy assumptions explicitly.
-- Fuzz wire parsing, bounds, and every transition. Add reproducible adversarial
-  packet traces and cross-implementation test vectors.
+- Sustain fuzzing of wire parsing, bounds and authenticated transitions. Extend the
+  v2 adversarial regressions and public project vectors with externally authored
+  traces, concurrency models and longer campaigns.
 - Extend the existing Rust/Python interoperability checks with an independently
   developed implementation and externally authored vectors, to reveal shared
   design assumptions.
@@ -19,7 +20,7 @@ fixes, interoperable transcripts, and sustained fuzzing results.
 
 ## 2. A transport suitable for sustained WAN traffic
 
-The v0.1 stop-and-wait sender is intentionally simple and latency-limited.
+The v2 stop-and-wait sender is intentionally simple and latency-limited.
 Replace it with a bounded flight window, selective acknowledgments, accurate
 round-trip-time estimation, loss recovery, and a reviewed paced congestion
 controller. Receiver credit must be separate from network congestion state.

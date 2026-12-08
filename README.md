@@ -1,91 +1,115 @@
-# Quantum Leap
+# Quantum Leap v2
 
-**An experimental post-quantum encrypted message protocol with interchangeable carriers.**
+**An experimental post-quantum message transport that can run directly over IPv4, without TCP or UDP.**
 
-Quantum Leap gives participating applications a transport with its own
-authentication, encrypted records, message boundaries, and delivery receipts.
-Its default compatible mode uses existing Internet routing and ordinary UDP
-sockets. Its native experimental mode carries the same protocol directly in
-IPv4. Routers do not need to interpret Quantum Leap's encrypted messages.
+Quantum Leap gives participating applications mutually authenticated identities,
+encrypted messages, automatic traffic-key updates and authenticated delivery
+receipts. Native Linux mode uses IP protocol 253 or 254. An explicit UDP mode
+supports paths that permit UDP. Neither mode requires changes to router firmware;
+the selected traffic must still be allowed by the network's NAT/firewall policy.
 
-The compatible mode retains **UDP and IP**; native mode retains **IP only**.
-Both replace TCP's role for participating applications and use post-quantum
-cryptography instead of RSA. This is not an IP replacement, a packetless network,
-or a drop-in replacement for every existing application's networking stack.
+**Current profile: wire version 2 (`QLP2`), software 0.2.0, Rust with an independent
+Python reference implementation.** This is experimental software and a new,
+internally reviewed cryptographic composition. It has not had an independent
+external security audit. Standardized primitives do not establish the security
+of the complete protocol.
 
-**Status: v0.1 experimental Rust implementation with a Python reference.** The wire format and security
-composition are new and unaudited. Standardized cryptographic components do not
-make the whole protocol a standardized or proven secure construction. This
-version establishes a working, testable foundation; it does not claim to beat
-TCP or QUIC on throughput, latency, or security.
+IP remains the routing layer on the existing Internet. Quantum Leap replaces
+transport and authentication functions for integrated applications. Applications
+exchange complete bounded messages; the network still carries packets. The
+outer IP header, carrier metadata, QLP2 header, sizes and timing remain visible.
+Every application byte is encrypted and authenticated.
 
-## What v0.1 provides
+## What changed in v2
 
-| Area | v0.1 profile |
+The [v1 audit and disposition report](docs/audits/V2_REMEDIATION.md) records the
+findings, their reachability and the changes they require. The most consequential
+changes are:
+
+- **Server authentication before client identity disclosure.** An unsigned fresh
+  KEM offer carries no stable client pin hash. The client verifies its pinned
+  server before sending its own signature inside an encrypted AUTH flight.
+- **Single-use cryptographic state.** Pending handshake owners activate once;
+  retries reuse cached ciphertext. Internal Python state rejects ordinary
+  copying, serialization, use after fork and use from another thread.
+- **Bounded concurrent admission.** Sixteen pre-DATA contexts, two per source IP,
+  hard expirations, and separate global/per-IP budgets for replies, server key
+  exchange/signing and client-signature verification replace the sole v1 slot.
+- **Separate update roots and record keys.** Traffic keys rotate every 1024 fresh
+  records. A lifetime failed-tag budget closes the session after 1024 failed
+  record verifications; successful packets do not reset it.
+- **Explicit commit semantics.** A final receipt is prepared before application
+  acceptance and transmitted afterward. Later cleanup errors preserve the known
+  outcome. Output files appear complete through atomic no-replace publication.
+- **A fresh incompatible wire version.** Carrier selection is authenticated;
+  v1, mixed carriers and weaker suites are rejected without fallback.
+
+These changes address specific weaknesses. They do not make endpoints
+unhackable, guarantee availability under DDoS, or establish superiority over
+mature encrypted transports. See [the threat model](SECURITY.md).
+
+## Implemented profile
+
+| Area | QLP2 behavior |
 |---|---|
-| Peer authentication | Mutually pinned ML-DSA-65 public keys |
-| Session secret | Fresh ephemeral ML-KEM-768 exchange |
-| Application protection | AES-256-GCM with full 128-bit authentication tags |
-| Key derivation | Domain-separated HKDF-SHA-384 |
-| Traffic-key rotation | Automatic directional epochs every 1024 fresh records |
-| Carrier | UDP/IPv4 by default; explicit raw IPv4 experimental mode |
-| Application model | One complete binary message/file per session, up to 8 MiB |
-| Reliability | Bounded stop-and-wait retransmission with pacing and backoff |
-| Admission | Stateless return-path cookie before large handshake allocation |
-| Framing | At most 1200 protocol bytes per carrier datagram; explicit handshake fragmentation |
-| Replay handling | Authentication before replay-state changes; duplicate delivery suppression |
-| Completion | Authenticated receipt after receiver acceptance |
-| Tools | Identity generation, sender, receiver, and live loopback demo |
+| Identity | Explicitly pinned, distinct ML-DSA-65 public keys |
+| Key establishment | Fresh ephemeral ML-KEM-768 per handshake attempt |
+| Record protection | AES-256-GCM, 128-bit tags, HKDF/HMAC-SHA384 |
+| Native carrier | Linux raw IPv4 protocol 253 or 254; no TCP/UDP header |
+| Compatibility carrier | Explicit UDP/IPv4; default for unprivileged examples |
+| Message | One binary message/file, up to 8 MiB, per session |
+| Reliability | Paced stop-and-wait; six cached transmissions per flight |
+| Key schedule | Separate directional roots; 1024-record epochs; monotonic counters |
+| Admission | Cookie, bounded contexts, work budgets and absolute deadlines |
+| Completion | Receipt after callback acceptance; bounded receipt linger |
+| CLI files | Regular-file inputs, restricted seeds, atomic no-replace outputs |
+| Tools | `keygen`, `export-public`, `send`, `receive`, `demo` |
 
-The exact wire rules and limits are in [the protocol specification](docs/PROTOCOL.md).
-The [security model](SECURITY.md) explains what these mechanisms do and do not
-protect. [Validation evidence](docs/VALIDATION.md) records the checks actually run.
+The byte-exact [QLP2 specification](docs/PROTOCOL_V2.md) is the source of truth.
+The [validation record](docs/VALIDATION.md) distinguishes completed checks from
+outstanding evidence. Historical [v1 wire rules](docs/archive/PROTOCOL_V1.md) and
+[v1 validation](docs/archive/VALIDATION_V1.md) are retained for comparison.
 
-## Quick start
+Library callers must give each whole-transfer call exclusive access to its
+socket/descriptor until it returns. Do not run another reader or transfer on the
+same underlying descriptor; use separate carriers for concurrent operations.
 
-The primary implementation is Rust. Install a current stable
-[Rust toolchain](https://www.rust-lang.org/tools/install), then:
+## Build and run
+
+The primary application uses Rust and forbids unsafe application code. The
+repository pins the tested Rust toolchain in `rust-toolchain.toml`; Cargo locks
+the dependency graph. This does not certify dependency internals.
 
 ```bash
 git clone https://github.com/WebWalker3D/Quantum-Leap.git
 cd Quantum-Leap
 cargo build --locked
-cargo run --locked -- demo
-cargo test --locked
+cargo test --locked --all-targets
+./target/debug/quantum-leap demo
 ```
 
-The application library and binary forbid unsafe Rust. Cryptography is provided
-by established crates, including RustCrypto ML-KEM and ML-DSA; this is not a
-claim that every dependency has been independently audited. The Python reference
-is retained for a second implementation and cross-language interoperability.
-
-### Python reference
-
-Use Python 3.11 or newer with a cryptography backend that supports ML-KEM and
-ML-DSA. The project declares `cryptography>=50.0.0,<51.0.0`. The reference code
-fails if those algorithms are unavailable; it does not replace them with mock
-cryptography or RSA.
+The Python reference requires Python 3.11 or newer and a provider implementing
+ML-KEM and ML-DSA. Its dependency range is `cryptography>=51.0.1,<52.0.0`. Missing
+provider support is an error; there is no RSA or mock-cryptography substitution.
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
-python -m quantum_leap demo
-```
-
-Both demos use real UDP sockets on loopback, fresh identities, and the real
-cryptographic primitives. They validate the received bytes. They are local
-correctness checks; public Internet and performance testing remain separate.
-
-Run the tests:
-
-```bash
 python -m unittest discover -s tests -v
+python tools/check_vectors.py
+python -m quantum_leap demo
+python tools/interop.py
 ```
 
-### Two separate processes (Rust)
+The independent fixture checker verifies fixed public test keys/signatures,
+KEM agreement, transcript hashes, client AUTH and the first three traffic epochs.
+The live interoperation tool transfers 1,310,976 bytes in each direction across
+key rotation. These are correctness checks, not WAN benchmarks.
 
-The following is a local laboratory example. Create the two identities once:
+## Two processes
+
+Create distinct local identities in a directory controlled by your account:
 
 ```bash
 mkdir -p .ql-demo
@@ -94,7 +118,7 @@ mkdir -p .ql-demo
 python -c "from pathlib import Path; Path('.ql-demo/input.bin').write_bytes(b'Hello through Quantum Leap! ' * 2000)"
 ```
 
-Start the receiver in one terminal:
+Start a receiver, using a concrete local address:
 
 ```bash
 ./target/debug/quantum-leap receive \
@@ -103,7 +127,7 @@ Start the receiver in one terminal:
   --output .ql-demo/received.bin --timeout 30
 ```
 
-Run the sender in another terminal:
+Then send from another terminal:
 
 ```bash
 ./target/debug/quantum-leap send \
@@ -112,149 +136,115 @@ Run the sender in another terminal:
   --input .ql-demo/input.bin --timeout 30
 ```
 
-Then compare the results:
-
 ```bash
-python -c "from pathlib import Path; a=Path('.ql-demo/input.bin').read_bytes(); b=Path('.ql-demo/received.bin').read_bytes(); print('identical:', a == b)"
+python -c "from pathlib import Path; print(Path('.ql-demo/input.bin').read_bytes() == Path('.ql-demo/received.bin').read_bytes())"
 ```
 
-Identity and output creation are exclusive: existing files are not silently
-overwritten. Use new filenames when repeating the example.
+Replace the Rust executable with `python -m quantum_leap` for the same reference
+commands. Both implementations share seed, public-pin and wire formats. Existing
+output/key files are never overwritten; choose new paths when repeating a run.
+Listeners default to loopback and reject `0.0.0.0`. The default overall timeout is
+600 seconds because stop-and-wait maximum-size transfers can take minutes over
+higher-latency paths; the example explicitly uses a shorter local timeout.
 
-The Python reference accepts the same commands and flags: replace
-`./target/debug/quantum-leap` with `python -m quantum_leap`. The two
-implementations share the seed, public-key and wire formats. After building
-Rust and installing the Python reference, `python tools/interop.py` exercises
-both directions with a message large enough to cross a key-rotation boundary.
-Use peers from the same release; experimental intermediate commits do not
-carry a compatibility guarantee.
+On separate machines each endpoint generates and keeps its own seed. Exchange
+only public pins, and authenticate their provenance through an independent
+trusted channel. An unverified key file does not establish who a peer is. Seeds
+are not encrypted at rest; private inputs must have no group/other permissions.
+Input symlinks and special files are rejected. Seeds must be owned by the
+effective UID or root; root-run commands require root-owned seeds and appropriate
+root-owned output parents. CLI publication guarantees apply to trusted local
+Linux/POSIX filesystems with unambiguous atomic hard-link semantics, not NFS or
+other uncertain remote-filesystem outcomes. Path ancestors and same-user/root
+access remain trusted.
 
-On separate machines, each peer generates and retains its own private identity.
-Exchange **only the public files**, and authenticate that exchange through a
-trusted channel. Copying an arbitrary public key from an untrusted peer is not
-identity verification. The private files are local secrets and are not encrypted
-at rest by this prototype.
+If key generation published its seed but failed to publish the public file,
+it preserves the seed and reports a partial pair. Recover the pin with:
 
-For remote use, choose an explicit listening interface and a reachable UDP
-address. The sample port is only a local example, not an assigned protocol port.
-The reference profile requires UDP reachability and a path that carries its
-1200-byte UDP payload. It does not create NAT mappings, bypass firewalls, or
-supply a TCP fallback. Loopback is the default listening scope.
+```bash
+./target/debug/quantum-leap export-public \
+  --identity .ql-demo/alice.key --public .ql-demo/alice-recovered.pub
+```
 
-## How the protocol works
+## Native delivery without TCP or UDP
 
-### Carrier modes
-
-| Mode | Wire carrier | Scope |
-|---|---|---|
-| Compatible (default) | Quantum Leap inside UDP/IPv4 | Ordinary UDP-reachable networks; no raw-socket privilege |
-| Native (explicit) | Quantum Leap directly inside IPv4 protocol 253 or 254 | Controlled experiments on paths that allow the selected protocol; raw-socket privilege required |
-| Direct Ethernet (future) | Quantum Leap directly in Ethernet frames | Proposed local Layer 2 profile; not implemented in this release |
-
-The protocol engine uses a datagram interface: send bytes to a peer, receive
-bytes with a source locator, and honor a timeout. Authentication, key derivation,
-records, message boundaries, receipts and retries are the same in both implemented
-modes. Carrier-specific bytes are outside Quantum Leap's authenticated header.
-There is no silent fallback or automatic carrier selection.
-
-Raw IPv4 is implemented for Linux. It uses the kernel's IPv4 header generation;
-the Quantum Leap bytes are the IP payload and there is no UDP or TCP header.
-Raw sockets require `CAP_NET_RAW` or equivalent local privileges. Start a
-controlled native test with those privileges and an explicitly selected
-experimental value:
+Native mode is an explicit Linux raw-socket profile requiring `CAP_NET_RAW` or
+equivalent local privileges. On a controlled host with those privileges:
 
 ```bash
 ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 253
+./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 254
+python tools/interop.py --ip-protocol 253
+python tools/interop.py --ip-protocol 254
 ```
 
-On separate endpoints, add `--carrier raw-ip --ip-protocol 253` to both
-send/receive commands and omit `--port`; raw IP has no UDP ports. Both endpoints
-must use the same experimental protocol value. An explicit `--local-ip` on
-the sender can select its source address. UDP mode rejects the raw-IP option;
-raw mode rejects a UDP port.
+For separate endpoint commands, add `--carrier raw-ip --ip-protocol 253` to both
+sides and omit `--port`. Use `--local-ip` to select the sender's local address.
+Native loopback examples bind client `127.0.0.2` and server `127.0.0.1` to keep
+the local source/destination distinct. Both sides must choose the same carrier
+and experimental number; the handshake binds that choice. No failed native
+attempt automatically switches to UDP.
 
-[IANA lists 253 and 254 for experimentation and testing](https://www.iana.org/assignments/protocol-numbers).
-They are shared values, not an allocation to Quantum Leap. The `QLP1`
-discriminator helps reject unrelated experimental payloads but grants no
-exclusive use. The choice is configurable and requires explicit opt-in, as
-experimental values are not permanent production identifiers. See
+[IANA reserves 253 and 254 for experimentation and testing](https://www.iana.org/assignments/protocol-numbers).
+They are shared experimental values, not a Quantum Leap allocation. The QLP2
+magic rejects unrelated payloads without granting exclusive use. See
 [RFC 4727](https://www.rfc-editor.org/rfc/rfc4727.html).
 
-Ordinary IP forwarding does not require TCP or UDP, but an existing firewall,
-NAT, or provider policy can still block raw protocol 253/254. Native mode does
-not promise to work on every ordinary Internet connection. UDP is the default
-because it is generally easier to deploy through existing middleboxes.
+Ordinary IP routing can carry an unfamiliar next-layer protocol without a new
+router implementation. Firewalls, NAT gateways and providers can still block
+it. Native mode cannot promise reachability across every existing Internet
+connection. UDP mode also needs a reachable allowed path. There is no automatic
+NAT traversal, relay or TCP fallback. The path must carry the selected mode's
+1200-byte QLP2 payload; automatic path-MTU discovery is not implemented.
 
-### Session and delivery
+## What acceptance means
 
-1. A small probe and stateless Retry cookie check that the initiating address
-   can receive replies before the receiver allocates a large handshake buffer.
-2. The peers authenticate a fresh ephemeral ML-KEM exchange with their pinned
-   ML-DSA identity keys. The transcript binds roles, version, identities, and
-   session material. Finished messages confirm possession of the shared secret.
-3. Independently derived traffic keys protect each direction. An authenticated
-   header and unique record number bind every encrypted body to its session.
-   Directional keys automatically advance to a new epoch every 1024 fresh
-   records. Sequence numbers never reset, and an unauthenticated record cannot
-   advance the receiver's key epoch.
-4. The sender divides a bounded message into encrypted fragments. Stop-and-wait
-   delivery, acknowledgments, retries, and duplicate suppression reconstruct it.
-5. A protected completion receipt tells the sender that the receiver accepted
-   the complete message. The close exchange allows prompt cleanup, with bounded
-   lingering when responses are lost.
+A sender success means the pinned peer returned a valid receipt for this message
+after its callback accepted it. The CLI callback fsyncs complete file contents
+and atomically publishes a new destination before that receipt is sent. File
+publication does not promise directory-entry durability after power failure.
 
-The Internet still carries packets. The new application abstraction is a
-complete message with an explicit acceptance result. Future independent
-channels and object scheduling are described in [the roadmap](docs/ROADMAP.md).
+A sender timeout or error after attempting DATA can leave delivery unconfirmed;
+the receiver may have committed while the receipt was lost. The sender never
+automatically starts a fresh session after DATA. Duplicate suppression is scoped
+to the live session. Applications must reconcile uncertain outcomes or use their
+own atomic transaction/deduplication system before retrying side effects.
 
-## What success means
+## Limits that remain
 
-A sender success means the authenticated peer accepted the complete message
-according to the protocol's acceptance callback. The reference receiver writes
-its output before generating that receipt. This does **not** promise storage
-durability across power loss or a machine crash.
-
-A sender timeout does not prove the receiver never accepted the message: the
-receipt may have been lost. The protocol suppresses duplicates within its
-bounded session state; it does not provide durable exactly-once application
-transactions across restarts or independently retried sessions.
-
-## Deliberate limits
-
-- Both implementations have one data fragment in flight. On a high-latency link,
-  this limits throughput to roughly one fragment per round trip. It is a
-  correctness baseline, not a high-performance transport yet.
-- One configured peer and one message per connection. No general service
-  discovery, public certificate authority, or automatic trust bootstrap.
-- No 0-RTT, resumption, multipath, migration, erasure coding, automatic path-MTU
-  discovery, or traffic-analysis anonymity.
-- No claim of post-compromise healing. New sessions introduce new ephemeral
-  KEM secrets. The automatic symmetric ratchet does not hide future keys from
-  an attacker who knows the current secret. Python cannot guarantee secure
-  erasure of all prior copies; Rust zeroizes owned secret material where supported.
-- The handshake, transport composition, and implementation need independent
-  cryptographic and network review before use with valuable secrets or as an
-  Internet-facing service.
+- One outstanding chunk limits throughput to roughly one 1100-byte fragment per
+  round trip. No congestion-controlled window, multiplexing or performance
+  advantage over TCP/QUIC is claimed.
+- One configured peer and one message per receive invocation. Key pinning is
+  authorization for this callback, not a general service-access policy.
+- No IPv6, 0-RTT, resumption, migration, multipath, FEC, raw Ethernet, durable
+  cross-session exactly-once processing, automatic revocation or trust bootstrap.
+- Encrypted client authentication is not traffic anonymity. Addresses, timing,
+  sizes, server identity and a known one-client policy can identify participants.
+- Traffic-root compromise exposes later epochs. Rotation alone cannot heal a
+  compromised process. Ephemeral forward secrecy depends on erasure, which
+  Python cannot guarantee and Rust cannot promise for every backend/compiler copy.
+- Resource controls do not preserve a saturated link or stop a distributed
+  reachable attacker from consuming admission capacity.
+- Independent construction/code audit, sustained fuzzing, realistic network
+  trials and platform/secret-lifecycle assessment remain necessary.
 
 ## Documentation
 
-- [Design contract](docs/DESIGN.md)
-- [Wire protocol and state machines](docs/PROTOCOL.md)
-- [Security and threat model](SECURITY.md)
-- [Security requirements and acceptance gates](docs/SECURITY_REQUIREMENTS.md)
-- [Validation record](docs/VALIDATION.md)
-- [Development roadmap](docs/ROADMAP.md)
+- [V2 audit findings and dispositions](docs/audits/V2_REMEDIATION.md)
+- [Exact QLP2 wire specification](docs/PROTOCOL_V2.md)
+- [Design decisions](docs/DESIGN.md)
+- [Security model](SECURITY.md)
+- [Security acceptance requirements](docs/SECURITY_REQUIREMENTS.md)
+- [Validation evidence](docs/VALIDATION.md)
+- [Roadmap](docs/ROADMAP.md)
 
-## Standards used
-
-The new protocol is built from established cryptographic primitives:
-
-- [NIST FIPS 203: ML-KEM](https://csrc.nist.gov/pubs/fips/203/final)
-- [NIST FIPS 204: ML-DSA](https://csrc.nist.gov/pubs/fips/204/final)
-- [NIST SP 800-227: KEM use](https://csrc.nist.gov/pubs/sp/800/227/final)
-- [NIST SP 800-38D: AES-GCM](https://csrc.nist.gov/pubs/sp/800/38/d/final)
-- [RFC 5869: HKDF](https://www.rfc-editor.org/rfc/rfc5869.html)
-- [RFC 8085: UDP usage](https://www.rfc-editor.org/rfc/rfc8085.html)
+The primitives are specified in [NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)
+and [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), with KEM guidance in
+[SP 800-227](https://csrc.nist.gov/pubs/sp/800/227/final) and HKDF in
+[RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html). This is post-quantum
+cryptography on ordinary computers, not quantum key distribution or a quantum
+communications channel.
 
 This repository does not currently grant a software license. A license choice
 is separate from making the source publicly readable.

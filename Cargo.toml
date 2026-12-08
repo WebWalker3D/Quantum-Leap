@@ -1,9 +1,12 @@
 [package]
 name = "quantum-leap"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 description = "Experimental mutually authenticated post-quantum IPv4 message transport"
+
+[features]
+fuzzing = []
 
 [dependencies]
 aes-gcm = { version = "0.10.3", features = ["zeroize"] }
@@ -13,8 +16,9 @@ getrandom = "0.4"
 hkdf = "0.12"
 hmac = "0.12"
 ml-dsa = { version = "0.1.2", features = ["zeroize"] }
-ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"] }
+ml-kem = { version = "0.3.5", features = ["getrandom", "zeroize"] }
 sha2 = "0.10"
+rustix = { version = "1", features = ["fs", "process"] }
 socket2 = { version = "0.6", features = ["all"] }
 subtle = "2"
 zeroize = "1"

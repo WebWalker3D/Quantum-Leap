@@ -1,172 +1,183 @@
-# Quantum Leap security model
+# Quantum Leap v2 security model
 
-## Status and reporting
+Quantum Leap is experimental. Its primitives are standardized, but QLP2's
+composition, state machines and implementations are new. Internal review,
+regression tests and short fuzz campaigns are not an independent external audit
+or proof that every vulnerability has been found. The exact implemented profile
+is in [PROTOCOL_V2.md](docs/PROTOCOL_V2.md); actual evidence belongs in
+[VALIDATION.md](docs/VALIDATION.md).
 
-Quantum Leap v0.1 is an experimental protocol with a Rust implementation and
-a Python reference.
-It has not received a formal security proof, an independent cryptographic
-audit, broad interoperability testing, or production deployment validation.
-Using NIST-standardized algorithms does not confer NIST approval on this
-protocol, software, or its cryptographic module.
+## Threat and trust boundary
 
-Report reproducible issues to the repository maintainer. Do not include private
-identity files, shared secrets, or other users' confidential data in public
-reports. No dedicated private reporting address has been established here.
+Assume an attacker can observe, drop, duplicate, reorder, inject and alter network
+traffic; spoof unauthenticated addresses; initiate valid return-path exchanges;
+and operate many sources. The endpoints must protect their signing seeds and
+live session state, obtain unpredictable entropy, use correct crypto providers,
+and authenticate their initial peer pins. An authorized application callback is
+trusted to define acceptance. A compromised authorized peer can send malicious
+application content; the protocol authenticates origin, not content safety.
 
-## Intended attacker model
+| Threat | Intended protection and remaining condition |
+|---|---|
+| Passive application-content interception | AES-256-GCM with distinct directional keys and unique nonces |
+| Peer impersonation / network MITM | Mutually pinned ML-DSA signatures and transcript/key confirmation; initial pin authenticity is external |
+| Future quantum attack on RSA-style public keys | ML-KEM-768 and ML-DSA-65 are used instead; resistance is based on current assumptions, not a guarantee against every future discovery |
+| Record modification/injection | Full 128-bit AEAD tags; fail before application processing |
+| Replay/session hijacking | Random SID, authenticated transcript, monotonic records and single-use activation |
+| Clear client identity proof | Client signs only after pinned server verification, and sends the proof encrypted |
+| Admission exhaustion | Cookies, finite candidate table, global/per-IP work limits and hard expirations; reachable distributed sources can exhaust them |
+| Endpoint malware or live-process compromise | No inherent protection |
+| Stolen signing key or wrong pinned key | No automatic recovery; update trust out of band and investigate compromise |
+| Application vulnerabilities or unauthorized service exposure | Outside this message transport; an explicit service authorization/gateway is separate work |
+| Link saturation and traffic analysis | No availability/anonymity guarantee |
 
-The design aims to resist a network attacker who can read, inject, modify,
-reorder, duplicate, delay, and drop carrier datagrams. Its public-key primitives
-are designed for resistance to known classical and quantum cryptanalytic
-attacks, under the assumptions of those algorithms. Availability against an
-attacker who can indefinitely drop packets is impossible.
+## Handshake assumptions and order
 
-The endpoint operating systems, random-number generators, cryptographic
-library, and initial public-key pins are trusted. The protocol does not defend
-against a compromised endpoint, stolen signing key, malicious application,
-corrupted trust bootstrap, or a break of the selected primitives.
+After a small return-path exchange, an unsigned INIT carries a fresh ephemeral
+ML-KEM key and nonce. It contains no stable client pin hash or signature. The
+server validates the carrier and cookie, then spends bounded work to encapsulate
+and sign the transcript. The client verifies its pinned server signature and
+Finished before producing its own proof. Client AUTH contains its signature and
+Finished encrypted under a distinct single-use handshake key. The server still
+checks the expected client signature: possession of an initiator's own handshake
+secret or a valid AUTH tag is not client authentication.
 
-## Trust and authentication
+Role labels, canonical headers, exact lengths, SID, selected carrier, both
+nonces and KEM material bind the exchange. The encrypted client signature binds
+ordered client/server identities. No negotiation or fallback can silently remove
+authentication, change a suite, adopt an unknown pin, or switch carriers. The
+first encrypted server record confirms that client authentication succeeded.
+Application DATA is forbidden before that confirmation.
 
-Each peer is explicitly configured with the other peer's ML-DSA-65 public key.
-A self-generated key or fingerprint is an identity label, not proof that the
-key belongs to a particular person, organization, or hostname. Users must
-authenticate the initial exchange of pins independently.
+The public server proof permits known-server-key testing. Addresses, sizes,
+timing, prior knowledge of the service, and a one-client-only policy can identify
+participants despite encrypted client AUTH. A compromised ephemeral KEM secret
+can retrospectively reveal AUTH. This is a limited client-proof privacy property,
+not a formal anonymity, deniability or unlinkability claim.
 
-The v0.1 protocol has one suite and one supported version. Unsupported values
-are rejected. There is no silent fallback to RSA, an unauthenticated handshake,
-or plaintext. The initial probe/Retry exchange is not identity authentication;
-its purpose is return-path validation and resource admission.
+## State ownership and nonces
 
-ML-KEM establishes a secret. ML-DSA authenticates the exchange. AES-GCM protects
-subsequent data. None of these roles can be omitted because another one exists.
-Every handshake signature and Finished value is tied to the canonical
-transcript described in [the wire specification](docs/PROTOCOL.md).
+The supported API is a whole send/receive operation. Low-level traffic
+constructors and counters are internal. A successful pending handshake activates
+once. Retransmission reuses the exact original ciphertext. AUTH uses nonce zero
+only under a fresh key with one permitted encryption invocation; state claims
+that opportunity before entering the cipher. An uncertain backend error consumes
+or poisons the owner, never rolls it back.
 
-## Forward secrecy and key lifecycle
+Rust record/pending state is private and non-Clone. Python prevents ordinary
+copy, deepcopy, serialization, use by another thread and inherited use after
+fork. Those controls prevent supported-programming mistakes. They are not a
+boundary against malicious code already in the interpreter, arbitrary memory
+writes, VM snapshots or complete state cloning.
 
-The client creates a fresh ephemeral ML-KEM key for each session. The server
-creates fresh encapsulation randomness and authenticates the exchange.
-Traffic keys are separated by direction and purpose. Previous traffic is
-intended to remain confidential after later identity-key exposure, assuming
-the ephemeral session material was not retained or compromised.
+Every direction has its own update root and global sequence. The sequence never
+resets across epochs; an epoch permits 1024 fresh records and the whole direction
+permits at most 2^20. Authentication precedes receive epoch/replay-state commit.
+Only the current or immediately following epoch may be tried. A lifetime cap of
+1024 actual failed record-tag checks terminates the state; valid traffic and
+updates do not replenish that budget. Syntax/replay rejections that never invoke
+AEAD do not spend it. This deliberately permits an on-path attacker to end a
+session by exhausting the cap, while bounding forgery attempts.
 
-The primary application is Rust and forbids unsafe application code. Owned
-secret material uses zeroization where supported. This narrows certain memory
-corruption and retention risks but does not establish correctness of the
-protocol, every dependency, or the execution platform.
+Separate labels derive the current AES material and next update root. Compromise
+confined to the current derived AES key does not directly disclose the update
+root. Compromise of that root or the endpoint still exposes future epochs. Fresh
+KEM entropy requires a new authenticated session; automatic symmetric rotation
+alone cannot heal a compromise.
 
-The Python reference's memory management cannot guarantee that every copy of a secret is
-securely overwritten. Dropping references is best effort. The prototype must
-not be used as evidence of secure zeroization or unconditional forward secrecy.
+## Ephemeral secrets and providers
 
-Directional traffic material automatically ratchets every 1024 newly encrypted
-records. Sequence numbers remain global and monotonic. A receive-side next
-epoch is only committed after a valid authentication tag; far-future epoch
-requests are rejected before an unbounded sequence of key derivations.
+Fresh client KEM state and responder encapsulation support forward secrecy with
+respect to later theft of a long-term signing seed, conditional on correctly
+erasing ephemeral/shared/traffic secrets. Rust zeroizes owned secret buffers and
+uses dependency zeroization features. Stack/compiler/backend copies, crash dumps,
+swap and hardware behavior require separate assessment. Python cannot guarantee
+erasure of immutable bytes or native backend copies. Neither implementation
+claims post-compromise security or proven constant-time behavior of its full stack.
 
-The profile bounds each direction's record budget at no more than
-2**20 encrypted records and ends the connection rather than rolling the nonce
-counter back. It has no session resumption and does not restore traffic keys
-after a restart. Fresh sessions perform new key establishment.
+Cryptographic primitive implementations come from RustCrypto and PyCA/OpenSSL,
+not new mathematical algorithms. The current locked Rust versions and Python
+provider actually tested are recorded in VALIDATION.md. Rust forbids unsafe
+application code; that rule does not audit or eliminate native/unsafe dependency
+internals. Upstream RustCrypto PQ crate documentation discloses its own audit
+limitations. Algorithm names matching NIST standards are not FIPS module
+validation for this application.
 
-Deriving later epochs from a compromised traffic secret does not restore secrecy. Quantum
-Leap v0.1 does not claim post-compromise recovery or protection against an
-attacker who still controls an endpoint. Identity-key replacement currently
-requires a new, independently authenticated public-key pin.
+## Availability, routing and timing
 
-## Record protection and replays
+All pre-DATA states count toward admission limits. Aggregate work limits persist
+through candidate turnover; per-IP caches are finite and may evict history under
+address churn. A cookie prevents some spoofed-source amplification, but it does
+not prove honest behavior. Hard lifetimes, separate work buckets, response pacing
+and a per-context invalid-AUTH cap bound particular costs. They do not make
+signatures free, guarantee fair access behind shared NAT or stop a distributed
+reachable attacker.
 
-AES-256-GCM uses a full 128-bit authentication tag. The 256-bit key size is not
-a claim of 256-bit authentication security or a single end-to-end quantum
-security level for the whole system.
+The active progress timer advances only on valid new DATA. Malformed, duplicate
+or non-progress traffic cannot keep a transfer alive. Responses use finite OS
+write deadlines; network deadlines do not preempt an arbitrary blocking callback
+or every possible kernel/storage stall. Fresh client retries are permitted only
+before any DATA send attempt, under the original overall deadline.
 
-Sending and receiving keys are distinct. Record numbers are monotonically
-allocated for fresh encryption. An exact cached ciphertext may be resent;
-changing plaintext or authenticated header bytes while reusing its nonce is
-forbidden. Any retransmission scheme must respect that distinction.
-
-An unauthenticated packet cannot advance replay state or authorize message
-allocation. Duplicate authenticated records can trigger a cached response
-when reliability requires it, but cannot cause a second application delivery.
-The bounds and replay behavior of the reference stop-and-wait state machine
-are specified explicitly; it is not a general unordered multipath receiver.
-
-## Resource and denial-of-service limits
-
-The receiver validates a return-path cookie before accepting large handshake
-fragments. Cookies bind the source address and connection context and expire.
-They do not identify the sender and are not a complete denial-of-service defense.
-
-Handshake messages, fragment counts, message sizes, retransmission counts, and
-deadlines are bounded. The reference server accepts one configured peer/session
-at a time. Partial progress cannot authorize unbounded memory or an indefinite
-session. The maximum application message is 8 MiB.
-
-An on-path attacker or a sender able to receive cookies can still occupy the
-single session, consume verification work, or force timeouts. Production-scale
-admission control, aggregate rate limits, fair scheduling across clients, and
-CPU/memory accounting require additional engineering.
-
-## Metadata and privacy
-
-Application contents and established-session control records are encrypted.
-The IP delivery header, UDP header in compatible mode, sizes, timing, and initial handshake
-fields are observable. The protocol offers no anonymity, cover traffic, or
-general traffic-analysis resistance. Stable peer identifiers in the handshake
-can be linkable.
-
-The destination must remain routable through the unchanged Internet.
-Encrypting the application data does not conceal the outer destination from
-the forwarding infrastructure.
-
-## Raw-IP carrier boundary
-
-Native mode is an explicit Linux raw-IPv4 profile using experimental protocol
-253 or 254. It does not use UDP/TCP, but it still uses IP and is subject to
-existing network filtering. These shared experimental values are not owned
-by this project and must not be represented as a permanent allocation.
-
-The raw receiver validates the IPv4 framing and selected protocol before
-passing Quantum Leap bytes to the same authenticated protocol engine. Source
-locators use the IPv4 source and a zero port in the existing cookie encoding.
-An IP source address is never an authenticated peer identity. The raw carrier
-has no silent UDP fallback, no port mapping, and no automatic NAT traversal.
-
-Raw sockets require local privilege. The ordinary UDP profile does not.
-Do not grant broad raw-network capabilities to an unrestricted system-wide
-Python interpreter merely to run this experiment; use an appropriately
-isolated privileged process or test environment.
+Raw protocol253/254 and UDP each require an allowed path. No router firmware
+change is needed for an already-forwardable IP packet, but the protocol cannot
+compel a firewall/NAT to forward it. Native sockets require local capability.
+The clear outer routing header cannot be encrypted away while expecting unchanged
+routers to route it. Fixed framing assumes the path can carry a 1200-byte QLP2
+payload; no automatic PMTU recovery is implemented.
 
 ## Delivery and local files
 
-An authenticated completion receipt attests to successful receiver acceptance.
-The reference CLI runs its output callback before returning that receipt.
-This is not a durable distributed transaction and does not guarantee that bytes
-will survive a subsequent crash or power failure. A sender timeout can coexist
-with receiver acceptance if the receipt is lost.
+The receiver seals the final receipt before calling the application and sends
+it only after successful callback acceptance. A callback exception yields no
+receipt. Later errors cannot undo known local acceptance. Similarly, once the
+sender validates a receipt, CLOSE is best effort and cannot turn success into
+failure. A lost receipt leaves an uncertain sender outcome; live-session replay
+protection is not durable cross-session exactly-once processing. Applications
+must coordinate their own transaction, operation ID and deduplication if needed.
 
-Local private keys are stored without password encryption. Private files are
-created with restrictive permissions where the platform supports them.
-Existing identity and output files are not silently overwritten. Public pins
-are safe to distribute for verification; private identity material is not.
+The CLI admits only bounded regular-file inputs, rejects final symlinks and
+special files, and restricts seed modes/ownership. Output publication writes
+and fsyncs in private same-filesystem staging, then atomically links a new final
+name without replacing an existing object. Cleanup never deletes the final name.
+A trusted local hard-link-capable filesystem with unambiguous operation results
+is required. NFS can report an RPC error even after link creation; such remote
+or uncertain filesystem outcomes are outside the guarantee, and are not all
+automatically detected. Rust also cannot report a destructor-only close error
+after fsync. Data is synced, but directory-entry
+durability after power loss is not promised. Two-path key creation preserves an
+already published seed on public-file failure; use `export-public` to recover.
 
-## What has and has not been evaluated
+Parent descriptors are anchored. The destination parent must be owned by the
+effective UID or root and either not writable by others or protected by sticky
+semantics. A final parent symlink is rejected. Configured ancestors and the
+same UID/root remain trusted. Under sudo, choose an appropriate root-owned output
+parent and a root-owned seed. Root has no blanket exception for another user's
+seed; effective-UID or root ownership is required. Default ACL inheritance can alter umask behavior; restrictive seed/data creation
+modes still cap access. POSIX modes do not establish Windows ACL guarantees. Seed files are unencrypted at rest. Locally
+printed plaintext digests can reveal known/guessable content to a log reader.
 
-See [the validation record](docs/VALIDATION.md) for exact commands and results.
-Unit tests and live loopback transfers can expose implementation defects; they
-do not prove resistance to all active attacks, quantum cryptanalysis,
-implementation side channels, or wide-area congestion interactions.
+## Evidence and disclosure
 
-Before production use, the project needs a complete external handshake review,
-state-machine analysis, fuzzing, independent interoperable implementations,
-dependency and platform assessment, and realistic network experiments. Those
-are development requirements, not accomplishments claimed by v0.1.
+[The v1 audit reports](docs/audits/V2_REMEDIATION.md) distinguish remote
+availability problems, low-level API misuse hazards, local filesystem races,
+privacy limitations and documented transport constraints. No reviewed finding
+established a break of ML-KEM/ML-DSA or an unauthenticated plaintext-delivery bypass.
+That bounded observation is not a statement that none could exist.
+
+For a suspected defect, record the affected commit, profile, environment,
+preconditions and a minimal local reproducer. Do not include live private keys,
+production payloads or third-party traffic in public issues. A private reporting
+channel has not been designated by the owner. External construction/code review,
+sustained stateful fuzzing, realistic WAN/fairness tests, third-party interoperation
+and secret-lifecycle assessment remain production acceptance work.
 
 ## Primary references
 
-- [NIST ML-KEM standard](https://csrc.nist.gov/pubs/fips/203/final)
-- [NIST ML-DSA standard](https://csrc.nist.gov/pubs/fips/204/final)
-- [NIST recommendations for KEMs](https://csrc.nist.gov/pubs/sp/800/227/final)
-- [NIST AES-GCM recommendation](https://csrc.nist.gov/pubs/sp/800/38/d/final)
-- [HKDF](https://www.rfc-editor.org/rfc/rfc5869.html)
+- [NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) and [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)
+- [NIST SP 800-227](https://csrc.nist.gov/pubs/sp/800/227/final)
+- [RFC 5116: AEAD nonce requirements](https://www.rfc-editor.org/rfc/rfc5116.html)
+- [RFC 5869: HKDF](https://www.rfc-editor.org/rfc/rfc5869.html)
+- [RFC 8446: key separation and identity privacy analysis](https://www.rfc-editor.org/rfc/rfc8446.html)
+- [RFC 9001: AEAD integrity/confidentiality usage limits](https://www.rfc-editor.org/rfc/rfc9001.html#section-6.6)
+- [RFC 8085: UDP congestion and deployment considerations](https://www.rfc-editor.org/rfc/rfc8085.html)

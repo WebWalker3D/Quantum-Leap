@@ -1,1 +1,1 @@
-"""Experimental Quantum Leap v0.1 message transport."""
+"""Experimental Quantum Leap v0.2 message transport."""

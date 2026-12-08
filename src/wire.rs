@@ -4,19 +4,20 @@ use std::io;
 pub const MAX: usize = 1200;
 pub const HEADER: usize = 23;
 pub const PIECE: usize = 1100;
-pub const CLIENT_SIZE: usize = 4661;
+pub const CLIENT_SIZE: usize = 1257;
+pub const AUTH_SIZE: usize = 3373;
 pub const SERVER_SIZE: usize = 4477;
 pub type Sid = [u8; 16];
 pub const PROBE: u8 = 1;
 pub const RETRY: u8 = 2;
-pub const CLIENT: u8 = 3;
+pub const INIT: u8 = 3;
 pub const SERVER: u8 = 4;
-pub const FINISH: u8 = 5;
+pub const AUTH: u8 = 5;
 pub const RECORD: u8 = 6;
 
 pub(crate) fn header(kind: u8, sid: &Sid) -> [u8; HEADER] {
     let mut h = [0; HEADER];
-    h[..6].copy_from_slice(b"QLP1\x01\x01");
+    h[..6].copy_from_slice(b"QLP2\x02\x01");
     h[6] = kind;
     h[7..].copy_from_slice(sid);
     h
@@ -28,10 +29,10 @@ pub(crate) fn packet(kind: u8, sid: &Sid, body: &[u8]) -> Vec<u8> {
 
 pub fn parse(data: &[u8]) -> io::Result<(u8, Sid, &[u8])> {
     if !(HEADER..=MAX).contains(&data.len())
-        || &data[..6] != b"QLP1\x01\x01"
+        || &data[..6] != b"QLP2\x02\x01"
         || !(PROBE..=RECORD).contains(&data[6])
     {
-        return Err(invalid("unknown or oversized QLP1 packet"));
+        return Err(invalid("unknown or oversized QLP2 packet"));
     }
     Ok((
         data[6],
@@ -48,44 +49,63 @@ pub(crate) fn flight(kind: u8, sid: &Sid, prefix: &[u8], hello: &[u8]) -> Vec<Ve
         .collect()
 }
 
+#[derive(Copy, Clone)]
+pub enum Flight {
+    Init,
+    Server,
+    Auth,
+}
+
+impl Flight {
+    pub fn size(self) -> usize {
+        match self {
+            Self::Init => CLIENT_SIZE,
+            Self::Server => SERVER_SIZE,
+            Self::Auth => AUTH_SIZE,
+        }
+    }
+    pub fn fragment(self, fragment: &[u8]) -> io::Result<(usize, &[u8])> {
+        let (&index, part) = fragment
+            .split_first()
+            .ok_or_else(|| invalid("missing fragment index"))?;
+        let start = usize::from(index) * PIECE;
+        if start >= self.size() || part.len() != PIECE.min(self.size() - start) {
+            return Err(invalid("noncanonical fragment"));
+        }
+        Ok((start, part))
+    }
+    pub(crate) fn matches(self, flight: &[u8], fragment: &[u8]) -> bool {
+        self.fragment(fragment)
+            .is_ok_and(|(start, part)| flight.get(start..start + part.len()) == Some(part))
+    }
+}
+
 pub struct Collector {
-    size: usize,
-    pieces: [Option<Vec<u8>>; 5],
+    flight: Flight,
+    buffer: Vec<u8>,
+    mask: u8,
 }
 
 impl Collector {
-    pub fn new(client: bool) -> Self {
+    pub fn new(flight: Flight) -> Self {
         Self {
-            size: if client { CLIENT_SIZE } else { SERVER_SIZE },
-            pieces: Default::default(),
+            flight,
+            buffer: vec![0; flight.size()],
+            mask: 0,
         }
     }
 
-    pub fn add(&mut self, fragment: &[u8]) -> io::Result<Option<Vec<u8>>> {
-        let (&index, part) = fragment
-            .split_first()
-            .ok_or_else(|| invalid("missing index"))?;
-        let index = usize::from(index);
-        let slot = self
-            .pieces
-            .get_mut(index)
-            .ok_or_else(|| invalid("bad fragment index"))?;
-        if part.len() != PIECE.min(self.size - index * PIECE) {
-            return Err(invalid("bad fragment length"));
+    pub fn add(&mut self, fragment: &[u8]) -> io::Result<Option<&[u8]>> {
+        let (start, part) = self.flight.fragment(fragment)?;
+        let slot = &mut self.buffer[start..start + part.len()];
+        let bit = 1 << (start / PIECE);
+        if self.mask & bit != 0 && slot != part {
+            return Err(invalid("conflicting fragment"));
         }
-        if let Some(previous) = slot {
-            if previous != part {
-                return Err(invalid("conflicting fragments"));
-            }
-        } else {
-            *slot = Some(part.to_owned());
-        }
-        if self.pieces.iter().all(Option::is_some) {
-            return Ok(Some(
-                self.pieces.iter().flatten().flatten().copied().collect(),
-            ));
-        }
-        Ok(None)
+        slot.copy_from_slice(part);
+        self.mask |= bit;
+        let complete = (1 << self.buffer.len().div_ceil(PIECE)) - 1;
+        Ok((self.mask == complete).then_some(self.buffer.as_slice()))
     }
 }
 
@@ -94,29 +114,26 @@ mod tests {
     use super::*;
     use crate::{carrier::decode_ipv4, message::Message};
     #[test]
-    fn fragments_exact_lengths_reordered_and_conflicting() {
-        let sid = [0; 16];
-        let data = vec![5; CLIENT_SIZE];
-        let mut packets = flight(CLIENT, &sid, &[], &data);
-        assert_eq!(packets.len(), 5);
-        packets.reverse();
-        let mut c = Collector::new(true);
-        for (i, packet) in packets.iter().enumerate() {
-            let (kind, cid, body) = parse(packet).unwrap();
-            assert_eq!((kind, cid), (CLIENT, sid));
-            let result = c.add(body).unwrap();
-            if i == 4 {
-                assert_eq!(result.unwrap(), data);
-            } else {
-                assert!(result.is_none());
+    fn canonical_fragments_reordered_and_conflicts_preserve_state() {
+        for shape in [Flight::Init, Flight::Server, Flight::Auth] {
+            let data: Vec<u8> = (0..shape.size()).map(|n| n as u8).collect();
+            let mut packets = flight(INIT, &[0; 16], &[], &data);
+            packets.reverse();
+            let mut c = Collector::new(shape);
+            for (i, p) in packets.iter().enumerate() {
+                let frag = parse(p).unwrap().2;
+                assert!(c.add(&frag[1..]).is_err());
+                assert_eq!(
+                    c.add(frag).unwrap(),
+                    (i + 1 == packets.len()).then_some(data.as_slice())
+                );
+                let mut bad = frag.to_vec();
+                bad[1] ^= 1;
+                assert!(c.add(&bad).is_err());
             }
+            assert!(c.add(&[255]).is_err());
         }
-        let mut fragment = packets[0][HEADER..].to_vec();
-        fragment[1] ^= 1;
-        assert!(c.add(&fragment).is_err());
-        assert!(c.add(&fragment[..2]).is_err());
-        assert!(c.add(&[255]).is_err());
-        assert!(parse(&packet(RECORD, &sid, &[0; MAX])).is_err());
+        assert!(parse(&packet(RECORD, &[0; 16], &[0; MAX])).is_err());
     }
 
     #[test]
@@ -131,7 +148,7 @@ mod tests {
             let _ = parse(&data);
             let _ = decode_ipv4(&data, 253);
             let _ = Message::default().append(&data);
-            let _ = Collector::new(true).add(&data);
+            let _ = Collector::new(Flight::Init).add(&data);
             if n >= HEADER {
                 data[..HEADER].copy_from_slice(&header(RECORD, &[0; 16]));
                 assert_eq!(parse(&data).is_ok(), n <= MAX);

@@ -1,0 +1,133 @@
+"""Bounded descriptor reads and atomic no-replace publication for the POSIX CLI.
+
+Configured ancestors are trusted; the final output parent cannot be a symlink.
+An attacker with our UID, root, or control of the configured ancestors is outside
+the filesystem policy. A successful hard link commits a fully fsynced file.
+"""
+
+from contextlib import contextmanager
+import errno
+import os
+import secrets
+import stat
+
+_SUPPORTED = (
+    os.name == "posix"
+    and all(hasattr(os, flag) for flag in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK", "O_NOCTTY"))
+    and {os.open, os.link, os.mkdir, os.unlink, os.rmdir} <= os.supports_dir_fd
+    and os.link in os.supports_follow_symlinks
+)
+
+
+def _check_platform():
+    if not _SUPPORTED:
+        raise OSError(errno.ENOTSUP, "CLI files require POSIX descriptor-relative filesystem operations")
+
+
+def read_regular(path, max, secret=False):
+    """Read at most max bytes and reject oversized or nonregular input."""
+    _check_platform()
+    if max < 0:
+        raise ValueError("file limit must be nonnegative")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(errno.EINVAL, "input must be a regular file", path)
+        if secret:
+            uid = os.geteuid()
+            if info.st_mode & 0o077 or info.st_uid not in (uid, 0):
+                raise PermissionError(errno.EACCES, "private seed requires trusted owner and owner-only access", path)
+        if info.st_size > max:
+            raise ValueError("input exceeds file size limit")
+        data = bytearray()
+        while True:
+            chunk = os.read(fd, min(65536, max - len(data) + 1))
+            if not chunk:
+                return bytes(data)
+            if len(chunk) > max - len(data):
+                raise ValueError("input exceeds file size limit")
+            data.extend(chunk)
+    finally:
+        os.close(fd)
+
+
+def _stage_directory(parent, destination):
+    for _ in range(32):
+        prefix = "_qlp-" if destination.startswith(".") else ".qlp-"
+        name = prefix + secrets.token_hex(16)
+        try:
+            os.mkdir(name, 0o700, dir_fd=parent)
+        except FileExistsError:
+            continue
+        return name
+    raise FileExistsError(errno.EEXIST, "could not allocate a private staging directory")
+
+
+def _discard(operation, *args, **kwargs):
+    # Cleanup only touches our private staging objects and directory descriptors.
+    # Its outcome cannot undo publication or replace a pre-publication error.
+    try:
+        operation(*args, **kwargs)
+    except OSError:
+        pass
+
+
+@contextmanager
+def _open_directory(path, parent=None):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        _discard(os.close, fd)
+
+
+@contextmanager
+def _private_stage(parent, destination):
+    name = _stage_directory(parent, destination)
+    try:
+        with _open_directory(name, parent) as stage:
+            yield stage
+    finally:
+        _discard(os.rmdir, name, dir_fd=parent)
+
+
+def _write_synced(fd, data):
+    try:
+        remaining = memoryview(data)
+        while remaining:
+            count = os.write(fd, remaining)
+            if count == 0:
+                raise OSError(errno.EIO, "staged file write made no progress")
+            remaining = remaining[count:]
+        os.fsync(fd)
+    finally:
+        # Check close before committing, including delayed I/O errors.
+        os.close(fd)
+
+
+def write_new(path, data, mode=0o600):
+    """Publish immutable bytes once, with a private (0600) or public-pin (0644) mode."""
+    _check_platform()
+    if mode not in (0o600, 0o644):
+        raise ValueError("unsupported output mode")
+    if type(data) is not bytes:
+        raise TypeError("output data must be bytes")
+    directory, name = os.path.split(os.fsdecode(path))
+    if name in ("", ".", ".."):
+        raise ValueError("output must name a file")
+    with _open_directory(directory or ".") as parent:
+        info = os.fstat(parent)
+        wrong_owner = info.st_uid not in (0, os.geteuid())
+        unprotected = info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX
+        if wrong_owner or unprotected:
+            raise PermissionError(errno.EACCES, "output parent requires trusted ownership and protected entries", path)
+        with _private_stage(parent, name) as stage:
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+            fd = os.open("data", flags, mode, dir_fd=stage)
+            try:
+                _write_synced(fd, data)
+                os.link("data", name, src_dir_fd=stage, dst_dir_fd=parent, follow_symlinks=False)
+            finally:
+                _discard(os.unlink, "data", dir_fd=stage)

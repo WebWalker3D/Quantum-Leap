@@ -1,18 +1,19 @@
-"""Fixed QLP1 encodings. Integers are unsigned and in network byte order."""
+"""Fixed QLP2 encodings. Integers are unsigned and in network byte order."""
 import struct
 
 MAX_UDP = 1200
 HEADER = struct.Struct("!4sBBB16s")
-PROBE, RETRY, CLIENT, SERVER, FINISH, RECORD = range(1, 7)
-CLIENT_SIZE = 40 + 96 + 32 + 1184 + 3309
+PROBE, RETRY, INIT, SERVER, AUTH, RECORD = range(1, 7)
+INIT_SIZE = 40 + 1 + 32 + 1184
+AUTH_SIZE = 3309 + 48 + 16
 SERVER_SIZE = 32 + 1088 + 3309 + 48
 PIECE = 1100
 
 
 def header(kind, sid):
-    if not PROBE <= kind <= RECORD or len(sid) != 16:
+    if not PROBE <= kind <= RECORD or type(sid) is not bytes or len(sid) != 16:
         raise ValueError("invalid packet type or session ID")
-    return HEADER.pack(b"QLP1", 1, 1, kind, sid)
+    return HEADER.pack(b"QLP2", 2, 1, kind, sid)
 
 
 def packet(kind, sid, body):
@@ -25,7 +26,7 @@ def parse(data):
     if not HEADER.size <= len(data) <= MAX_UDP:
         raise ValueError("invalid datagram length")
     magic, version, suite, kind, sid = HEADER.unpack_from(data)
-    if (magic, version, suite) != (b"QLP1", 1, 1) or not PROBE <= kind <= RECORD:
+    if (magic, version, suite) != (b"QLP2", 2, 1) or not PROBE <= kind <= RECORD:
         raise ValueError("unknown wire format")
     return kind, sid, data[HEADER.size:]
 
@@ -36,9 +37,9 @@ def fragments(body):
 
 
 class Collector:
-    """One fixed-size handshake flight. Caller discards the flight on conflict."""
+    """One fixed-size handshake flight. The first valid piece wins."""
     def __init__(self, size):
-        if size not in (CLIENT_SIZE, SERVER_SIZE):
+        if size not in (INIT_SIZE, SERVER_SIZE, AUTH_SIZE):
             raise ValueError("unrecognized handshake size")
         self.size = size
         self.parts = {}

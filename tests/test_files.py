@@ -1,0 +1,199 @@
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier, Event
+from types import SimpleNamespace
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+import errno
+import os
+import stat
+import subprocess
+import sys
+
+from quantum_leap import files
+
+
+@skipUnless(files._SUPPORTED, "requires POSIX descriptor-relative filesystem operations")
+class SafeFiles(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.output = self.directory / "output"
+
+    def test_regular_reads_seed_permissions_bounds_and_empty(self):
+        self.output.write_bytes(b"seed")
+        self.output.chmod(0o600)
+        self.assertEqual(files.read_regular(self.output, 4, True), b"seed")
+        with self.assertRaises(ValueError):
+            files.read_regular(self.output, 3)
+        for mode in (0o640, 0o601, 0o620):
+            self.output.chmod(mode)
+            with self.assertRaises(PermissionError):
+                files.read_regular(self.output, 4, True)
+        self.assertEqual(files.read_regular(self.output, 4), b"seed")
+        self.output.write_bytes(b"")
+        self.assertEqual(files.read_regular(self.output, 0), b"")
+
+    def test_seed_and_parent_owner(self):
+        self.output.write_bytes(b"kept")
+        metadata = SimpleNamespace(st_uid=12345, st_size=4, st_mode=stat.S_IFREG | 0o600)
+        with patch.object(os, "fstat", return_value=metadata):
+            for caller in (0, 12346):
+                with self.subTest(caller=caller), patch.object(os, "geteuid", return_value=caller):
+                    with self.assertRaises(PermissionError):
+                        files.read_regular(self.output, 4, True)
+            with patch.object(os, "geteuid", return_value=12345):
+                self.assertEqual(files.read_regular(self.output, 4, True), b"kept")
+            metadata.st_uid = 0
+            for caller in (0, 12346):
+                with self.subTest(caller=caller), patch.object(os, "geteuid", return_value=caller):
+                    self.assertEqual(files.read_regular(self.output, 4, True), b"kept")
+            metadata.st_uid = 12345
+            metadata.st_mode = stat.S_IFDIR | 0o1777
+            with self.assertRaises(PermissionError):
+                files.write_new(self.directory / "other", b"")
+
+    def test_reads_inspect_open_descriptor_and_enforce_actual_read_bound(self):
+        self.output.write_bytes(b"original")
+        inspect_fd = os.fstat
+
+        def inspect_and_replace(fd):
+            info = inspect_fd(fd)
+            self.output.rename(self.directory / "old")
+            self.output.write_bytes(b"replacement")
+            return info
+
+        with patch.object(os, "fstat", side_effect=inspect_and_replace):
+            self.assertEqual(files.read_regular(self.output, 8), b"original")
+        # A growing file or procfs can have more readable bytes than st_size.
+        info = SimpleNamespace(st_size=0, st_mode=stat.S_IFREG | 0o600)
+        with patch.object(os, "fstat", return_value=info), self.assertRaises(ValueError):
+            files.read_regular(self.output, 4)
+
+    def test_reject_symlink_directory_device_and_fifo_without_waiting(self):
+        self.output.symlink_to(self.directory)
+        for path in (self.output, self.directory, "/dev/null"):
+            with self.subTest(path=path), self.assertRaises(OSError):
+                files.read_regular(path, 8)
+        fifo = self.directory / "fifo"
+        os.mkfifo(fifo)
+        # A regression to blocking open must fail the test in bounded time.
+        command = ("import sys; from quantum_leap.files import read_regular\n"
+                   "try: read_regular(sys.argv[1], 32)\n"
+                   "except OSError: sys.exit(0)\n"
+                   "sys.exit(1)")
+        subprocess.run([sys.executable, "-c", command, str(fifo)], check=True, timeout=5)
+
+    def test_no_replacement_of_file_or_dangling_link(self):
+        self.output.write_bytes(b"prior")
+        with self.assertRaises(FileExistsError):
+            files.write_new(self.output, b"new")
+        self.assertEqual(self.output.read_bytes(), b"prior")
+        self.output.unlink()
+        target = self.directory / "absent"
+        self.output.symlink_to(target)
+        with self.assertRaises(FileExistsError):
+            files.write_new(self.output, b"new")
+        self.assertEqual(self.output.readlink(), target)
+        self.assertFalse(target.exists())
+        self.assertEqual(list(self.directory.iterdir()), [self.output])
+
+    def test_trusted_parent_and_parent_symlink(self):
+        self.directory.chmod(0o777)
+        with self.assertRaises(PermissionError):
+            files.write_new(self.output, b"x")
+        self.directory.chmod(0o1777)
+        files.write_new(self.output, b"x")
+        self.assertEqual(self.output.read_bytes(), b"x")
+        alias = self.directory / "alias"
+        alias.symlink_to(self.directory)
+        with self.assertRaises(OSError):
+            files.write_new(alias / "new", b"no")
+
+    def test_private_staging_modes_and_complete_only_visibility(self):
+        started, resume = Event(), Event()
+        sync = os.fsync
+
+        def inspect(fd):
+            sync(fd)
+            started.set()
+            if not resume.wait(5):
+                raise TimeoutError("writer did not resume")
+
+        with patch.object(os, "fsync", side_effect=inspect), ThreadPoolExecutor(1) as pool:
+            job = pool.submit(files.write_new, self.output, b"complete")
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertFalse(self.output.exists())
+                stage, = self.directory.iterdir()
+                self.assertEqual(stat.S_IMODE(stage.stat().st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE((stage / "data").stat().st_mode), 0o600)
+            finally:
+                resume.set()
+            job.result(5)
+        self.assertEqual(self.output.read_bytes(), b"complete")
+        self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
+        pin = self.directory / "pin"
+        files.write_new(pin, b"pin", 0o644)
+        # A conventional creation under the test runner's umask gives the
+        # expected public mode without modifying process-wide umask.
+        comparison = self.directory / "comparison"
+        fd = os.open(comparison, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        os.close(fd)
+        self.assertEqual(stat.S_IMODE(pin.stat().st_mode), stat.S_IMODE(comparison.stat().st_mode))
+
+    def test_concurrent_writers_publish_one_complete_winner(self):
+        candidates = [bytes([i]) * 32768 for i in range(8)]
+        start = Barrier(len(candidates))
+
+        def compete(data):
+            start.wait(5)
+            try:
+                files.write_new(self.output, data)
+                return data
+            except FileExistsError:
+                return None
+
+        with ThreadPoolExecutor(len(candidates)) as pool:
+            winners = [result for result in pool.map(compete, candidates) if result is not None]
+        self.assertEqual(winners, [self.output.read_bytes()])
+        self.assertEqual(list(self.directory.iterdir()), [self.output])
+
+    def test_failures_before_commit_leave_final_absent_and_cleanup_stage(self):
+        for operation in ("write", "fsync", "link"):
+            with self.subTest(operation=operation):
+                with patch.object(os, operation, side_effect=OSError(errno.EIO, "injected")), self.assertRaises(OSError):
+                    files.write_new(self.output, b"uncommitted")
+                self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_failure_after_competing_publication_cannot_remove_winner(self):
+        def competing_writer(*args, **kwargs):
+            self.output.write_bytes(b"other writer")
+            raise FileExistsError(errno.EEXIST, "already committed")
+
+        with patch.object(os, "link", side_effect=competing_writer), self.assertRaises(FileExistsError):
+            files.write_new(self.output, b"uncommitted")
+        self.assertEqual(self.output.read_bytes(), b"other writer")
+
+    def test_cleanup_failure_after_commit_preserves_acceptance(self):
+        with patch.object(os, "unlink", side_effect=OSError(errno.EIO, "injected")):
+            files.write_new(self.output, b"accepted")
+        self.assertEqual(self.output.read_bytes(), b"accepted")
+
+    def test_parent_descriptor_survives_rename(self):
+        old = self.directory / "parent"
+        moved = self.directory / "moved"
+        old.mkdir()
+        sync = os.fsync
+
+        def move_parent(fd):
+            sync(fd)
+            old.rename(moved)
+            old.mkdir()
+
+        with patch.object(os, "fsync", side_effect=move_parent):
+            files.write_new(old / "result", b"complete")
+        self.assertEqual((moved / "result").read_bytes(), b"complete")
+        self.assertEqual(list(old.iterdir()), [])

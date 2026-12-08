@@ -26,7 +26,7 @@ class ParserFuzzTests(unittest.TestCase):
                     elif case % 3 == 1:
                         raw[rng.randrange(len(raw))] ^= 1 << rng.randrange(8)
                     raw = bytes(raw)
-                    valid = (23 <= len(raw) <= 1200 and raw[:6] == b'QLP1\x01\x01'
+                    valid = (23 <= len(raw) <= 1200 and raw[:6] == b'QLP2\x02\x01'
                              and 1 <= raw[6] <= 6)
                     if valid:
                         self.assertEqual(w.packet(*w.parse(raw)), raw)
@@ -37,7 +37,7 @@ class ParserFuzzTests(unittest.TestCase):
     def test_handshake_fragments(self):
         for seed in SEEDS:
             rng = random.Random(seed)
-            for size in (w.CLIENT_SIZE, w.SERVER_SIZE):
+            for size in (w.INIT_SIZE, w.SERVER_SIZE, w.AUTH_SIZE):
                 expected = rng.randbytes(size)
                 good = w.fragments(expected)
                 acc = w.Collector(size)
@@ -75,9 +75,10 @@ class ParserFuzzTests(unittest.TestCase):
             for case in range(60):
                 with self.subTest(seed=seed, case=case):
                     msg = t.Message()
-                    mid, size = rng.randbytes(16), rng.randrange(1, 3 * t.CHUNK + 1)
+                    mid = rng.randbytes(16)
+                    size = 0 if case % 10 == 0 else rng.randrange(1, 3 * t.CHUNK + 1)
                     payload = rng.randbytes(size)
-                    for start in range(0, size, t.CHUNK):
+                    for start in range(0, max(1, size), t.CHUNK):
                         piece = payload[start:start + t.CHUNK]
                         valid = t.DATA + t.DATA_FIELDS.pack(mid, start, size) + piece
                         bad_start = start + rng.randrange(1, 400)
@@ -93,16 +94,19 @@ class ParserFuzzTests(unittest.TestCase):
                                 msg.append(bad)
                             self.assertEqual(msg.payload, payload[:start])
                         self.assertEqual(msg.append(valid), start + len(piece) == size)
+                    with self.assertRaises(ValueError):
+                        msg.append(valid)
                     self.assertEqual(msg.payload, payload)
 
     def test_aead_mutations(self):
         for seed in SEEDS:
             rng = random.Random(seed)
             sid = rng.randbytes(16)
-            client, server = rng.randbytes(36), rng.randbytes(36)
-            tx = crypto.Records(sid, client, server)
-            rx = crypto.Records(sid, server, client)
-            tx.next_number = 990
+            client, server = rng.randbytes(48), rng.randbytes(48)
+            tx = crypto._Records(sid, client, server)
+            rx = crypto._Records(sid, server, client)
+            for _ in range(990):
+                tx.seal(b"warmup")
             for case in range(100):
                 with self.subTest(seed=seed, case=case):
                     clear = rng.randbytes(rng.randrange(180))

@@ -4,14 +4,15 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use quantum_leap::{
     carrier::{Carrier, deadline},
     crypto,
+    files::{read_regular, write_new},
     message::MAX_MESSAGE,
     transport,
 };
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    fs,
+    io::{self, Write},
     net::{Ipv4Addr, SocketAddrV4},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 use zeroize::Zeroizing;
 
@@ -29,6 +30,12 @@ struct Cli {
 enum Command {
     Keygen {
         #[arg(long)]
+        private: PathBuf,
+        #[arg(long)]
+        public: PathBuf,
+    },
+    ExportPublic {
+        #[arg(long, visible_alias = "identity")]
         private: PathBuf,
         #[arg(long)]
         public: PathBuf,
@@ -79,7 +86,7 @@ struct Common {
     identity: PathBuf,
     #[arg(long)]
     peer: PathBuf,
-    #[arg(long, default_value_t = 60.0)]
+    #[arg(long, default_value_t = 600.0)]
     timeout: f64,
 }
 
@@ -110,40 +117,12 @@ impl Common {
         Ok((SocketAddrV4::new(addr, port), protocol))
     }
     fn keys(&self) -> io::Result<(crypto::Identity, crypto::Pin)> {
-        let seed = Zeroizing::new(read_limit(&self.identity, 32)?);
+        let seed = Zeroizing::new(read_regular(&self.identity, 32, true)?);
         Ok((
             crypto::identity(&seed)?,
-            crypto::pin(&read_limit(&self.peer, 1952)?)?,
+            crypto::pin(&read_regular(&self.peer, 1952, false)?)?,
         ))
     }
-}
-
-fn read_limit(path: &Path, max: usize) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(max as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > max {
-        return Err(error("file exceeds size limit"));
-    }
-    Ok(bytes)
-}
-
-fn write_new(path: &Path, bytes: &[u8], _mode: u32) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(_mode);
-    }
-    let mut file = options.open(path)?;
-    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(path);
-        return Err(err);
-    }
-    Ok(())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -158,7 +137,12 @@ fn demo(medium: Medium) -> io::Result<()> {
     let server_pin = crypto::pin(&crypto::public_key(&server))?;
     let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
     let rx = Carrier::bind(local, protocol)?;
-    let tx = Carrier::bind(local, protocol)?;
+    let sender_ip = if protocol.is_some() {
+        Ipv4Addr::new(127, 0, 0, 2)
+    } else {
+        Ipv4Addr::LOCALHOST
+    };
+    let tx = Carrier::bind(SocketAddrV4::new(sender_ip, 0), protocol)?;
     let dest = rx.local_addr()?;
     let end = deadline(10.)?;
     let mut message = vec![0; 4097];
@@ -186,7 +170,8 @@ fn demo(medium: Medium) -> io::Result<()> {
         if received != receipt {
             return Err(error("receipt digest mismatch"));
         }
-        println!(
+        let _ = writeln!(
+            io::stdout().lock(),
             "Verified {} bytes over IPv4 loopback. SHA-256 {}",
             message.len(),
             hex(&receipt)
@@ -202,9 +187,22 @@ fn run(command: Command) -> io::Result<()> {
             let bytes = crypto::public_key(&crypto::identity(seed.as_ref())?);
             write_new(&private, seed.as_ref(), 0o600)?;
             if let Err(e) = write_new(&public, &bytes, 0o644) {
-                let _ = fs::remove_file(&private);
-                return Err(e);
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!(
+                        "private seed published to {} but public pin publication failed: {e}. Recover with export-public --private <seed> --public <new-pin>",
+                        private.display()
+                    ),
+                ));
             }
+        }
+        Command::ExportPublic { private, public } => {
+            let seed = Zeroizing::new(read_regular(&private, 32, true)?);
+            write_new(
+                &public,
+                &crypto::public_key(&crypto::identity(&seed)?),
+                0o644,
+            )?;
         }
         Command::Demo { medium } => return demo(medium),
         Command::Send {
@@ -218,14 +216,18 @@ fn run(command: Command) -> io::Result<()> {
                 return Err(error("--local-ip requires raw-ip"));
             }
             let (me, peer) = common.keys()?;
-            let data = read_limit(&input, MAX_MESSAGE)?;
+            let data = read_regular(&input, MAX_MESSAGE, false)?;
             let socket = Carrier::bind(
                 SocketAddrV4::new(local_ip.unwrap_or(Ipv4Addr::UNSPECIFIED), 0),
                 protocol,
             )?;
             let receipt =
                 transport::send(&socket, dest, &me, &peer, &data, deadline(common.timeout)?)?;
-            println!("Received authenticated receipt. SHA-256 {}", hex(&receipt));
+            let _ = writeln!(
+                io::stdout().lock(),
+                "Received authenticated receipt. SHA-256 {}",
+                hex(&receipt)
+            );
         }
         Command::Receive {
             common,
@@ -233,6 +235,9 @@ fn run(command: Command) -> io::Result<()> {
             output,
         } => {
             let (address, protocol) = common.endpoint(bind, false)?;
+            if bind.is_unspecified() {
+                return Err(error("receiver requires a concrete IPv4 bind address"));
+            }
             let (me, peer) = common.keys()?;
             match fs::symlink_metadata(&output) {
                 Ok(_) => {
@@ -250,7 +255,7 @@ fn run(command: Command) -> io::Result<()> {
                 Some(p) => format!("{bind} (raw IPv4 protocol {p})"),
                 None => socket.local_addr()?.to_string(),
             };
-            println!("Listening on {endpoint}");
+            writeln!(io::stdout().lock(), "Listening on {endpoint}")?;
             io::stdout().flush()?;
             let receipt = transport::receive(
                 &socket,
@@ -259,7 +264,11 @@ fn run(command: Command) -> io::Result<()> {
                 |data| write_new(&output, data, 0o600),
                 end,
             )?;
-            println!("Accepted message. SHA-256 {}", hex(&receipt));
+            let _ = writeln!(
+                io::stdout().lock(),
+                "Accepted message. SHA-256 {}",
+                hex(&receipt)
+            );
         }
     }
     Ok(())
@@ -269,7 +278,7 @@ fn main() -> std::process::ExitCode {
     match run(Cli::parse().command) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("quantum-leap: {e}");
+            let _ = writeln!(io::stderr().lock(), "quantum-leap: {e}");
             std::process::ExitCode::FAILURE
         }
     }

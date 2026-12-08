@@ -7,21 +7,11 @@ from pathlib import Path
 import socket
 import sys
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey, MLDSA65PublicKey
 
-from . import carriers, transport as t
-
-
-def write_new(path, value, mode=0o600):
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), mode)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(value)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except BaseException:
-        path.unlink()
-        raise
+from . import carriers, crypto, transport as t
+from .files import read_regular, write_new
 
 
 def keygen(private, public):
@@ -29,17 +19,14 @@ def keygen(private, public):
     write_new(private, key.private_bytes_raw())
     try:
         write_new(public, key.public_key().public_bytes_raw(), 0o644)
-    except BaseException:
-        private.unlink()
-        raise
+    except Exception as exc:
+        raise OSError(f"private seed published at {private}, public pin publication failed: {exc}. "
+                      "Use export-public with this seed and an unused public path.") from exc
 
 
-def read_limit(path, maximum):
-    with path.open("rb") as handle:
-        data = handle.read(maximum + 1)
-    if len(data) > maximum:
-        raise ValueError(f"{path} exceeds the {maximum}-byte limit")
-    return data
+def export_public(private, public):
+    key = MLDSA65PrivateKey.from_seed_bytes(read_regular(private, 32, secret=True))
+    write_new(public, key.public_key().public_bytes_raw(), 0o644)
 
 
 def open_carrier(carrier, protocol):
@@ -60,6 +47,8 @@ def demo(carrier="udp", protocol=None):
         ThreadPoolExecutor(max_workers=1) as pool,
     ):
         rx.bind(("127.0.0.1", 0))
+        if carrier == "raw-ip":
+            tx.bind(("127.0.0.2", 0))
         listening = pool.submit(t.receive, rx, server, client.public_key(), received.append, 5)
         digest = t.send(tx, rx.getsockname(), client, server.public_key(), payload, 5)
         other = listening.result()
@@ -67,6 +56,55 @@ def demo(carrier="udp", protocol=None):
         raise RuntimeError("loopback verification failed")
     medium = "UDP" if carrier == "udp" else f"raw IPv4 protocol {protocol}"
     print(f"Verified {len(payload)} bytes over {medium} loopback. SHA-256 {digest.hex()}")
+
+
+def _report_success(text):
+    try:
+        print(text, flush=True)
+    except Exception:
+        if sys.stdout is not sys.__stdout__:
+            return
+        # A retained buffered stdout can fail again during interpreter shutdown,
+        # changing the CLI exit status even if this write failure was handled.
+        try:
+            fd = sys.stdout.fileno()
+            with open(os.devnull, "wb", buffering=0) as sink:
+                os.dup2(sink.fileno(), fd)
+        except Exception:
+            pass
+
+
+def _transfer(args, key, peer, port):
+    crypto.distinct_pins(key, peer)
+    if args.command == "send":
+        host = t.concrete_ipv4(args.host)
+        payload = read_regular(args.input, t.MAX_MESSAGE)
+    else:
+        t.concrete_ipv4(args.bind)
+        if os.path.lexists(args.output):
+            raise FileExistsError(f"output exists: {args.output}")
+    sock = open_carrier(args.carrier, args.ip_protocol)
+    try:
+        if args.command == "send":
+            if args.local_ip is not None:
+                socket.inet_pton(socket.AF_INET, args.local_ip)
+                sock.bind((args.local_ip, 0))
+            digest = t.send(sock, (host, port), key, peer, payload, args.timeout)
+        else:
+            sock.bind((args.bind, port))
+            endpoint = (f"{args.bind}:{sock.getsockname()[1]}" if args.carrier == "udp"
+                        else f"{args.bind} (raw IPv4 protocol {args.ip_protocol})")
+            print(f"Listening on {endpoint}", flush=True)
+            digest = t.receive(sock, key, peer, lambda data: write_new(args.output, data),
+                               args.timeout)
+    finally:
+        # Closing can change neither a verified receipt nor the original transfer error.
+        try:
+            sock.close()
+        except Exception:
+            pass
+    status = "Received authenticated receipt" if args.command == "send" else "Accepted message"
+    _report_success(f"{status}. SHA-256 {digest.hex()}")
 
 
 def add_carrier_options(command):
@@ -93,10 +131,14 @@ def validate_carrier_options(parser, args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="quantum-leap")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.2.0")
     commands = parser.add_subparsers(dest="command", required=True)
     gen = commands.add_parser("keygen", help="create a private identity and public pin")
     gen.add_argument("--private", type=Path, required=True)
     gen.add_argument("--public", type=Path, required=True)
+    export = commands.add_parser("export-public", help="publish the public pin of an existing private seed")
+    export.add_argument("--identity", "--private", dest="private", type=Path, required=True)
+    export.add_argument("--public", type=Path, required=True)
     check = commands.add_parser("demo", help="verify a live IPv4 loopback transfer")
     tx = commands.add_parser("send", help="send one file and wait for its receipt")
     tx.add_argument("--host", required=True, help="destination IPv4 address")
@@ -109,15 +151,17 @@ def main(argv=None):
         command.add_argument("--port", type=int, help="UDP port (required for udp)")
         command.add_argument("--identity", type=Path, required=True)
         command.add_argument("--peer", type=Path, required=True)
-        command.add_argument("--timeout", type=float, default=60)
+        command.add_argument("--timeout", type=float, default=600)
     for command in (check, tx, rx):
         add_carrier_options(command)
     args = parser.parse_args(argv)
-    if args.command != "keygen":
+    if args.command in ("demo", "send", "receive"):
         validate_carrier_options(parser, args)
     try:
         if args.command == "keygen":
             keygen(args.private, args.public)
+        elif args.command == "export-public":
+            export_public(args.private, args.public)
         elif args.command == "demo":
             demo(args.carrier, args.ip_protocol)
         else:
@@ -127,29 +171,11 @@ def main(argv=None):
                 port = args.port
                 if not (0 if args.command == "receive" else 1) <= port <= 65535:
                     raise ValueError("invalid UDP port")
-            key = MLDSA65PrivateKey.from_seed_bytes(read_limit(args.identity, 32))
-            peer = MLDSA65PublicKey.from_public_bytes(read_limit(args.peer, 1952))
-            with open_carrier(args.carrier, args.ip_protocol) as sock:
-                if args.command == "send":
-                    socket.inet_pton(socket.AF_INET, args.host)
-                    if args.local_ip is not None:
-                        socket.inet_pton(socket.AF_INET, args.local_ip)
-                        sock.bind((args.local_ip, 0))
-                    payload = read_limit(args.input, t.MAX_MESSAGE)
-                    digest = t.send(sock, (args.host, port), key, peer, payload, args.timeout)
-                    print(f"Received authenticated receipt. SHA-256 {digest.hex()}")
-                else:
-                    socket.inet_pton(socket.AF_INET, args.bind)
-                    if os.path.lexists(args.output):
-                        raise FileExistsError(f"output exists: {args.output}")
-                    sock.bind((args.bind, port))
-                    endpoint = (f"{args.bind}:{sock.getsockname()[1]}" if args.carrier == "udp"
-                                else f"{args.bind} (raw IPv4 protocol {args.ip_protocol})")
-                    print(f"Listening on {endpoint}", flush=True)
-                    digest = t.receive(sock, key, peer, lambda data: write_new(args.output, data),
-                                       args.timeout)
-                    print(f"Accepted message. SHA-256 {digest.hex()}")
-    except (OSError, ValueError, OverflowError) as exc:
+            key = MLDSA65PrivateKey.from_seed_bytes(read_regular(args.identity, 32, secret=True))
+            peer = MLDSA65PublicKey.from_public_bytes(read_regular(args.peer, 1952))
+            _transfer(args, key, peer, port)
+    except (OSError, ValueError, OverflowError, UnsupportedAlgorithm,
+            crypto.SecurityLimitError, crypto.ProtocolError) as exc:
         print(f"quantum-leap: {exc}", file=sys.stderr)
         return 1
     return 0

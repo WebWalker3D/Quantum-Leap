@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-quantum-leap = { path = ".." }
+quantum-leap = { path = "..", features = ["fuzzing"] }
 
 [[bin]]
 name = "wire"
@@ -34,3 +34,10 @@ bench = false
 
 [workspace]
 members = ["."]
+
+[[bin]]
+name = "records"
+path = "fuzz_targets/records.rs"
+test = false
+doc = false
+bench = false

@@ -1,4 +1,5 @@
 """One pinned IPv4 peer, one message, and paced stop-and-wait delivery."""
+from collections import OrderedDict
 import errno
 import hashlib
 import hmac
@@ -16,7 +17,7 @@ MAX_MESSAGE = 8 * 1024 * 1024
 CHUNK = 1100
 DATA_FIELDS = struct.Struct("!16sII")
 WAITS = (.25, .5, 1., 1., 1., 1.)
-HORIZON = sum(WAITS) + 1.
+HORIZON = 5.75
 PACE = .001
 COOKIE_AGE = 30
 ESTABLISHED, DATA, ACK, RECEIPT, CLOSE = [bytes([i]) for i in range(1, 6)]
@@ -41,28 +42,70 @@ def remaining(end):
     return interval
 
 
-def cookie(key, sid, addr, now):
+def concrete_ipv4(host):
+    try:
+        packed = socket.inet_pton(socket.AF_INET, host)
+    except (TypeError, OSError) as exc:
+        raise ValueError("expected a concrete IPv4 address") from exc
+    if packed == bytes(4) or packed[0] >= 224:
+        raise ValueError("expected a unicast IPv4 address")
+    return socket.inet_ntop(socket.AF_INET, packed)
+
+
+def _profile(sock):
+    if sock.type == socket.SOCK_DGRAM:
+        if getattr(sock, "family", None) != socket.AF_INET:
+            raise ValueError("UDP carrier requires an IPv4 socket")
+        query = getattr(sock, "getsockopt", None)
+        if not callable(query) or query(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_DGRAM:
+            raise ValueError("UDP carrier requires a datagram socket")
+        # A caller wrapping an existing descriptor can specify misleading Python
+        # metadata. Prefer the kernel's domain and protocol wherever available.
+        domain_option = getattr(socket, "SO_DOMAIN", None)
+        if domain_option is not None and query(socket.SOL_SOCKET, domain_option) != socket.AF_INET:
+            raise ValueError("UDP carrier requires an IPv4 socket")
+        protocol_option = getattr(socket, "SO_PROTOCOL", None)
+        if protocol_option is None:
+            protocol = getattr(sock, "proto", None)
+        else:
+            protocol = query(socket.SOL_SOCKET, protocol_option)
+        if protocol != socket.IPPROTO_UDP:
+            raise ValueError("UDP carrier requires IPPROTO_UDP")
+        return 1
+    if sock.type == socket.SOCK_RAW and sock.carrier_id in (2, 3):
+        return sock.carrier_id
+    raise ValueError("unknown IPv4 carrier")
+
+
+def _endpoint(addr, raw):
+    host, port = addr
+    if type(port) is not int or not (port == 0 if raw else 1 <= port <= 65535):
+        raise ValueError("invalid endpoint port")
+    return concrete_ipv4(host), port
+
+
+def cookie(key, sid, addr, now, carrier):
     stamp = int(now).to_bytes(8, "big")
-    path = socket.inet_aton(addr[0]) + struct.pack("!H", addr[1])
-    mac = hmac.digest(key, b"QLP1/cookie\0" + path + sid + stamp, "sha256")
+    path = bytes([carrier]) + socket.inet_aton(addr[0]) + struct.pack("!H", addr[1])
+    mac = hmac.digest(key, b"QLP2/cookie\0" + path + sid + stamp, "sha256")
     return stamp + mac
 
 
-def valid_cookie(key, sid, addr, value, now):
+def valid_cookie(key, sid, addr, value, now, carrier):
     if len(value) != 40:
         return False
     issued = int.from_bytes(value[:8], "big")
-    return 0 <= int(now) - issued <= COOKIE_AGE and hmac.compare_digest(value, cookie(key, sid, addr, issued))
+    return 0 <= int(now) - issued <= COOKIE_AGE and hmac.compare_digest(
+        value, cookie(key, sid, addr, issued, carrier))
 
 
 def read_packet(sock, end):
     while True:
         sock.settimeout(remaining(end))
-        data, addr = sock.recvfrom(65535)
+        data, addr = sock.recvfrom(w.MAX_UDP + 1)
         remaining(end)
-        if addr[1] == 0 and getattr(sock, "type", socket.SOCK_DGRAM) != socket.SOCK_RAW:
-            continue
         try:
+            addr = _endpoint(addr, sock.type == socket.SOCK_RAW)
             kind, sid, body = w.parse(data)
         except ValueError:
             continue
@@ -73,11 +116,12 @@ def flight(sock, addr, packets, end):
     for data in packets:
         time.sleep(min(PACE, remaining(end)))
         sock.settimeout(remaining(end))
-        sock.sendto(data, addr)
+        if sock.sendto(data, addr) != len(data):
+            raise OSError("short datagram send")
 
 
 class CachedFlight:
-    """Limit replies to duplicate requests, retaining unused retry opportunities."""
+    """A failed or partial send still spends its transmission opportunity."""
 
     def __init__(self, packets):
         self.packets = packets
@@ -88,21 +132,29 @@ class CachedFlight:
         now = time.monotonic()
         if self.sent == len(WAITS) or now < self.next_send:
             return
-        flight(sock, addr, self.packets, end)
         self.next_send = now + WAITS[self.sent]
         self.sent += 1
+        flight(sock, addr, self.packets, end)
 
 
-def exchange(sock, addr, sid, outgoing, accept, end):
+class _FlightTimeout(TimeoutError):
+    pass
+
+
+def exchange(sock, addr, sid, outgoing, accept, end, collector=None):
     for wait in WAITS:
         flight(sock, addr, outgoing, end)
         until = min(end, time.monotonic() + wait)
         while True:
             try:
-                src, kind, cid, body, raw = read_packet(sock, until)
+                wake = min(until, collector.expires) if collector is not None else until
+                src, kind, cid, body, raw = read_packet(sock, wake)
             except TimeoutError:
+                if collector is not None and wake < until:
+                    collector.clear()
+                    continue
                 break
-            if (src, cid) != (addr, sid):
+            if (src, cid) != (addr, sid) or raw in outgoing:
                 continue
             try:
                 result = accept(kind, body, raw)
@@ -110,14 +162,30 @@ def exchange(sock, addr, sid, outgoing, accept, end):
                 continue
             if result is not None:
                 return result
-    raise TimeoutError("peer did not authenticate or acknowledge the flight in time")
+    raise _FlightTimeout("peer did not authenticate or acknowledge the flight in time")
 
 
-def send(sock, addr, identity, peer, message, timeout=60):
-    end = deadline(timeout)
-    if len(message) > MAX_MESSAGE:
-        raise ValueError("message exceeds 8 MiB")
-    addr = (socket.inet_ntoa(socket.inet_aton(addr[0])), addr[1])
+class _TimedCollector:
+    def __init__(self, size):
+        self.size = size
+        self.clear()
+
+    def clear(self):
+        self.collector = None
+        self.expires = math.inf
+
+    def add(self, fragment, now):
+        if now >= self.expires:
+            self.clear()
+        if self.collector is not None:
+            return self.collector.add(fragment)
+        candidate = w.Collector(self.size)
+        result = candidate.add(fragment)
+        self.collector, self.expires = candidate, now + 2.
+        return result
+
+
+def _handshake(sock, addr, identity, peer, carrier, end):
     sid = os.urandom(16)
     probe = w.packet(w.PROBE, sid, bytes(40))
 
@@ -125,32 +193,46 @@ def send(sock, addr, identity, peer, message, timeout=60):
         if kind == w.RETRY and len(body) == 40:
             return body
 
-    proof = exchange(sock, addr, sid, [probe], retry, end)
-    hello, eph = crypto.client_hello(identity, peer, sid, proof)
-    offer = [w.packet(w.CLIENT, sid, proof + f) for f in w.fragments(hello)]
-    collector = w.Collector(w.SERVER_SIZE)
+    cookie_value = exchange(sock, addr, sid, [probe], retry, end)
+    pending = crypto._ClientOffer(identity, peer, sid, cookie_value, carrier)
+    offer = [w.packet(w.INIT, sid, cookie_value + f) for f in w.fragments(pending.hello)]
+    collector = _TimedCollector(w.SERVER_SIZE)
 
     def response(kind, body, _raw):
-        nonlocal collector
         if kind == w.SERVER:
-            try:
-                assembled = collector.add(body)
-                if assembled is not None:
-                    return crypto.client_finish(eph, peer, sid, hello, assembled)
-            except INVALID:
-                collector = w.Collector(w.SERVER_SIZE)
+            assembled = collector.add(body, time.monotonic())
+            if assembled is not None:
+                collector.clear()
+                return pending.authenticate(assembled)
+
+    auth, provisional = exchange(sock, addr, sid, offer, response, end, collector)
+    packets = [w.packet(w.AUTH, sid, f) for f in w.fragments(auth)]
+
+    def established(kind, _body, raw):
+        if kind == w.RECORD:
+            return provisional.confirm(raw)
+
+    return sid, exchange(sock, addr, sid, packets, established, end)
+
+
+def send(sock, addr, identity, peer, message, timeout=600):
+    if type(message) is not bytes:
+        raise TypeError("message must be immutable bytes")
+    if len(message) > MAX_MESSAGE:
+        raise ValueError("message exceeds 8 MiB")
+    end = deadline(timeout)
+    crypto.distinct_pins(identity, peer)
+    carrier = _profile(sock)
+    addr = _endpoint(addr, carrier != 1)
+    for attempt in range(3):
+        try:
+            sid, records = _handshake(sock, addr, identity, peer, carrier, end)
+            break
+        except _FlightTimeout:
+            if attempt == 2:
                 raise
+            remaining(end)
 
-    finished, records = exchange(sock, addr, sid, offer, response, end)
-    del eph
-
-    def expect(expected):
-        def accept(kind, _body, raw):
-            if kind == w.RECORD and hmac.compare_digest(records.open(raw), expected):
-                return True
-        return accept
-
-    exchange(sock, addr, sid, [w.packet(w.FINISH, sid, finished)], expect(ESTABLISHED), end)
     mid, size = os.urandom(16), len(message)
     digest = hashlib.sha256(message).digest()
     for start in range(0, max(1, size), CHUNK):
@@ -158,79 +240,231 @@ def send(sock, addr, identity, peer, message, timeout=60):
         record = records.seal(DATA + DATA_FIELDS.pack(mid, start, size) + part)
         offset = (start + len(part)).to_bytes(4, "big")
         answer = RECEIPT + mid + offset + digest if start + len(part) == size else ACK + mid + offset
-        exchange(sock, addr, sid, [record], expect(answer), end)
-    # Receipt already proves acceptance. CLOSE only releases receiver linger early.
+
+        def acknowledge(kind, _body, raw):
+            if kind == w.RECORD:
+                if not hmac.compare_digest(records.open(raw), answer):
+                    raise crypto.ProtocolError("unexpected authenticated acknowledgement")
+                return True
+
+        exchange(sock, addr, sid, [record], acknowledge, end)
+
     try:
         flight(sock, addr, [records.seal(CLOSE + mid + digest)], end)
-    except (TimeoutError, OSError):
+    except Exception:
+        # The verified receipt already committed sender success.
         pass
     return digest
 
 
-def admit(sock, identity, peer, key, end):
-    active = None
-    while True:
-        now = time.monotonic()
-        if active is not None and now >= expires:
-            active = None
+class _Bucket:
+    def __init__(self, burst, rate, now):
+        self.burst, self.rate, self.last = burst, rate, now
+        self.tokens = float(burst)
+
+    def available(self, now):
+        self.tokens = min(self.burst, self.tokens + (now - self.last) * self.rate)
+        self.last = now
+        return self.tokens >= 1
+
+
+class _Budgets:
+    """Shared across every admission stage in a receive invocation."""
+    def __init__(self, now):
+        self.global_buckets = [_Bucket(32, 20, now), _Bucket(8, 4, now), _Bucket(8, 4, now)]
+        self.sources = OrderedDict()
+
+    def expire(self, now):
+        while self.sources:
+            _, (last, _) = next(iter(self.sources.items()))
+            if now < last + 60.:
+                break
+            self.sources.popitem(last=False)
+
+    def spend(self, category, host, now):
+        self.expire(now)
+        entry = self.sources.pop(host, None)
+        if entry is None:
+            if len(self.sources) == 128:
+                self.sources.popitem(last=False)
+            buckets = [_Bucket(4, 2, now), _Bucket(2, 1, now), _Bucket(2, 1, now)]
+        else:
+            _, buckets = entry
+        self.sources[host] = now, buckets
+        local, overall = buckets[category], self.global_buckets[category]
+        if not local.available(now) or not overall.available(now):
+            return False
+        local.tokens -= 1
+        overall.tokens -= 1
+        return True
+
+
+class _Context:
+    def __init__(self, cookie_value, now):
+        self.cookie = cookie_value
+        self.expires = now + 2.
+        self.offer = w.Collector(w.INIT_SIZE)
+        self.pending = None
+        self.response = None
+        self.auth = _TimedCollector(w.AUTH_SIZE)
+        self.checked_auth = None
+        self.records = None
+        self.established = None
+
+
+def _reply(cached, sock, addr, end):
+    try:
+        cached.transmit(sock, addr, min(end, time.monotonic() + .025))
+    except OSError:
+        pass
+
+
+class _Admission:
+    def __init__(self, identity, peer, cookie_key, carrier, now):
+        self.identity, self.peer, self.key, self.carrier = identity, peer, cookie_key, carrier
+        self.contexts = {}
+        self.budgets = _Budgets(now)
+
+    def expire(self, now, end):
+        self.budgets.expire(now)
+        next_event = end
+        for key, ctx in list(self.contexts.items()):
+            if now >= ctx.expires:
+                del self.contexts[key]
+                continue
+            if now >= ctx.auth.expires:
+                ctx.auth.clear()
+            next_event = min(next_event, ctx.expires, ctx.auth.expires)
+        if self.budgets.sources:
+            last, _ = next(iter(self.budgets.sources.values()))
+            next_event = min(next_event, last + 60.)
+        return next_event
+
+    def init(self, sock, addr, sid, body, now, end):
+        proof, fragment = body[:40], body[40:]
+        if not valid_cookie(self.key, sid, addr, proof, time.time(), self.carrier):
+            return
+        key = addr, sid
+        ctx = self.contexts.get(key)
+        if ctx is None:
+            if len(self.contexts) >= 16 or sum(a[0] == addr[0] for a, _ in self.contexts) >= 2:
+                return
+            ctx = _Context(proof, now)
+        if not hmac.compare_digest(ctx.cookie, proof):
+            return
         try:
-            addr, kind, sid, body, _raw = read_packet(sock, min(end, expires) if active else end)
+            hello = ctx.offer.add(fragment)
+        except ValueError:
+            return
+        self.contexts[key] = ctx
+        if ctx.records is not None:
+            return
+        if ctx.response is not None:
+            _reply(ctx.response, sock, addr, min(end, ctx.expires))
+            return
+        if hello is None:
+            return
+        if hello[:40] != proof or hello[40] != self.carrier:
+            del self.contexts[key]
+            return
+        if not self.budgets.spend(1, addr[0], now):
+            return
+        try:
+            ctx.pending = crypto._PendingAuth(self.identity, self.peer, sid, hello, proof, self.carrier)
+        except ValueError:
+            del self.contexts[key]
+            return
+        ctx.response = CachedFlight([w.packet(w.SERVER, sid, f) for f in w.fragments(ctx.pending.response)])
+        ctx.expires = time.monotonic() + 6.
+        _reply(ctx.response, sock, addr, min(end, ctx.expires))
+
+    def auth(self, sock, addr, sid, fragment, ctx, now, end):
+        if ctx.records is not None:
+            if fragment in ctx.checked_auth:
+                _reply(ctx.established, sock, addr, min(end, ctx.expires))
+            return
+        if ctx.pending is None:
+            return
+        if ctx.checked_auth is None:
+            try:
+                auth = ctx.auth.add(fragment, now)
+            except ValueError:
+                return
+            if auth is None:
+                return
+        else:
+            if fragment not in ctx.checked_auth:
+                return
+            auth = b"".join(f[1:] for f in ctx.checked_auth)
+        try:
+            records = ctx.pending.activate(auth, lambda: self.budgets.spend(2, addr[0], time.monotonic()))
+        except InvalidTag:
+            ctx.auth.clear()
+            return
+        except (crypto.SecurityLimitError, crypto.ProtocolError, InvalidSignature):
+            del self.contexts[addr, sid]
+            return
+        ctx.checked_auth = w.fragments(auth)
+        ctx.auth.clear()
+        if records is None:
+            return
+        ctx.pending, ctx.response, ctx.records = None, None, records
+        ctx.established = CachedFlight([records.seal(ESTABLISHED)])
+        ctx.expires = time.monotonic() + 6.
+        _reply(ctx.established, sock, addr, min(end, ctx.expires))
+
+    def packet(self, sock, packet, now, end):
+        addr, kind, sid, body, raw = packet
+        if kind == w.PROBE and body == bytes(40):
+            if self.budgets.spend(0, addr[0], now):
+                proof = cookie(self.key, sid, addr, time.time(), self.carrier)
+                _reply(CachedFlight([w.packet(w.RETRY, sid, proof)]), sock, addr, end)
+        elif kind == w.INIT:
+            self.init(sock, addr, sid, body, now, end)
+        else:
+            ctx = self.contexts.get((addr, sid))
+            if ctx is None:
+                return
+            if kind == w.AUTH:
+                self.auth(sock, addr, sid, body, ctx, now, end)
+            elif kind == w.RECORD and ctx.records is not None and raw not in ctx.established.packets:
+                try:
+                    plaintext = ctx.records.open(raw)
+                except crypto.SecurityLimitError:
+                    del self.contexts[addr, sid]
+                    return
+                except (InvalidTag, ValueError):
+                    return
+                message = Message()
+                try:
+                    complete = message.append(plaintext)
+                except ValueError:
+                    del self.contexts[addr, sid]
+                    return
+                return addr, sid, ctx.records, raw, message, complete
+
+
+def _admit(sock, identity, peer, carrier, end):
+    table = _Admission(identity, peer, os.urandom(32), carrier, time.monotonic())
+    while True:
+        until = table.expire(time.monotonic(), end)
+        try:
+            packet = read_packet(sock, until)
         except TimeoutError:
             remaining(end)
-            active = None
             continue
         except OSError as exc:
-            # The OS may report a previous RETRY's route error on the next read.
             if exc.errno not in ASYNC_ROUTE_ERRORS:
                 raise
             remaining(end)
             continue
-        if kind == w.PROBE and body == bytes(40):
-            proof = cookie(key, sid, addr, time.time())
-            try:
-                flight(sock, addr, [w.packet(w.RETRY, sid, proof)], end)
-            except OSError:
-                # The unverified source chooses this best-effort reply's destination.
-                remaining(end)
-            continue
-        if kind != w.CLIENT:
-            continue
-        proof = body[:40]
-        if not valid_cookie(key, sid, addr, proof, time.time()):
-            continue
-        candidate = (addr, sid, proof)
-        if active is not None and active != candidate:
-            continue
-        if active is None:
-            active = candidate
-            expires = time.monotonic() + HORIZON
-            collector = w.Collector(w.CLIENT_SIZE)
-        try:
-            hello = collector.add(body[40:])
-            if hello is None:
-                continue
-            if not hmac.compare_digest(hello[:40], proof):
-                raise ValueError("signed cookie differs from admission cookie")
-            response, finished, records = crypto.server_hello(identity, peer, sid, hello)
-        except INVALID:
-            active = None
-            continue
-        return addr, sid, proof + w.fragments(hello)[-1], response, finished, records
-
-
-def confirm(sock, addr, sid, last_part, response, finished, end):
-    packets = [w.packet(w.SERVER, sid, f) for f in w.fragments(response)]
-    until = min(end, time.monotonic() + HORIZON)
-    cached = CachedFlight(packets)
-    cached.transmit(sock, addr, until)
-    while True:
-        src, kind, cid, body, _raw = read_packet(sock, until)
-        if (src, cid) != (addr, sid):
-            continue
-        if kind == w.FINISH and hmac.compare_digest(body, finished):
-            return
-        if kind == w.CLIENT and body == last_part:
-            cached.transmit(sock, addr, until)
+        now = time.monotonic()
+        if now >= end:
+            raise TimeoutError("Quantum Leap deadline expired")
+        table.expire(now, end)
+        selected = table.packet(sock, packet, now, end)
+        if selected is not None:
+            return selected
 
 
 class Message:
@@ -238,10 +472,11 @@ class Message:
     def __init__(self):
         self.mid = self.total = None
         self.payload = bytearray()
+        self.complete = False
 
     def append(self, plaintext):
-        if len(plaintext) < 1 + DATA_FIELDS.size or plaintext[:1] != DATA:
-            raise ValueError("invalid DATA")
+        if self.complete or len(plaintext) < 1 + DATA_FIELDS.size or plaintext[:1] != DATA:
+            raise ValueError("unexpected DATA")
         mid, start, total = DATA_FIELDS.unpack_from(plaintext, 1)
         part = plaintext[1 + DATA_FIELDS.size:]
         if total > MAX_MESSAGE or start != len(self.payload) or start > total:
@@ -252,64 +487,61 @@ class Message:
             raise ValueError("message changed")
         self.mid, self.total = mid, total
         self.payload.extend(part)
-        return len(self.payload) == total
+        self.complete = len(self.payload) == total
+        return self.complete
 
 
-def incoming_records(sock, addr, sid, records, request, reply, end):
-    """Answer this request and yield fresh authenticated records from its peer."""
+def incoming_record(sock, addr, sid, records, request, reply, end):
     cached = CachedFlight([reply])
-    cached.transmit(sock, addr, end)
+    reply_due = True
     while True:
-        src, kind, cid, _, raw = read_packet(sock, end)
+        try:
+            if reply_due:
+                reply_due = False
+                cached.transmit(sock, addr, end)
+            src, kind, cid, _, raw = read_packet(sock, end)
+        except OSError as exc:
+            # An unconnected listener can still receive a route notification
+            # from an admission response sent to a different endpoint.
+            if exc.errno not in ASYNC_ROUTE_ERRORS:
+                raise
+            remaining(end)
+            continue
         if (src, cid) != (addr, sid):
             continue
         if raw == request:
-            # Exact copy of the previously authenticated request; never redeliver it.
-            cached.transmit(sock, addr, end)
-        elif kind == w.RECORD:
+            reply_due = True
+        elif kind == w.RECORD and raw != reply:
             try:
-                plaintext = records.open(raw)
+                return raw, records.open(raw)
             except INVALID:
                 continue
-            yield raw, plaintext
 
 
-def receive(sock, identity, peer, deliver, timeout=60):
-    end, key = deadline(timeout), os.urandom(32)
-    while True:
-        addr, sid, last, response, finished, records = admit(sock, identity, peer, key, end)
-        try:
-            confirm(sock, addr, sid, last, response, finished, end)
-            break
-        except TimeoutError:
-            remaining(end)
-    request, reply = w.packet(w.FINISH, sid, finished), records.seal(ESTABLISHED)
-    message = Message()
-    while True:
-        for raw, plaintext in incoming_records(sock, addr, sid, records, request, reply, end):
-            try:
-                complete = message.append(plaintext)
-            except ValueError:
-                continue
-            request = raw
-            break
+def receive(sock, identity, peer, deliver, timeout=600):
+    end = deadline(timeout)
+    crypto.distinct_pins(identity, peer)
+    carrier = _profile(sock)
+    _endpoint(sock.getsockname(), carrier != 1)
+    addr, sid, records, request, message, complete = _admit(sock, identity, peer, carrier, end)
+    while not complete:
+        idle = min(end, time.monotonic() + 6.)
         position = message.mid + len(message.payload).to_bytes(4, "big")
-        if complete:
-            break
         reply = records.seal(ACK + position)
+        request, plaintext = incoming_record(sock, addr, sid, records, request, reply, idle)
+        complete = message.append(plaintext)
 
     value = bytes(message.payload)
     message.payload.clear()
     digest = hashlib.sha256(value).digest()
+    receipt = records.seal(RECEIPT + message.mid + len(value).to_bytes(4, "big") + digest)
     deliver(value)
-    del value
-    receipt = records.seal(RECEIPT + position + digest)
-    until = min(end, time.monotonic() + HORIZON)
     try:
-        for _, plaintext in incoming_records(sock, addr, sid, records, request, receipt, until):
-            if hmac.compare_digest(plaintext, CLOSE + message.mid + digest):
-                break
-    except OSError:
-        # A carrier failure after the callback cannot reverse local acceptance.
+        until = min(end, time.monotonic() + HORIZON)
+        _, clear = incoming_record(sock, addr, sid, records, request, receipt, until)
+        if not hmac.compare_digest(clear, CLOSE + message.mid + digest):
+            raise crypto.ProtocolError("unexpected authenticated CLOSE")
+    except Exception:
+        # Local acceptance committed when the callback returned.
         pass
     return digest

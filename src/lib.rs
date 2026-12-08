@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod admission;
 pub mod carrier;
 pub mod crypto;
+pub mod files;
 pub mod message;
 pub mod transport;
 pub mod wire;

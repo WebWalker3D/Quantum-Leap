@@ -1,10 +1,10 @@
 use crate::{
     carrier::{Carrier, DatagramIo, remaining},
-    crypto::{self, Finished, Identity, Pin, Records},
+    crypto::{self, Identity, Pin, Records},
     invalid,
-    message::{ACK, CLOSE, DATA, ESTABLISHED, MAX_MESSAGE, Message, RECEIPT},
+    message::{ACK, CLOSE, DATA, MAX_MESSAGE, Message, RECEIPT},
     random,
-    wire::{self, Collector, Sid},
+    wire::{self, Collector, Flight, Sid},
 };
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
@@ -27,17 +27,18 @@ fn timeout() -> io::Error {
     )
 }
 
-fn seconds() -> io::Result<u64> {
+pub(crate) fn seconds() -> io::Result<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .map_err(|_| invalid("system clock before Unix epoch"))
 }
 
-fn cookie(key: &[u8], sid: &Sid, addr: Address, stamp: u64) -> [u8; 40] {
+pub(crate) fn cookie(key: &[u8], carrier: u8, sid: &Sid, addr: Address, stamp: u64) -> [u8; 40] {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key");
     for part in [
-        b"QLP1/cookie\0".as_slice(),
+        b"QLP2/cookie\0".as_slice(),
+        &[carrier],
         &addr.ip().octets(),
         &addr.port().to_be_bytes(),
         sid,
@@ -51,10 +52,17 @@ fn cookie(key: &[u8], sid: &Sid, addr: Address, stamp: u64) -> [u8; 40] {
     out
 }
 
-fn valid_cookie(key: &[u8], sid: &Sid, addr: Address, proof: &[u8; 40], now: u64) -> bool {
+pub(crate) fn valid_cookie(
+    key: &[u8],
+    carrier: u8,
+    sid: &Sid,
+    addr: Address,
+    proof: &[u8; 40],
+    now: u64,
+) -> bool {
     let issued = u64::from_be_bytes(proof[..8].try_into().unwrap());
     now.checked_sub(issued).is_some_and(|age| age <= 30)
-        && crypto::equal(proof, &cookie(key, sid, addr, issued))
+        && crypto::equal(proof, &cookie(key, carrier, sid, addr, issued))
 }
 
 fn send_flight(
@@ -69,53 +77,94 @@ fn send_flight(
     Ok(())
 }
 
-struct CachedFlight {
+pub(crate) struct CachedFlight {
     packets: Vec<Vec<u8>>,
     sent: usize,
     eligible: Instant,
 }
 
 impl CachedFlight {
-    fn new(packets: Vec<Vec<u8>>) -> Self {
+    pub(crate) fn new(packets: Vec<Vec<u8>>) -> Self {
         Self {
             packets,
             sent: 0,
             eligible: Instant::now(),
         }
     }
-    fn transmit(&mut self, socket: &dyn DatagramIo, addr: Address, end: Instant) -> io::Result<()> {
+    pub(crate) fn contains(&self, packet: &[u8]) -> bool {
+        self.packets.iter().any(|p| p == packet)
+    }
+    pub(crate) fn transmit(
+        &mut self,
+        socket: &dyn DatagramIo,
+        addr: Address,
+        end: Instant,
+    ) -> io::Result<()> {
         let now = Instant::now();
         if self.sent < WAITS.len() && now >= self.eligible {
-            send_flight(socket, addr, &self.packets, end)?;
             self.eligible = now + Duration::from_millis(WAITS[self.sent]);
             self.sent += 1;
+            send_flight(socket, addr, &self.packets, end)?;
         }
         Ok(())
     }
 }
 
 fn exchange<T>(
-    socket: &Carrier,
+    socket: &dyn DatagramIo,
     addr: Address,
     sid: &Sid,
     outgoing: &[Vec<u8>],
     end: Instant,
-    mut accept: impl FnMut(u8, &[u8], &[u8]) -> Option<T>,
+    expected_kind: u8,
+    mut accept: impl FnMut(&[u8], &[u8]) -> io::Result<Option<T>>,
 ) -> io::Result<T> {
+    let mut fragments: Option<(Collector, Instant)> = None;
     for wait in WAITS {
         send_flight(socket, addr, outgoing, end)?;
         let until = end.min(Instant::now() + Duration::from_millis(wait));
         loop {
-            let (source, data) = match socket.read(until) {
+            let now = Instant::now();
+            if fragments.as_ref().is_some_and(|(_, expiry)| *expiry <= now) {
+                fragments = None;
+            }
+            let wake = fragments
+                .as_ref()
+                .map_or(until, |(_, expiry)| until.min(*expiry));
+            let (source, data) = match socket.read(wake) {
+                Err(e) if e.kind() == io::ErrorKind::TimedOut && wake < until => {
+                    // The independent collector timer fired. Keep the current flight's retry schedule.
+                    fragments = None;
+                    continue;
+                }
                 Err(e) if e.kind() == io::ErrorKind::TimedOut => break,
                 r => r?,
             };
             let (kind, cid, body) = wire::parse(&data)?;
-            if addr == source
-                && *sid == cid
-                && let Some(result) = accept(kind, body, &data)
-            {
-                return Ok(result);
+            if addr != source || *sid != cid || kind != expected_kind || outgoing.contains(&data) {
+                continue;
+            }
+            let result = if kind == wire::SERVER {
+                if Flight::Server.fragment(body).is_err() {
+                    continue;
+                }
+                let (collector, _) = fragments.get_or_insert_with(|| {
+                    (
+                        Collector::new(Flight::Server),
+                        Instant::now() + Duration::from_secs(2),
+                    )
+                });
+                let Ok(Some(response)) = collector.add(body) else {
+                    continue;
+                };
+                let result = accept(response, &data);
+                fragments = None;
+                result?
+            } else {
+                accept(body, &data)?
+            };
+            if let Some(value) = result {
+                return Ok(value);
             }
         }
     }
@@ -123,7 +172,7 @@ fn exchange<T>(
 }
 
 fn expect(
-    socket: &Carrier,
+    socket: &dyn DatagramIo,
     addr: Address,
     sid: &Sid,
     packet: Vec<u8>,
@@ -131,10 +180,62 @@ fn expect(
     records: &mut Records,
     expected: &[u8],
 ) -> io::Result<()> {
-    exchange(socket, addr, sid, &[packet], end, |kind, _, raw| {
-        (kind == wire::RECORD && records.open(raw).is_ok_and(|p| crypto::equal(&p, expected)))
-            .then_some(())
-    })
+    exchange(
+        socket,
+        addr,
+        sid,
+        &[packet],
+        end,
+        wire::RECORD,
+        |_, raw| match records.try_open(raw)? {
+            Some(p) if crypto::equal(&p, expected) => Ok(Some(())),
+            Some(_) => Err(invalid("authenticated invalid acknowledgment")),
+            None => Ok(None),
+        },
+    )
+}
+
+fn handshake(
+    socket: &dyn DatagramIo,
+    carrier: u8,
+    addr: Address,
+    me: &Identity,
+    peer: &Pin,
+    end: Instant,
+) -> io::Result<(Sid, Records)> {
+    let sid = random()?;
+    let proof: [u8; 40] = exchange(
+        socket,
+        addr,
+        &sid,
+        &[wire::packet(wire::PROBE, &sid, &[0; 40])],
+        end,
+        wire::RETRY,
+        |body, _| Ok(body.try_into().ok()),
+    )?;
+    let mut owner = crypto::ClientOffer::new(sid, &proof, carrier)?;
+    let offer = wire::flight(wire::INIT, &sid, &proof, owner.hello());
+    let (auth, mut provisional) = exchange(
+        socket,
+        addr,
+        &sid,
+        &offer,
+        end,
+        wire::SERVER,
+        |response, _| {
+            let result = owner.authenticate(me, peer, response);
+            match result {
+                Ok(keys) => Ok(Some(keys)),
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(None),
+                Err(e) => Err(e),
+            }
+        },
+    )?;
+    let packets = wire::flight(wire::AUTH, &sid, &[], &auth);
+    let records = exchange(socket, addr, &sid, &packets, end, wire::RECORD, |_, raw| {
+        provisional.confirm(raw)
+    })?;
+    Ok((sid, records))
 }
 
 pub fn send(
@@ -145,53 +246,32 @@ pub fn send(
     message: &[u8],
     end: Instant,
 ) -> io::Result<MessageDigest> {
+    socket.check_peer(addr)?;
+    send_on(socket, socket.id(), addr, me, peer, message, end)
+}
+
+fn send_on(
+    socket: &dyn DatagramIo,
+    carrier: u8,
+    addr: Address,
+    me: &Identity,
+    peer: &Pin,
+    message: &[u8],
+    end: Instant,
+) -> io::Result<MessageDigest> {
     if message.len() > MAX_MESSAGE {
         return Err(invalid("message exceeds 8 MiB"));
     }
-    let sid = random()?;
-    let proof: [u8; 40] = exchange(
-        socket,
-        addr,
-        &sid,
-        &[wire::packet(wire::PROBE, &sid, &[0; 40])],
-        end,
-        |kind, body, _| {
-            if kind == wire::RETRY {
-                body.try_into().ok()
-            } else {
-                None
-            }
-        },
-    )?;
-    let (hello, eph) = crypto::client_hello(me, peer, &sid, &proof)?;
-    let offer = wire::flight(wire::CLIENT, &sid, &proof, &hello);
-    let mut collector = Collector::new(false);
-    let (cf, mut records) = exchange(socket, addr, &sid, &offer, end, |kind, body, _| {
-        if kind != wire::SERVER {
-            return None;
+    crypto::distinct(me, peer)?;
+    let mut attempts = 0;
+    let (sid, mut records) = loop {
+        remaining(end)?;
+        attempts += 1;
+        match handshake(socket, carrier, addr, me, peer, end) {
+            Err(e) if e.kind() == io::ErrorKind::TimedOut && attempts < 3 => continue,
+            result => break result?,
         }
-        match collector.add(body) {
-            Ok(None) => return None,
-            Ok(Some(response)) => {
-                if let Ok(keys) = crypto::client_finish(&eph, peer, &sid, &hello, &response) {
-                    return Some(keys);
-                }
-            }
-            Err(_) => {}
-        }
-        collector = Collector::new(false);
-        None
-    })?;
-    drop(eph);
-    expect(
-        socket,
-        addr,
-        &sid,
-        wire::packet(wire::FINISH, &sid, &cf),
-        end,
-        &mut records,
-        &[ESTABLISHED],
-    )?;
+    };
     let id = random::<16>()?;
     let digest: MessageDigest = Sha256::digest(message).into();
     let total = (message.len() as u32).to_be_bytes();
@@ -220,28 +300,18 @@ pub fn send(
         }
         start = next;
     }
-    let close = records.seal(&[&[CLOSE], id.as_slice(), &digest].concat())?;
-    let _ = socket.send(addr, &close, end);
+    if let Ok(close) = records.seal(&[&[CLOSE], id.as_slice(), &digest].concat()) {
+        let _ = socket.send(addr, &close, end);
+    }
     Ok(digest)
 }
 
-struct Candidate {
-    addr: Address,
-    sid: Sid,
-    proof: [u8; 40],
-    expires: Instant,
-    collector: Collector,
+pub(crate) struct Session {
+    pub(crate) addr: Address,
+    pub(crate) sid: Sid,
+    pub(crate) records: Records,
 }
-struct Session {
-    addr: Address,
-    sid: Sid,
-    last_client_fragment: Vec<u8>,
-    response: Vec<u8>,
-    finished: Finished,
-    records: Records,
-}
-
-fn asynchronous_route_error(error: &io::Error) -> bool {
+pub(crate) fn asynchronous_route_error(error: &io::Error) -> bool {
     use io::ErrorKind::*;
     matches!(
         error.kind(),
@@ -249,116 +319,15 @@ fn asynchronous_route_error(error: &io::Error) -> bool {
     )
 }
 
-fn admit(
+fn respond_to_data(
     socket: &dyn DatagramIo,
-    me: &Identity,
-    peer: &Pin,
-    key: &[u8],
+    cached: &mut CachedFlight,
+    addr: Address,
     end: Instant,
-) -> io::Result<Session> {
-    let mut active: Option<Candidate> = None;
-    loop {
-        if active.as_ref().is_some_and(|c| Instant::now() >= c.expires) {
-            active = None;
-        }
-        let until = active.as_ref().map_or(end, |c| c.expires.min(end));
-        let (addr, raw) = match socket.read(until) {
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
-                remaining(end)?;
-                active = None;
-                continue;
-            }
-            // Some UDP stacks surface a previous RETRY's route error on receive.
-            Err(e) if asynchronous_route_error(&e) => {
-                remaining(end)?;
-                continue;
-            }
-            result => result?,
-        };
-        let (kind, sid, body) = wire::parse(&raw)?;
-        if kind == wire::PROBE && body == [0; 40] {
-            let reply = wire::packet(wire::RETRY, &sid, &cookie(key, &sid, addr, seconds()?));
-            // A RETRY is best effort. The unverified source chooses its destination.
-            // The next read still reports local socket failures and observes the deadline.
-            if socket.send(addr, &reply, end).is_err() {
-                remaining(end)?;
-            }
-            continue;
-        }
-        if kind != wire::CLIENT || body.len() < 40 {
-            continue;
-        }
-        let proof: &[u8; 40] = body[..40].try_into().unwrap();
-        if !valid_cookie(key, &sid, addr, proof, seconds()?) {
-            continue;
-        }
-        let candidate = active.get_or_insert_with(|| Candidate {
-            addr,
-            sid,
-            proof: *proof,
-            expires: Instant::now() + HORIZON,
-            collector: Collector::new(true),
-        });
-        if candidate.addr != addr || candidate.sid != sid || candidate.proof != *proof {
-            continue;
-        }
-        let hello = match candidate.collector.add(&body[40..]) {
-            Ok(Some(h)) => h,
-            Ok(None) => continue,
-            Err(_) => {
-                active = None;
-                continue;
-            }
-        };
-        active = None;
-        if !crypto::equal(&hello[..40], proof) {
-            continue;
-        }
-        match crypto::server_hello(me, peer, &sid, &hello) {
-            Ok((response, finished, records)) => {
-                let last_index = (hello.len() - 1) / wire::PIECE;
-                let last_client_fragment = [
-                    proof.as_slice(),
-                    &[last_index as u8],
-                    &hello[last_index * wire::PIECE..],
-                ]
-                .concat();
-                return Ok(Session {
-                    addr,
-                    sid,
-                    last_client_fragment,
-                    response,
-                    finished,
-                    records,
-                });
-            }
-            Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-fn confirm(socket: &dyn DatagramIo, session: &Session, end: Instant) -> io::Result<()> {
-    let until = end.min(Instant::now() + HORIZON);
-    let mut cached = CachedFlight::new(wire::flight(
-        wire::SERVER,
-        &session.sid,
-        &[],
-        &session.response,
-    ));
-    cached.transmit(socket, session.addr, until)?;
-    loop {
-        let (addr, raw) = socket.read(until)?;
-        let (kind, sid, body) = wire::parse(&raw)?;
-        if addr != session.addr || sid != session.sid {
-            continue;
-        }
-        if kind == wire::FINISH && crypto::equal(body, &session.finished) {
-            return Ok(());
-        }
-        if kind == wire::CLIENT && body == session.last_client_fragment {
-            cached.transmit(socket, addr, until)?;
-        }
+) -> io::Result<()> {
+    match cached.transmit(socket, addr, end) {
+        Err(e) if asynchronous_route_error(&e) => Ok(()),
+        result => result,
     }
 }
 
@@ -370,19 +339,41 @@ fn next_record(
     end: Instant,
 ) -> io::Result<(Vec<u8>, Vec<u8>)> {
     loop {
-        let (addr, raw) = socket.read(end)?;
+        remaining(end)?;
+        let (addr, raw) = match socket.read(end) {
+            Err(e) if asynchronous_route_error(&e) => continue,
+            result => result?,
+        };
         let (kind, sid, _) = wire::parse(&raw)?;
         if addr != session.addr || sid != session.sid {
             continue;
         }
         if raw == previous {
-            cached.transmit(socket, addr, end)?;
+            respond_to_data(socket, cached, addr, end)?;
         } else if kind == wire::RECORD
-            && let Ok(plain) = session.records.open(&raw)
+            && !cached.contains(&raw)
+            && let Some(plain) = session.records.try_open(&raw)?
         {
             return Ok((raw, plain));
         }
     }
+}
+
+fn linger(
+    socket: &dyn DatagramIo,
+    session: &mut Session,
+    request: &[u8],
+    receipt: Vec<u8>,
+    close: &[u8],
+    until: Instant,
+) -> io::Result<()> {
+    let mut cached = CachedFlight::new(vec![receipt]);
+    respond_to_data(socket, &mut cached, session.addr, until)?;
+    let (_, plain) = next_record(socket, session, request, &mut cached, until)?;
+    if !crypto::equal(&plain, close) {
+        return Err(invalid("authenticated invalid CLOSE"));
+    }
+    Ok(())
 }
 
 pub fn receive(
@@ -392,67 +383,60 @@ pub fn receive(
     deliver: impl FnOnce(&[u8]) -> io::Result<()>,
     end: Instant,
 ) -> io::Result<MessageDigest> {
-    receive_on(socket, me, peer, deliver, end)
+    if socket.local_addr()?.ip().is_unspecified() {
+        return Err(invalid("receiver requires a concrete IPv4 bind address"));
+    }
+    receive_on(socket, socket.id(), me, peer, deliver, end)
+}
+
+fn accept_message(
+    message: &Message,
+    seal: impl FnOnce(&[u8]) -> io::Result<Vec<u8>>,
+    deliver: impl FnOnce(&[u8]) -> io::Result<()>,
+) -> io::Result<(MessageDigest, Vec<u8>, Vec<u8>)> {
+    let digest: MessageDigest = Sha256::digest(message.bytes()).into();
+    let id = message.id().as_slice();
+    let size = (message.bytes().len() as u32).to_be_bytes();
+    let receipt = seal(&[&[RECEIPT], id, &size, &digest].concat())?;
+    let close = [&[CLOSE], id, &digest].concat();
+    deliver(message.bytes())?;
+    Ok((digest, receipt, close))
 }
 
 fn receive_on(
     socket: &dyn DatagramIo,
+    carrier: u8,
     me: &Identity,
     peer: &Pin,
     deliver: impl FnOnce(&[u8]) -> io::Result<()>,
     end: Instant,
 ) -> io::Result<MessageDigest> {
+    crypto::distinct(me, peer)?;
     let key = Zeroizing::new(random::<32>()?);
-    let mut session = loop {
-        let candidate = admit(socket, me, peer, key.as_ref(), end)?;
-        match confirm(socket, &candidate, end) {
-            Ok(()) => break candidate,
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
-                remaining(end)?;
-            }
-            Err(e) => return Err(e),
-        }
-    };
+    let (mut session, mut request, mut message, mut complete) =
+        crate::admission::admit(socket, carrier, me, peer, key.as_ref(), end)?;
     drop(key);
-    let mut request = wire::packet(wire::FINISH, &session.sid, &session.finished);
-    let mut reply = session.records.seal(&[ESTABLISHED])?;
-    let mut message = Message::default();
     loop {
-        let mut cached = CachedFlight::new(vec![reply]);
-        cached.transmit(socket, session.addr, end)?;
-        let complete = loop {
-            let (raw, plain) = next_record(socket, &mut session, &request, &mut cached, end)?;
-            if let Ok(complete) = message.append(&plain) {
-                request = raw;
-                break complete;
-            }
-        };
         let offset = (message.bytes().len() as u32).to_be_bytes();
         if complete {
-            let digest: MessageDigest = Sha256::digest(message.bytes()).into();
-            deliver(message.bytes())?;
-            let receipt = session
-                .records
-                .seal(&[&[RECEIPT], message.id().as_slice(), &offset, &digest].concat())?;
-            let close = [&[CLOSE], message.id().as_slice(), &digest].concat();
+            let (digest, receipt, close) =
+                accept_message(&message, |payload| session.records.seal(payload), deliver)?;
             drop(message);
             let until = end.min(Instant::now() + HORIZON);
-            let mut cached = CachedFlight::new(vec![receipt]);
-            // Acceptance is already committed. Receipt delivery and CLOSE are best effort.
-            if cached.transmit(socket, session.addr, until).is_ok() {
-                while let Ok((_, plain)) =
-                    next_record(socket, &mut session, &request, &mut cached, until)
-                {
-                    if crypto::equal(&plain, &close) {
-                        break;
-                    }
-                }
-            }
+            // Acceptance is committed. Network and peer-close failures during linger
+            // cannot reverse the application's successful delivery.
+            let _ = linger(socket, &mut session, &request, receipt, &close, until);
             return Ok(digest);
         }
-        reply = session
+        let reply = session
             .records
             .seal(&[&[ACK], message.id().as_slice(), &offset].concat())?;
+        let idle = end.min(Instant::now() + Duration::from_secs(6));
+        let mut cached = CachedFlight::new(vec![reply]);
+        respond_to_data(socket, &mut cached, session.addr, idle)?;
+        let (raw, plain) = next_record(socket, &mut session, &request, &mut cached, idle)?;
+        complete = message.append(&plain)?;
+        request = raw;
     }
 }
 
@@ -460,6 +444,7 @@ fn receive_on(
 mod tests {
     use super::*;
     use crate::carrier::deadline;
+    use ml_dsa::Keypair;
     use std::net::Ipv4Addr;
 
     #[test]
@@ -467,13 +452,15 @@ mod tests {
         let addr = Address::new(Ipv4Addr::LOCALHOST, 5000);
         let key = [9; 32];
         let sid = [4; 16];
-        let p = cookie(&key, &sid, addr, 20);
-        assert!(valid_cookie(&key, &sid, addr, &p, 50));
-        assert!(!valid_cookie(&key, &sid, addr, &p, 19));
-        assert!(!valid_cookie(&key, &sid, addr, &p, 51));
-        assert!(!valid_cookie(&key, &[5; 16], addr, &p, 20));
+        let p = cookie(&key, 1, &sid, addr, 20);
+        assert!(valid_cookie(&key, 1, &sid, addr, &p, 50));
+        assert!(!valid_cookie(&key, 2, &sid, addr, &p, 20));
+        assert!(!valid_cookie(&key, 1, &sid, addr, &p, 19));
+        assert!(!valid_cookie(&key, 1, &sid, addr, &p, 51));
+        assert!(!valid_cookie(&key, 1, &[5; 16], addr, &p, 20));
         assert!(!valid_cookie(
             &key,
+            1,
             &sid,
             Address::new(*addr.ip(), 5001),
             &p,
@@ -488,7 +475,7 @@ mod tests {
         }
         let socket = Carrier::bind(Address::new(Ipv4Addr::LOCALHOST, 0), None).unwrap();
         let sk = crypto::identity(&[7; 32]).unwrap();
-        let peer = crypto::pin(&crypto::public_key(&sk)).unwrap();
+        let peer = crypto::identity(&[8; 32]).unwrap().verifying_key();
         let start = Instant::now();
         let result = receive(
             &socket,
@@ -502,65 +489,252 @@ mod tests {
     }
 
     #[test]
-    fn admission_survives_unreachable_peer_and_resets_only_matching_bad_fragment() {
-        use std::{
-            cell::{Cell, RefCell},
-            collections::VecDeque,
-        };
+    fn receipt_preparation_failure_prevents_delivery() {
+        let mut message = Message::default();
+        let p = [&[DATA][..], &[8; 16], &[0; 8]].concat();
+        assert!(message.append(&p).unwrap());
+        let e = accept_message(
+            &message,
+            |_| Err(io::Error::other("seal failure")),
+            |_| panic!("callback before receipt seal"),
+        )
+        .unwrap_err();
+        assert_eq!(e.to_string(), "seal failure");
+    }
 
-        struct Script {
-            reads: RefCell<VecDeque<(Address, Vec<u8>)>>,
-            failed_replies: Cell<usize>,
-            pending_route_error: Cell<bool>,
+    #[test]
+    fn pre_data_timeout_restarts_but_ambiguous_first_data_send_is_terminal() {
+        use std::cell::{Cell, RefCell};
+        struct Client<'a> {
+            socket: &'a Carrier,
+            ids: RefCell<Vec<Sid>>,
+            data_calls: Cell<u32>,
         }
-        impl DatagramIo for Script {
+        impl DatagramIo for Client<'_> {
             fn read(&self, end: Instant) -> io::Result<(Address, Vec<u8>)> {
-                remaining(end)?;
-                if self.pending_route_error.replace(false) {
+                self.socket.read(end)
+            }
+            fn send(&self, addr: Address, p: &[u8], end: Instant) -> io::Result<()> {
+                let (kind, sid, _) = wire::parse(p)?;
+                if kind == wire::PROBE {
+                    let mut ids = self.ids.borrow_mut();
+                    if ids.last() != Some(&sid) {
+                        ids.push(sid);
+                    }
+                    if ids.len() == 1 {
+                        return Err(timeout());
+                    }
+                }
+                self.socket.send(addr, p, end)?;
+                if kind == wire::RECORD {
+                    self.data_calls.set(self.data_calls.get() + 1);
+                    return Err(timeout());
+                }
+                Ok(())
+            }
+        }
+        let local = Address::new(Ipv4Addr::LOCALHOST, 0);
+        let rx = Carrier::bind(local, None).unwrap();
+        let tx = Carrier::bind(local, None).unwrap();
+        let client = crypto::identity(&[8; 32]).unwrap();
+        let server = crypto::identity(&[9; 32]).unwrap();
+        let sp = server.verifying_key();
+        let cp = client.verifying_key();
+        let end = deadline(1.5).unwrap();
+        std::thread::scope(|s| {
+            let listener = s.spawn(|| {
+                receive(
+                    &rx,
+                    &server,
+                    &cp,
+                    |p| {
+                        assert_eq!(p, b"once");
+                        Ok(())
+                    },
+                    end,
+                )
+            });
+            let socket = Client {
+                socket: &tx,
+                ids: Default::default(),
+                data_calls: Cell::new(0),
+            };
+            let e = send_on(
+                &socket,
+                1,
+                rx.local_addr().unwrap(),
+                &client,
+                &sp,
+                b"once",
+                end,
+            )
+            .unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+            let ids = socket.ids.into_inner();
+            assert_eq!(ids.len(), 2);
+            assert_ne!(ids[0], ids[1]);
+            assert_eq!(socket.data_calls.get(), 1);
+            assert!(listener.join().unwrap().is_ok());
+        });
+    }
+
+    #[test]
+    fn wildcard_receiver_and_self_pin_rejected_before_io() {
+        let me = crypto::identity(&[1; 32]).unwrap();
+        let pin = crypto::identity(&[2; 32]).unwrap().verifying_key();
+        let wildcard = Carrier::bind(Address::new(Ipv4Addr::UNSPECIFIED, 0), None).unwrap();
+        assert!(
+            receive(&wildcard, &me, &pin, |_| panic!(), deadline(1.).unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("concrete")
+        );
+        let local = Carrier::bind(Address::new(Ipv4Addr::LOCALHOST, 0), None).unwrap();
+        assert!(
+            receive(
+                &local,
+                &me,
+                &me.verifying_key(),
+                |_| panic!(),
+                deadline(1.).unwrap()
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("pins")
+        );
+    }
+
+    #[test]
+    fn delayed_route_errors_on_selected_ack_and_read_preserve_transfer() {
+        use std::cell::Cell;
+        struct Delayed<'a> {
+            real: &'a Carrier,
+            ack_failed: Cell<bool>,
+            read_failed: Cell<bool>,
+        }
+        impl DatagramIo for Delayed<'_> {
+            fn read(&self, end: Instant) -> io::Result<(Address, Vec<u8>)> {
+                if self.ack_failed.get() && !self.read_failed.replace(true) {
                     return Err(io::ErrorKind::ConnectionRefused.into());
                 }
-                self.reads.borrow_mut().pop_front().ok_or_else(timeout)
+                self.real.read(end)
             }
-            fn send(&self, _: Address, packet: &[u8], _: Instant) -> io::Result<()> {
-                assert_eq!(wire::parse(packet).unwrap().0, wire::RETRY);
-                self.failed_replies.set(self.failed_replies.get() + 1);
-                self.pending_route_error.set(true);
-                Err(io::ErrorKind::HostUnreachable.into())
+            fn send(&self, addr: Address, p: &[u8], end: Instant) -> io::Result<()> {
+                let (kind, _, body) = wire::parse(p)?;
+                if kind == wire::RECORD
+                    && body[..8] == 1u64.to_be_bytes()
+                    && !self.ack_failed.replace(true)
+                {
+                    return Err(io::ErrorKind::HostUnreachable.into());
+                }
+                self.real.send(addr, p, end)
             }
         }
-        let key = [3; 32];
-        let sid = [8; 16];
+        let local = Address::new(Ipv4Addr::LOCALHOST, 0);
+        let rx = Carrier::bind(local, None).unwrap();
+        let tx = Carrier::bind(local, None).unwrap();
+        let dest = rx.local_addr().unwrap();
+        let client = crypto::identity(&[8; 32]).unwrap();
         let server = crypto::identity(&[9; 32]).unwrap();
-        let client = crypto::identity(&[10; 32]).unwrap();
-        let cpin = crypto::pin(&crypto::public_key(&client)).unwrap();
-        let spin = crypto::pin(&crypto::public_key(&server)).unwrap();
-        let addr = Address::new(Ipv4Addr::LOCALHOST, 43001);
-        let proof = cookie(&key, &sid, addr, seconds().unwrap());
-        let (hello, _) = crypto::client_hello(&client, &spin, &sid, &proof).unwrap();
-        let flight = wire::flight(wire::CLIENT, &sid, &proof, &hello);
-        for matches in [true, false] {
-            let mut reads = VecDeque::new();
-            let other = Address::new(Ipv4Addr::LOCALHOST, 43000);
-            reads.push_back((other, wire::packet(wire::PROBE, &[5; 16], &[0; 40])));
-            reads.push_back((addr, flight[0].clone()));
-            let mut short = proof;
-            if !matches {
-                short[39] ^= 1;
-            }
-            reads.push_back((addr, wire::packet(wire::CLIENT, &sid, &short)));
-            reads.extend(flight[1..].iter().map(|p| (addr, p.clone())));
-            reads.push_back((addr, flight[0].clone()));
-            let socket = Script {
-                reads: RefCell::new(reads),
-                failed_replies: Cell::new(0),
-                pending_route_error: Cell::new(false),
-            };
-            let session = admit(&socket, &server, &cpin, &key, deadline(2.).unwrap()).unwrap();
-            assert_eq!(session.addr, addr);
-            assert_eq!(socket.failed_replies.get(), 1);
-            // Only a matching missing-index fragment forces a fresh first piece.
-            assert_eq!(socket.reads.into_inner().len(), usize::from(!matches));
+        let sp = server.verifying_key();
+        let cp = client.verifying_key();
+        let end = deadline(5.).unwrap();
+        let data = [4; wire::PIECE + 1];
+        std::thread::scope(|s| {
+            let receiver = s.spawn(|| {
+                let fake = Delayed {
+                    real: &rx,
+                    ack_failed: Cell::new(false),
+                    read_failed: Cell::new(false),
+                };
+                let digest = receive_on(
+                    &fake,
+                    1,
+                    &server,
+                    &cp,
+                    |bytes| {
+                        assert_eq!(bytes, data);
+                        Ok(())
+                    },
+                    end,
+                )
+                .unwrap();
+                assert!(fake.ack_failed.get() && fake.read_failed.get());
+                digest
+            });
+            assert_eq!(
+                send(&tx, dest, &client, &sp, &data, end).unwrap(),
+                receiver.join().unwrap()
+            );
+        });
+    }
+
+    #[test]
+    fn server_collector_wakes_between_retries_and_drops_stale_piece() {
+        use std::cell::{Cell, RefCell};
+        use std::collections::VecDeque;
+        struct Script {
+            peer: Address,
+            sent: Cell<usize>,
+            first: Cell<Option<Instant>>,
+            woke: Cell<bool>,
+            replacement: RefCell<VecDeque<Vec<u8>>>,
         }
+        impl DatagramIo for Script {
+            fn send(&self, _: Address, _: &[u8], _: Instant) -> io::Result<()> {
+                self.sent.set(self.sent.get() + 1);
+                Ok(())
+            }
+            fn read(&self, end: Instant) -> io::Result<(Address, Vec<u8>)> {
+                if self.first.get().is_none() {
+                    self.first.set(Some(Instant::now()));
+                    let p = wire::packet(wire::SERVER, &[4; 16], &[0u8; wire::PIECE + 1]);
+                    return Ok((self.peer, p));
+                }
+                if self.woke.get() {
+                    assert_eq!(
+                        self.sent.get(),
+                        4,
+                        "collector expiry must not retransmit the offer"
+                    );
+                    return Ok((
+                        self.peer,
+                        self.replacement.borrow_mut().pop_front().unwrap(),
+                    ));
+                }
+                if self.sent.get() < 4 {
+                    std::thread::sleep(end.saturating_duration_since(Instant::now()));
+                } else {
+                    let target = self.first.get().unwrap() + Duration::from_secs(2);
+                    assert!(end >= target && end < target + Duration::from_millis(200));
+                    self.woke.set(true);
+                }
+                Err(timeout())
+            }
+        }
+        let peer = Address::new(Ipv4Addr::LOCALHOST, 5011);
+        let correct = vec![42; wire::SERVER_SIZE];
+        let mut pieces = VecDeque::from(wire::flight(wire::SERVER, &[4; 16], &[], &correct));
+        pieces.rotate_left(1);
+        let io = Script {
+            peer,
+            sent: Cell::new(0),
+            first: Cell::new(None),
+            woke: Cell::new(false),
+            replacement: RefCell::new(pieces),
+        };
+        let sh = exchange(
+            &io,
+            peer,
+            &[4; 16],
+            &[vec![]],
+            deadline(8.).unwrap(),
+            wire::SERVER,
+            |response, _| Ok(Some(response.to_vec())),
+        )
+        .unwrap();
+        assert_eq!(sh, correct);
+        assert!(io.replacement.into_inner().is_empty());
     }
 
     #[test]
@@ -615,24 +789,38 @@ mod tests {
     #[derive(Clone, Copy, PartialEq)]
     enum DeliveryFault {
         ReceiptSend,
+        DelayedRoute,
         CloseRead,
         Callback,
     }
 
     fn exercise_delivery_fault(fault: DeliveryFault) {
-        use std::{cell::Cell, sync::mpsc};
+        use std::{
+            cell::{Cell, RefCell},
+            sync::mpsc,
+        };
 
         struct Receiver<'a> {
             carrier: &'a Carrier,
             fault: DeliveryFault,
             calls: Cell<usize>,
             receipt_attempts: Cell<usize>,
+            first_receipt: RefCell<Option<Vec<u8>>>,
             peer_verified: mpsc::Receiver<()>,
         }
         impl DatagramIo for Receiver<'_> {
             fn send(&self, addr: Address, data: &[u8], end: Instant) -> io::Result<()> {
                 if self.calls.get() != 0 {
                     self.receipt_attempts.set(self.receipt_attempts.get() + 1);
+                    if self.fault == DeliveryFault::DelayedRoute {
+                        let mut first = self.first_receipt.borrow_mut();
+                        if let Some(original) = first.as_ref() {
+                            assert_eq!(original, data);
+                        } else {
+                            *first = Some(data.to_vec());
+                            return Err(io::ErrorKind::HostUnreachable.into());
+                        }
+                    }
                     if self.fault == DeliveryFault::ReceiptSend {
                         return Err(io::ErrorKind::NetworkDown.into());
                     }
@@ -670,10 +858,12 @@ mod tests {
                     fault,
                     calls: Cell::new(0),
                     receipt_attempts: Cell::new(0),
+                    first_receipt: RefCell::new(None),
                     peer_verified: signal,
                 };
                 let accepted = receive_on(
                     &io,
+                    1,
                     &server,
                     &cp,
                     |bytes| {
@@ -689,11 +879,13 @@ mod tests {
                 (accepted, io.calls.get(), io.receipt_attempts.get())
             });
             let sent = send(&tx, dest, &client, &sp, value, end);
-            if fault == DeliveryFault::CloseRead {
-                assert_eq!(sent.unwrap(), digest);
-                verified.send(()).unwrap();
-            } else {
-                assert_eq!(sent.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            match fault {
+                DeliveryFault::CloseRead => {
+                    assert_eq!(sent.unwrap(), digest);
+                    verified.send(()).unwrap();
+                }
+                DeliveryFault::DelayedRoute => assert_eq!(sent.unwrap(), digest),
+                _ => assert_eq!(sent.unwrap_err().kind(), io::ErrorKind::TimedOut),
             }
             let (accepted, calls, receipts) = receiver.join().unwrap();
             assert_eq!(calls, 1);
@@ -705,9 +897,21 @@ mod tests {
                 assert_eq!(receipts, 0);
             } else {
                 assert_eq!(accepted.unwrap(), digest);
-                assert_eq!(receipts, 1);
+                assert_eq!(
+                    receipts,
+                    if fault == DeliveryFault::DelayedRoute {
+                        2
+                    } else {
+                        1
+                    }
+                );
             }
         });
+    }
+
+    #[test]
+    fn initial_receipt_route_error_recovers_with_exact_cached_receipt() {
+        exercise_delivery_fault(DeliveryFault::DelayedRoute);
     }
 
     #[test]

@@ -6,6 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn usable(ip: Ipv4Addr) -> bool {
+    !ip.is_unspecified() && ip.octets()[0] < 224
+}
+
 pub fn decode_ipv4(packet: &[u8], protocol: u8) -> io::Result<(SocketAddrV4, &[u8])> {
     if packet.len() < 20 || packet[0] >> 4 != 4 {
         return Err(invalid("invalid IPv4 header"));
@@ -23,13 +27,11 @@ pub fn decode_ipv4(packet: &[u8], protocol: u8) -> io::Result<(SocketAddrV4, &[u
     }
     let body = &packet[header..];
     wire::parse(body)?;
-    Ok((
-        SocketAddrV4::new(
-            Ipv4Addr::new(packet[12], packet[13], packet[14], packet[15]),
-            0,
-        ),
-        body,
-    ))
+    let ip = Ipv4Addr::new(packet[12], packet[13], packet[14], packet[15]);
+    if !usable(ip) {
+        return Err(invalid("unusable IPv4 source"));
+    }
+    Ok((SocketAddrV4::new(ip, 0), body))
 }
 
 pub(crate) trait DatagramIo {
@@ -54,7 +56,7 @@ fn check_write(result: io::Result<usize>, expected: usize) -> io::Result<()> {
 
 fn udp_source(addr: SocketAddr) -> Option<SocketAddrV4> {
     match addr {
-        SocketAddr::V4(v4) if v4.port() != 0 => Some(v4),
+        SocketAddr::V4(v4) if v4.port() != 0 && usable(*v4.ip()) => Some(v4),
         _ => None,
     }
 }
@@ -83,6 +85,9 @@ pub fn deadline(seconds: f64) -> io::Result<Instant> {
 
 impl Carrier {
     pub fn bind(address: SocketAddrV4, protocol: Option<u8>) -> io::Result<Self> {
+        if !address.ip().is_unspecified() && !usable(*address.ip()) {
+            return Err(invalid("unusable local IPv4 address"));
+        }
         let socket = match protocol {
             None => UdpSocket::bind(address)?,
             Some(p @ (253 | 254)) if address.port() == 0 => {
@@ -109,6 +114,20 @@ impl Carrier {
         Ok(Self { socket, protocol })
     }
 
+    pub(crate) fn id(&self) -> u8 {
+        match self.protocol {
+            None => 1,
+            Some(253) => 2,
+            Some(254) => 3,
+            _ => unreachable!(),
+        }
+    }
+    pub(crate) fn check_peer(&self, addr: SocketAddrV4) -> io::Result<()> {
+        if !usable(*addr.ip()) || (addr.port() == 0) != self.protocol.is_some() {
+            return Err(invalid("unusable peer endpoint"));
+        }
+        Ok(())
+    }
     pub fn local_addr(&self) -> io::Result<SocketAddrV4> {
         match self.socket.local_addr()? {
             SocketAddr::V4(mut addr) => {
@@ -124,7 +143,8 @@ impl Carrier {
 
 impl DatagramIo for Carrier {
     fn send(&self, addr: SocketAddrV4, data: &[u8], end: Instant) -> io::Result<()> {
-        if data.len() > wire::MAX || self.protocol.is_some() && addr.port() != 0 {
+        self.check_peer(addr)?;
+        if data.len() > wire::MAX {
             return Err(invalid("invalid datagram or endpoint"));
         }
         std::thread::sleep(Duration::from_millis(1).min(remaining(end)?));

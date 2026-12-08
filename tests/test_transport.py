@@ -23,11 +23,11 @@ class TransportTests(unittest.TestCase):
 
     def test_cookie_binding(self):
         key, sid, addr = bytes(32), bytes(16), ('127.0.0.1', 12345)
-        c = t.cookie(key, sid, addr, 100)
-        self.assertTrue(t.valid_cookie(key, sid, addr, c, 110))
+        c = t.cookie(key, sid, addr, 100, 1)
+        self.assertTrue(t.valid_cookie(key, sid, addr, c, 110, 1))
         for wrong_sid, wrong_addr, timestamp in ((sid, addr, 140), (sid, addr, 99),
                       (os.urandom(16), addr, 105), (sid, ('127.0.0.1', 1), 105)):
-            self.assertFalse(t.valid_cookie(key, wrong_sid, wrong_addr, c, timestamp))
+            self.assertFalse(t.valid_cookie(key, wrong_sid, wrong_addr, c, timestamp, 1))
 
     def test_absent_peer(self):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as absent, t.udp() as client:
@@ -49,6 +49,9 @@ class TransportTests(unittest.TestCase):
             if role != 'server':
                 return sock
             wrapped = Mock(wraps=sock)
+            wrapped.type = sock.type
+            wrapped.family = sock.family
+            wrapped.proto = sock.proto
             pending = []
             def recvfrom(size):
                 if pending:
@@ -67,10 +70,54 @@ class TransportTests(unittest.TestCase):
         self.transfer(b"next reachable probe", wrap)
         self.assertEqual(len(attempts), 2)
 
+    def test_delayed_route_notifications_after_first_data_preserve_cached_ack(self):
+        acks, notifications = [], []
+        def wrap(sock, role):
+            if role != 'server':
+                return sock
+            wrapped = Mock(wraps=sock)
+            wrapped.type, wrapped.family, wrapped.proto = sock.type, sock.family, sock.proto
+            read_error = []
+            def sendto(data, addr):
+                kind, _, body = w.parse(data)
+                if kind == w.RECORD and int.from_bytes(body[:8], 'big') == 1:
+                    acks.append((data, time.monotonic()))
+                    if len(acks) == 1:
+                        read_error.append(ConnectionRefusedError(errno.ECONNREFUSED, "late notification"))
+                        raise OSError(errno.EHOSTUNREACH, "previous destination unreachable")
+                return sock.sendto(data, addr)
+            def recvfrom(size):
+                if read_error:
+                    notifications.append(read_error.pop())
+                    raise notifications[-1]
+                return sock.recvfrom(size)
+            wrapped.sendto.side_effect = sendto
+            wrapped.recvfrom.side_effect = recvfrom
+            return wrapped
+        self.transfer(bytes(t.CHUNK + 1), wrap)
+        self.assertEqual(len(notifications), 1)
+        self.assertEqual(len(acks), 2)
+        self.assertEqual(acks[0][0], acks[1][0])
+        self.assertGreaterEqual(acks[1][1] - acks[0][1], t.WAITS[0] - .005)
+
+    def test_fatal_selected_socket_errors_propagate(self):
+        for operation in ('send', 'read'):
+            sock = Mock()
+            error = OSError(errno.ENETDOWN, "carrier failed")
+            sock.sendto.return_value = 5
+            if operation == 'send':
+                sock.sendto.side_effect = error
+            else:
+                sock.recvfrom.side_effect = error
+            with self.subTest(operation=operation), self.assertRaises(OSError) as caught:
+                t.incoming_record(sock, ('127.0.0.1', 1), bytes(16), None, b'data', b'reply',
+                                  t.deadline(1))
+            self.assertIs(caught.exception, error)
+
     def test_loss_and_reordering(self):
         # Server seq 0 establishes, seq 1 acknowledges chunk 0, seq 3 is receipt.
-        drops = {('server', w.RETRY, None), ('client', w.CLIENT, 2), ('server', w.SERVER, 3),
-                 ('client', w.FINISH, None), ('server', w.RECORD, 0), ('client', w.RECORD, 0),
+        drops = {('server', w.RETRY, None), ('client', w.INIT, 1), ('server', w.SERVER, 3),
+                 ('client', w.AUTH, 2), ('server', w.RECORD, 0), ('client', w.RECORD, 0),
                  ('server', w.RECORD, 1), ('server', w.RECORD, 3)}
         trace = {}
         self.transfer(os.urandom(2500), lambda s, role: FaultSocket(s, role, drops, trace))
@@ -83,11 +130,17 @@ class TransportTests(unittest.TestCase):
             server.bind(('127.0.0.1', 0))
             address = server.getsockname()
             rx = Mock(wraps=server)
+            rx.type = server.type
+            rx.family = server.family
+            rx.proto = server.proto
             tx = Mock(wraps=client)
+            tx.type = client.type
+            tx.family = client.family
+            tx.proto = client.proto
 
             def burst(data, addr):
                 kind, _, _ = w.parse(data)
-                count = 12 if kind in (w.FINISH, w.RECORD) else 1
+                count = 12 if kind in (w.AUTH, w.RECORD) else 1
                 for _ in range(count):
                     client.sendto(data, addr)
                 return len(data)
@@ -117,14 +170,20 @@ class TransportTests(unittest.TestCase):
 
     def test_deadline_after_callback(self):
         payload, accepted = b'accepted', []
-        with t.udp() as server, t.udp() as client, ThreadPoolExecutor() as pool:
+        real_clock = time.monotonic
+        thread_clock = threading.local()
+        def now():
+            return real_clock() + getattr(thread_clock, 'offset', 0.)
+        def deliver(data):
+            accepted.append(data)
+            # Model a callback that returns after its own receive deadline.
+            thread_clock.offset = 30.
+        with (t.udp() as server, t.udp() as client, ThreadPoolExecutor() as pool,
+              patch.object(t.time, 'monotonic', side_effect=now)):
             server.bind(('127.0.0.1', 0))
-            def delayed_deliver(data):
-                time.sleep(.3)
-                accepted.append(data)
-            task = pool.submit(t.receive, server, self.server, self.client.public_key(), delayed_deliver, .2)
+            task = pool.submit(t.receive, server, self.server, self.client.public_key(), deliver, 5.)
             with self.assertRaises(TimeoutError):
-                t.send(client, server.getsockname(), self.client, self.server.public_key(), payload, .5)
+                t.send(client, server.getsockname(), self.client, self.server.public_key(), payload, 1.)
             self.assertEqual(task.result(), hashlib.sha256(payload).digest())
             self.assertEqual(accepted, [payload])
 
@@ -133,9 +192,9 @@ class TransportTests(unittest.TestCase):
             raise TimeoutError('application failed')
         with t.udp() as server, t.udp() as client, ThreadPoolExecutor() as pool:
             server.bind(('127.0.0.1', 0))
-            task = pool.submit(t.receive, server, self.server, self.client.public_key(), fail, .3)
+            task = pool.submit(t.receive, server, self.server, self.client.public_key(), fail, 3.)
             with self.assertRaises(TimeoutError):
-                t.send(client, server.getsockname(), self.client, self.server.public_key(), b'hello', .3)
+                t.send(client, server.getsockname(), self.client, self.server.public_key(), b'hello', 1.)
             with self.assertRaisesRegex(TimeoutError, 'application failed'):
                 task.result()
 
@@ -148,6 +207,9 @@ class TransportTests(unittest.TestCase):
                 calls, receipts = [], []
                 peer_verified = threading.Event()
                 wrapped = Mock(wraps=server)
+                wrapped.type = server.type
+                wrapped.family = server.family
+                wrapped.proto = server.proto
                 def deliver(data):
                     calls.append(data)
                     if fault == "callback":
@@ -197,19 +259,21 @@ class TransportTests(unittest.TestCase):
             client.settimeout(.3)
             client.sendto(w.packet(w.PROBE, sid, bytes(40)), address)
             _, _, proof = w.parse(client.recvfrom(1200)[0])
-            hello, eph = crypto.client_hello(self.client, self.server.public_key(), sid, proof)
+            offer = crypto._ClientOffer(self.client, self.server.public_key(), sid, proof, 1)
+            hello = offer.hello
             for part in w.fragments(hello):
-                client.sendto(w.packet(w.CLIENT, sid, proof + part), address)
+                client.sendto(w.packet(w.INIT, sid, proof + part), address)
             collector = w.Collector(w.SERVER_SIZE)
             response = None
             while response is None:
                 k, cid, p = w.parse(client.recvfrom(1200)[0])
                 self.assertEqual((k, cid), (w.SERVER, sid))
                 response = collector.add(p)
-            cf, records = crypto.client_finish(eph, self.server.public_key(), sid, hello, response)
-            invalid_cf = cf[:-1] + bytes([cf[-1] ^ 1])
-            client.sendto(w.packet(w.FINISH, sid, invalid_cf), address)
-            client.sendto(records.seal(t.DATA + t.DATA_FIELDS.pack(bytes(16), 0, 1) + b'x'), address)
+            auth, waiting = offer.authenticate(response)
+            self.assertFalse(hasattr(waiting, "seal"))
+            for part in w.fragments(auth[:-1] + bytes([auth[-1] ^ 1])):
+                client.sendto(w.packet(w.AUTH, sid, part), address)
+            client.sendto(w.packet(w.RECORD, sid, bytes(8 + 16)), address)
             with self.assertRaises(TimeoutError):
                 task.result()
             self.assertEqual(accepted, [])
@@ -254,8 +318,8 @@ class FaultSocket:
     def sendto(self, data, addr):
         kind, _sid, body = w.parse(data)
         index = None
-        if kind in (w.CLIENT, w.SERVER):
-            index = body[40] if kind == w.CLIENT else body[0]
+        if kind in (w.INIT, w.SERVER, w.AUTH):
+            index = body[40] if kind == w.INIT else body[0]
         elif kind == w.RECORD:
             index = int.from_bytes(body[:8], "big")
         event = self.role, kind, index
@@ -265,11 +329,11 @@ class FaultSocket:
             return len(data)
         if event in self.trace and kind != w.RETRY:
             assert self.trace[event] == data, "retry changed its wire bytes"
-        if self.role == 'client' and kind == w.CLIENT and index == 0:
+        if self.role == 'client' and kind == w.INIT and index == 0:
             self.held = data
             return len(data)
         result = self.sock.sendto(data, addr)
-        if self.role == 'client' and kind == w.CLIENT and index == 1 and self.held:
+        if self.role == 'client' and kind == w.INIT and index == 1 and self.held:
             self.sock.sendto(self.held, addr)
             self.held = None
         if self.role == 'client' and kind == w.RECORD:
@@ -331,12 +395,12 @@ class BoundsTests(unittest.TestCase):
             sid = bytes(16)
             def listen():
                 with self.assertRaises(TimeoutError):
-                    t.receive(server, identity, identity.public_key(), self.fail, .18)
+                    t.receive(server, identity, MLDSA65PrivateKey.generate().public_key(), self.fail, .18)
             with ThreadPoolExecutor() as pool:
                 future = pool.submit(listen)
-                bogus = bytes(40) + w.fragments(bytes(w.CLIENT_SIZE))[0]
-                client.sendto(w.packet(w.CLIENT, sid, bogus), addr)
-                client.sendto(w.packet(w.FINISH, sid, bytes(48)), addr)
+                bogus = bytes(40) + w.fragments(bytes(w.INIT_SIZE))[0]
+                client.sendto(w.packet(w.INIT, sid, bogus), addr)
+                client.sendto(w.packet(w.AUTH, sid, bytes(48)), addr)
                 client.settimeout(.05)
                 with self.assertRaises(TimeoutError):
                     client.recvfrom(1500)
