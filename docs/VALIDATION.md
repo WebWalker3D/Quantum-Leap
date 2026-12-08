@@ -133,12 +133,41 @@ The local host denies raw IPv4 socket creation with `EPERM` and has no
 therefore skips. Both native demos report the privilege requirement; neither
 switches to UDP. Header/parser tests run without privileges.
 
-The GitHub Actions workflow separately runs the Python matrix, Rust formatting,
-lint and tests, two-way UDP interoperability, and bounded parser fuzzing. It
-also requests local privileges on an isolated Linux runner for native Python
-and Rust demos and two-way native interoperability. Workflow configuration
-alone is not evidence that those steps ran; the observed run result is recorded
-when available.
+GitHub Actions [run 1](https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48082225947)
+completed successfully on the published implementation commit
+[`7f26277`](https://github.com/WebWalker3D/Quantum-Leap/commit/7f262770a1201b936bffa32b5da9f221332e4e78).
+All five jobs passed: the Python 3.11/3.12/3.13 matrix, Rust, and fuzzing.
+
+| Observed CI check | Result |
+|---|---|
+| Python matrix | Each ran 46 tests: 45 passed and the unprivileged native test skipped |
+| Privileged Python carrier suite on Linux | All 15 tests passed, including actual raw IPv4 loopback |
+| Python native demo | Verified 4097 bytes over raw IPv4 protocol 253 |
+| Rust formatting, Clippy, locked build and unit tests | Passed; all 16 tests passed |
+| Rust native demo | Verified 4097 bytes over raw IPv4 protocol 253 |
+| UDP cross-language transfer | 1,310,976 bytes verified in each direction |
+| Native cross-language transfer | 1,310,976 bytes verified in each direction using IP protocol 253, without TCP or UDP |
+
+The native cross-language test verified the same digest shown above and crossed
+the traffic-key rotation boundary. Privileged steps were run on the isolated
+Linux CI runner. Protocol 253 has live evidence; protocol 254 shares the
+implementation and parser tests but was not separately exercised live in this
+run.
+
+CI also ran each fuzz target with the complete-assembly seeds, a 16,384-byte
+input cap, seed `20261208`, and the same 30-second requested budget. No local
+leak-detection override was applied. All campaigns exited successfully:
+
+| CI fuzz target | Inputs executed | Reported duration |
+|---|---:|---:|
+| `wire` | 1,702,748 | 31 seconds |
+| `ipv4` | 5,584,940 | 31 seconds |
+| `message` | 3,426,309 | 31 seconds |
+
+These add 10,713,997 CI executions to the 19,943,121 local executions. Counts
+do not measure uniqueness, exhaustive state coverage, or a security level.
+The later documentation-only commit records this observed run without changing
+the tested implementation, dependency locks or workflow.
 
 Even a successful native loopback check does not demonstrate that an ISP,
 firewall or NAT will pass protocol 253/254 between remote hosts. The prototype

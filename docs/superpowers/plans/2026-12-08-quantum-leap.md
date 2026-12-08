@@ -120,7 +120,13 @@ wire specification, written alongside the implementation).
 - [x] Run the complete test suite, two-process UDP transfer, and documented demo.
 - [x] Check every commit for co-author trailers, secrets, and generated key artifacts.
 - [x] Complete the broad whole-branch review and scoped verification of its fixes.
-- [ ] Commit reviewed changes and publish to the user-specified repository after validation.
+- [x] Commit reviewed changes and publish to the user-specified repository after validation.
+
+Publication uses the connected GitHub integration because the local Git CLI
+has no push credentials. The published snapshot's Git tree matches the reviewed
+checkout. The first complete CI run passed all five jobs, including native
+IPv4 demos and two-way cross-language native transfers; details are in
+`docs/VALIDATION.md`.
 
 ## Implementation decisions
 
