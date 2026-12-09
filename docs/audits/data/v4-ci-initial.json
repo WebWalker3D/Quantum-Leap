@@ -1,0 +1,73 @@
+{
+  "assessed_date": "2026-12-09",
+  "source_commit": "acc7382bef3318ee585a7b6372618767c01481a0",
+  "source_tree": "5d8622402e9de8e808275f306cca5b12f7d6dd8c",
+  "run_id": 48332181704,
+  "run_url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48332181704",
+  "conclusion": "failure",
+  "jobs": [
+    {
+      "id": 148403379867,
+      "name": "reference (3.13, >=51.0.1,<52.0.0)",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 148403380314,
+      "name": "rust",
+      "conclusion": "failure",
+      "failed_steps": [
+        "Verify eight-MiB messages at injected latency"
+      ]
+    },
+    {
+      "id": 148403380324,
+      "name": "reference (3.11, ==51.0.1)",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 148403380398,
+      "name": "reference (3.12, ==51.0.1)",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 148403380635,
+      "name": "fuzz",
+      "conclusion": "success",
+      "failed_steps": []
+    }
+  ],
+  "latency_failure": [
+    "2026-12-09T15:09:06.5428017Z ##[group]Run python tools/fault_matrix.py --case latency --latency-bytes 8388608 --latency-rtt-ms 100 --latency-timeout 180",
+    "2026-12-09T15:09:10.7428818Z RuntimeError: python-to-rust-latency: tx=0 rx=0; ''; '' lossless path did not transmit and forward each DATA exactly once"
+  ],
+  "interpretation": "The Python-to-Rust 8 MiB latency transfer completed with accepted exact bytes and an authenticated receipt, but the relay observed extra DATA transmissions or forwards. The original relay did not record enough ingress or scheduling evidence to identify the cause.",
+  "python_privileged_evidence": [
+    "2026-12-09T15:08:37.4754545Z Ran 27 tests in 0.201s",
+    "2026-12-09T15:08:37.5843093Z Verified 4097 bytes over raw IPv4 protocol 253 loopback. SHA-256 f799bcae1cf0683b221c6f1b5bfb9ba54dd042dd135bf5689d19487a3a33361e",
+    "2026-12-09T15:08:37.6777080Z Verified 4097 bytes over raw IPv4 protocol 254 loopback. SHA-256 e9bc141af16eca7da3663428a1dc7a41b5b91021e085cbd5ebb172995e99eaf4",
+    "2026-12-09T15:08:37.7706523Z Verified 4097 bytes over raw IPv6 protocol 253 loopback. SHA-256 f932f726ed6d6b75658986ea22f613661d3d7281a3dbd5f106ad1acd3c6deb7f",
+    "2026-12-09T15:08:37.8633882Z Verified 4097 bytes over raw IPv6 protocol 254 loopback. SHA-256 276b6f4723bcc7194a6c00ce615d6420cbdc1d74fa313690afc8752756d5875c"
+  ],
+  "fuzz_evidence": [
+    "2026-12-09T15:08:09.6972317Z      Running `fuzz/target/x86_64-unknown-linux-gnu/release/wire -artifact_prefix=/home/runner/work/Quantum-Leap/Quantum-Leap/fuzz/artifacts/wire/ -max_total_time=30 -max_len=16384 -timeout=5 -seed=20261209 -print_final_stats=1 fuzz/corpus/wire`",
+    "2026-12-09T15:08:40.7173153Z Done 516695 runs in 31 second(s)",
+    "2026-12-09T15:08:40.7177170Z stat::number_of_executed_units: 516695",
+    "2026-12-09T15:08:40.7178283Z stat::peak_rss_mb:              491",
+    "2026-12-09T15:08:41.2638332Z      Running `fuzz/target/x86_64-unknown-linux-gnu/release/ipv4 -artifact_prefix=/home/runner/work/Quantum-Leap/Quantum-Leap/fuzz/artifacts/ipv4/ -max_total_time=30 -max_len=16384 -timeout=5 -seed=20261209 -print_final_stats=1 fuzz/corpus/ipv4`",
+    "2026-12-09T15:09:12.2817078Z Done 3971131 runs in 31 second(s)",
+    "2026-12-09T15:09:12.2817396Z stat::number_of_executed_units: 3971131",
+    "2026-12-09T15:09:12.2820525Z stat::peak_rss_mb:              505",
+    "2026-12-09T15:09:13.1255258Z      Running `fuzz/target/x86_64-unknown-linux-gnu/release/message -artifact_prefix=/home/runner/work/Quantum-Leap/Quantum-Leap/fuzz/artifacts/message/ -max_total_time=30 -max_len=16384 -timeout=5 -seed=20261209 -print_final_stats=1 fuzz/corpus/message`",
+    "2026-12-09T15:09:44.1676576Z Done 68921 runs in 31 second(s)",
+    "2026-12-09T15:09:44.1676784Z stat::number_of_executed_units: 68921",
+    "2026-12-09T15:09:44.1677462Z stat::peak_rss_mb:              442",
+    "2026-12-09T15:09:44.5233458Z      Running `fuzz/target/x86_64-unknown-linux-gnu/release/records -artifact_prefix=/home/runner/work/Quantum-Leap/Quantum-Leap/fuzz/artifacts/records/ -max_total_time=30 -max_len=16384 -timeout=5 -seed=20261209 -print_final_stats=1 fuzz/corpus/records`",
+    "2026-12-09T15:10:15.5577974Z Done 3713 runs in 31 second(s)",
+    "2026-12-09T15:10:15.5578293Z stat::number_of_executed_units: 3713",
+    "2026-12-09T15:10:15.5579337Z stat::peak_rss_mb:              471"
+  ],
+  "limit": "Rust native steps were skipped after the preceding latency assertion failure. Python native loopback results do not establish routed reachability or Rust/native interoperability."
+}

@@ -2,8 +2,10 @@
 
 Assessment date: **9 December 2026**. Wire version **4**, software **0.4.0**.
 The corrected local source passed its build, packaging, functional and measured
-transport gates. Hosted native-carrier execution is pending publication at this
-checkpoint. This record distinguishes completed checks from outstanding gates. These tests do not constitute an external audit, formal proof
+transport gates. The first hosted run exposed a latency-fixture failure after
+successful delivery; its native Python checks passed, while native Rust checks
+remain pending the corrected verification run. This record distinguishes
+completed checks from outstanding gates. These tests do not constitute an external audit, formal proof
 or exhaustive vulnerability search. Historical V3 evidence is preserved in
 [archive/VALIDATION_V3.md](archive/VALIDATION_V3.md).
 
@@ -97,8 +99,10 @@ The [encoding data](audits/data/v4-object-encoding.json) separately records four
 ## Fault matrix and acceptance
 
 [The raw 16-case record](audits/data/v4-fault-matrix.json) was produced with the
-optimized controlled relay in both language directions. It deliberately splits
-bundles for logical-record fault injection, unlike the physical-datagram benchmark.
+optimized controlled relay in both language directions. Its mutation cases
+deliberately split bundles for logical-record fault injection. The corrected
+latency-only fixture preserves physical bundles, as does the separate performance
+benchmark.
 The combined case transfers 1,639,217 bytes, drops selected DATA/ACK/receipt,
 injects an invalid tag and duplicate, and delivers sequence 4096 before 4095.
 Both directions recovered exact data and receipt. The other cases verify
@@ -150,19 +154,53 @@ All 30 final V4 performance trials passed, with 36 completed flows: six 8 MiB
 clean trials and 24 one-MiB loss/jitter/size-threshold/contention trials. The
 [performance record](PERFORMANCE_V4.md) keeps all observations, baseline ordering,
 measurement floors and the weaker jitter results explicit. It is not a claim of
-universal transport superiority. The lossless latency relay also delivered
+universal transport superiority. The original latency relay also delivered
 8 MiB at configured 100 ms RTT in both directions, with all 20,972 DATA cells
-transmitted once, and 8,800 bytes at 300 ms in both directions with all 22 once.
+observed once at relay ingress, and 8,800 bytes at 300 ms in both directions with
+all 22 observed once. These earlier successful samples do not establish that the
+unshaped fixture is free of local receive-queue loss on every host.
 See [8 MiB data](audits/data/v4-latency-8388608-100.json) and
 [300 ms data](audits/data/v4-latency-8800-300.json).
 
 ## Hosted evidence and remaining gates
 
-Corrected-source regression, package checks, repeated release measurements and
-scoped whole-branch source review are complete. Hosted native IPv4/IPv6 jobs remain
-pending at this pre-publication checkpoint. CI configuration alone is not evidence
-of execution. The hosted follow-up will link actual runs and logs, distinguish
-privileged tests from skips and verify that executable sources remain unchanged.
+The first hosted run at published commit
+[`acc7382bef3318ee585a7b6372618767c01481a0`](https://github.com/WebWalker3D/Quantum-Leap/commit/acc7382bef3318ee585a7b6372618767c01481a0)
+passed all three Python reference jobs and all four fuzz campaigns. The Python
+3.12 job actually ran its 27-test carrier suite with raw-socket privileges and
+verified 4097-byte raw IPv4/IPv6 demos over each of protocols 253 and 254.
+The [initial hosted evidence](audits/data/v4-ci-initial.json) retains the job
+identities, successful native observations and the failed Rust-job assertion.
+
+The Rust job's 8 MiB latency case delivered exact bytes and a verified receipt,
+then failed the relay's strict no-repair assertion. An unchanged local debug-build
+reproduction recorded 1,034 repeated DATA cells, 1,034 UDP receive drops at the
+Rust receiver, 249 at the Python sender and zero at the two relay sockets.
+Preserving physical bundles while keeping default credit still produced 168
+repeated cells and 111 receiver datagram drops. Those counters identify endpoint
+overflow in the local reproduction. The hosted run did not collect them, so its
+cause cannot be asserted from the log alone. This fixture is separate from the
+physical-datagram performance harness and does not change the published timing
+measurements or transport runtime.
+
+The controlled latency witness now preserves bundles and records an explicit
+96-cell receiver credit, keeping the full payload, authenticated receipt,
+pipelining and once-observed/forwarded checks. That credit is a test-fixture
+choice, not a universal operating-system buffer guarantee. Default-credit large
+interoperation, controller tests and the 2048-position physical performance trials
+remain separate evidence. Native Rust and cross-language execution still require
+the corrected hosted run; a skipped step is not a native success.
+
+The corrected debug fixture passed both directions at 8 MiB/100 ms and
+8800 bytes/300 ms, with every expected DATA cell observed and forwarded once.
+Both owned relay sockets reported zero drops and unread bytes in all four runs.
+The optimized 16-case matrix and all eight scoped harness tests also passed.
+The [local diagnosis](audits/data/v4-ci-latency-diagnosis.json) names the original
+runtime tree; its variant labels identify each modified relay condition.
+Corrected [8 MiB](audits/data/v4-ci-latency-8m-local.json),
+[300 ms](audits/data/v4-ci-latency-300ms-local.json) and
+[fault matrix](audits/data/v4-ci-fault-matrix-local.json) data are retained.
+
 External construction/code audit,
 formal modeling, a third implementation, sustained fuzzing, routed WAN and
 competing TCP/QUIC fairness remain outside this internal validation.

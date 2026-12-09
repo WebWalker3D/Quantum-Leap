@@ -1,0 +1,106 @@
+[
+  {
+    "case": "python-to-rust-latency",
+    "scenario": "latency",
+    "bytes": 8388608,
+    "sha256": "7d212b9c884f5c77896de960ae17cc341cda43b14d6a971f34ca29ebd4badf7f",
+    "configured_rtt_ms": 100.0,
+    "operation_timeout_seconds": 180.0,
+    "receiver_credit_cells": 96,
+    "relay_kernel_ingress": [
+      {
+        "flow": 0,
+        "direction": "c2s",
+        "receive_buffer_bytes": 212992,
+        "kernel_drop_packets": 0,
+        "unread_queue_memory_bytes": 0,
+        "observation": "final owned socket inode before close"
+      },
+      {
+        "flow": 0,
+        "direction": "s2c",
+        "receive_buffer_bytes": 212992,
+        "kernel_drop_packets": 0,
+        "unread_queue_memory_bytes": 0,
+        "observation": "final owned socket inode before close"
+      }
+    ],
+    "max_forward_lateness_ms": 82.239,
+    "sender_exit": 0,
+    "receiver_exit": 0,
+    "elapsed_seconds": 23.635,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 4,
+      "s2c-kind-4": 12,
+      "c2s-kind-5": 9,
+      "s2c-kind-6": 20973,
+      "c2s-kind-6": 20973,
+      "outer-bundle-datagrams": 41,
+      "forwarded-outer-bundle-datagrams": 41
+    },
+    "unique_data_chunks": 20972,
+    "data_transmissions": 20972,
+    "data_retransmissions": 0,
+    "chunks_by_transmission_count": {
+      "1": 20972
+    },
+    "forwarded_receipts": 1,
+    "forwarded_unique_data_chunks": 20972,
+    "forwarded_data_transmissions": 20972,
+    "max_relay_flight_estimate": 96
+  },
+  {
+    "case": "rust-to-python-latency",
+    "scenario": "latency",
+    "bytes": 8388608,
+    "sha256": "7d212b9c884f5c77896de960ae17cc341cda43b14d6a971f34ca29ebd4badf7f",
+    "configured_rtt_ms": 100.0,
+    "operation_timeout_seconds": 180.0,
+    "receiver_credit_cells": 96,
+    "relay_kernel_ingress": [
+      {
+        "flow": 0,
+        "direction": "c2s",
+        "receive_buffer_bytes": 212992,
+        "kernel_drop_packets": 0,
+        "unread_queue_memory_bytes": 0,
+        "observation": "final owned socket inode before close"
+      },
+      {
+        "flow": 0,
+        "direction": "s2c",
+        "receive_buffer_bytes": 212992,
+        "kernel_drop_packets": 0,
+        "unread_queue_memory_bytes": 0,
+        "observation": "final owned socket inode before close"
+      }
+    ],
+    "max_forward_lateness_ms": 72.569,
+    "sender_exit": 0,
+    "receiver_exit": 0,
+    "elapsed_seconds": 23.603,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 4,
+      "s2c-kind-4": 12,
+      "c2s-kind-5": 9,
+      "s2c-kind-6": 20973,
+      "c2s-kind-6": 20973,
+      "outer-bundle-datagrams": 70,
+      "forwarded-outer-bundle-datagrams": 70
+    },
+    "unique_data_chunks": 20972,
+    "data_transmissions": 20972,
+    "data_retransmissions": 0,
+    "chunks_by_transmission_count": {
+      "1": 20972
+    },
+    "forwarded_receipts": 1,
+    "forwarded_unique_data_chunks": 20972,
+    "forwarded_data_transmissions": 20972,
+    "max_relay_flight_estimate": 96
+  }
+]

@@ -20,6 +20,7 @@ the substantive scope and evidence.
 | 10 | Close the carrier fragmentation-policy dependency during sequential IPv6/CLI integration | Carrier regression risk; actual socket-policy and native interoperation checks required |
 | 11 | Overlap frozen-source review with measurement, withholding evidence approval until results arrived | Rerun/review reconciliation if an implementation change affects observations |
 | 12 | Reuse unchanged V3 baselines and rerun corrected V4 with raw results and chronology disclosed | Temporal host bias; ranges and scheduling limits must accompany the narrow comparison |
+| 13 | Preserve physical bundles and explicitly use 96-cell credit for the strict no-repair latency fixture after reproducing endpoint UDP queue overflow; keep production defaults and separate full-window checks | Narrower fixture coverage or remaining host-dependent failures; record the selected credit and retain default-credit interoperation/performance evidence |
 
 The release workflow retains no unaddressed source-review findings. External
 security assurance, real routed deployment, identity lifecycle and consistent

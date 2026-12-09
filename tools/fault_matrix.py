@@ -40,6 +40,16 @@ import threading
 import time
 
 
+if __package__:
+    from .network_benchmark import kernel_ingress
+else:
+    from network_benchmark import kernel_ingress
+
+
+# Keep the controlled latency witness within a modest endpoint receive queue.
+LATENCY_CREDIT = 96
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
@@ -78,6 +88,8 @@ class Relay:
         self.data_order = []
         self.acked_count = 0
         self.max_flight = 0
+        self.relay_ingress = []
+        self.max_forward_lateness = 0.
 
     def __enter__(self):
         self.thread.start()
@@ -86,6 +98,8 @@ class Relay:
     def __exit__(self, *_):
         self.stop.set()
         self.thread.join(timeout=2)
+        if self.scenario == "latency":
+            self.relay_ingress = kernel_ingress([(0, "c2s", self.client_side), (0, "s2c", self.server_side)])
         self.client_side.close()
         self.server_side.close()
         require(not self.thread.is_alive(), "relay thread did not stop")
@@ -100,37 +114,48 @@ class Relay:
         sequence = int.from_bytes(raw[23:31], "big") if kind == 6 and len(raw) >= 47 else None
         return kind, sequence
 
-    def queue(self, direction, raw):
-        kind, sequence = self.envelope(raw)
-        if kind == 7:
-            # This logical-record fault injector deliberately unbundles valid
-            # outer envelopes. The separate network benchmark preserves them.
-            require(len(raw) >= 24 and raw[23] == 2, "invalid bundle count")
-            members, cursor = [], 24
-            for _ in range(2):
-                require(cursor + 2 <= len(raw), "short bundle length")
-                size = int.from_bytes(raw[cursor:cursor + 2], "big")
-                cursor += 2
-                require(47 <= size <= 472 and cursor + size <= len(raw), "invalid bundle extent")
-                child = raw[cursor:cursor + size]
-                require(self.envelope(child)[0] == 6 and child[7:23] == raw[7:23], "invalid bundle member")
-                members.append(child)
-                cursor += size
-            require(cursor == len(raw) and self.envelope(members[0])[1] < self.envelope(members[1])[1],
-                    "invalid bundle ordering or tail")
-            self.counts["outer-bundle-datagrams"] += 1
-            for child in members:
-                self.queue(direction, child)
-            return
-        key = (direction, kind, sequence)
+    def bundle_members(self, raw):
+        require(len(raw) >= 24 and raw[23] == 2, "invalid bundle count")
+        members, cursor = [], 24
+        for _ in range(2):
+            require(cursor + 2 <= len(raw), "short bundle length")
+            size = int.from_bytes(raw[cursor:cursor + 2], "big")
+            cursor += 2
+            require(47 <= size <= 472 and cursor + size <= len(raw), "invalid bundle extent")
+            child = raw[cursor:cursor + size]
+            require(self.envelope(child)[0] == 6 and child[7:23] == raw[7:23], "invalid bundle member")
+            members.append(child)
+            cursor += size
+        require(cursor == len(raw) and self.envelope(members[0])[1] < self.envelope(members[1])[1],
+                "invalid bundle ordering or tail")
+        return members
+
+    def observe(self, direction, kind, sequence):
+        key = direction, kind, sequence
         self.observed[key] += 1
-        nth = self.observed[key]
         self.counts[f"{direction}-kind-{kind}"] += 1
         is_data = direction == "c2s" and sequence is not None and sequence < self.chunks
-        is_receipt = direction == "s2c" and kind == 6 and sequence == self.chunks
         if is_data:
             self.data_transmissions[sequence] += 1
             self.max_flight = max(self.max_flight, len(self.data_transmissions) - self.acked_count)
+        return self.observed[key], is_data
+
+    def queue(self, direction, raw):
+        kind, sequence = self.envelope(raw)
+        if kind == 7:
+            members = self.bundle_members(raw)
+            self.counts["outer-bundle-datagrams"] += 1
+            if self.scenario == "latency":
+                # Delay the original datagram. Splitting it would also change the ACK workload.
+                for child in members:
+                    self.observe(direction, *self.envelope(child))
+                self.schedule(direction, raw, self.latency_rtt / 2)
+            else:
+                for child in members:
+                    self.queue(direction, child)
+            return
+        nth, is_data = self.observe(direction, kind, sequence)
+        is_receipt = direction == "s2c" and kind == 6 and sequence == self.chunks
         if (self.scenario == "receipt-loss" and is_receipt
                 or self.scenario == "first-data-loss" and is_data and sequence == 0):
             self.counts["intentionally-dropped"] += 1
@@ -164,7 +189,11 @@ class Relay:
 
     def record_forwarded(self, direction, raw, corrupted):
         kind, sequence = self.envelope(raw)
-        if kind in FLIGHTS:
+        if kind == 7:
+            self.counts["forwarded-outer-bundle-datagrams"] += 1
+            for child in self.bundle_members(raw):
+                self.record_forwarded(direction, child, corrupted)
+        elif kind in FLIGHTS:
             expected_direction, prefix, lengths = FLIGHTS[kind]
             body = raw[23:]
             if direction != expected_direction or len(body) <= prefix:
@@ -191,7 +220,7 @@ class Relay:
                 while not self.stop.is_set():
                     now = time.monotonic()
                     while self.events and self.events[0][0] <= now:
-                        _, _, direction, raw, corrupted = heapq.heappop(self.events)
+                        due, _, direction, raw, corrupted = heapq.heappop(self.events)
                         target, sock = ((self.destination, self.server_side) if direction == "c2s"
                                         else (self.client, self.client_side))
                         if target is None:
@@ -201,6 +230,8 @@ class Relay:
                             require(count == len(raw), "short relay write")
                         except (ConnectionRefusedError, ConnectionResetError):
                             continue  # Expected after a rejecting receiver exits.
+                        if self.scenario == "latency":
+                            self.max_forward_lateness = max(self.max_forward_lateness, time.monotonic() - due)
                         self.record_forwarded(direction, raw, corrupted)
                     delay = min(.02, max(0., self.events[0][0] - time.monotonic())) if self.events else .02
                     for key, _ in selector.select(delay):
@@ -227,6 +258,7 @@ class Relay:
                 "chunks_by_transmission_count": dict(Counter(self.data_transmissions.values())),
                 "forwarded_receipts": self.forwarded_control[self.chunks],
                 "forwarded_unique_data_chunks": len(set(self.data_order)),
+                "forwarded_data_transmissions": len(self.data_order),
                 "max_relay_flight_estimate": self.max_flight}
 
 
@@ -251,7 +283,30 @@ def check_wire_evidence(relay, scenario, details, rx_stderr):
                 and set(relay.forwarded_control) == {0}
                 and not relay.observed["s2c", 6, relay.chunks], details + " failed first-DATA suppression")
         return
-    require(set(relay.data_order) == set(range(relay.chunks)), details + " incomplete forwarded DATA")
+    if scenario == "latency":
+        expected = Counter(range(relay.chunks))
+        forwarded = Counter(relay.data_order)
+        require(all(row["kernel_drop_packets"] in (None, 0) and row["unread_queue_memory_bytes"] in (None, 0)
+                    for row in relay.relay_ingress),
+                f"{details} lossless relay socket dropped or retained datagrams: {relay.relay_ingress}")
+        if relay.data_transmissions != expected or forwarded != expected:
+            examples = []
+            for seq in range(relay.chunks):
+                seen, sent = relay.data_transmissions[seq], forwarded[seq]
+                if (seen, sent) != (1, 1):
+                    examples.append((seq, seen, sent))
+                    if len(examples) == 8:
+                        break
+            raise RuntimeError(
+                f"{details} lossless path did not transmit and forward each DATA exactly once; "
+                f"expected={relay.chunks}, observed={relay.data_transmissions.total()} "
+                f"({len(relay.data_transmissions)} unique), forwarded={forwarded.total()} "
+                f"({len(forwarded)} unique), (sequence, observed, forwarded) examples={examples}, "
+                f"max_forward_lateness_ms={relay.max_forward_lateness * 1000:.2f}, "
+                f"relay_ingress={relay.relay_ingress}"
+            )
+    else:
+        require(set(relay.data_order) == set(range(relay.chunks)), details + " incomplete forwarded DATA")
     receipts = relay.observed["s2c", 6, relay.chunks]
     if scenario == "receipt-loss":
         require(receipts > 0 and relay.counts["dropped-receipts"] == receipts
@@ -261,11 +316,6 @@ def check_wire_evidence(relay, scenario, details, rx_stderr):
                 details + " missing publication conflict or unexpected receipt")
     else:
         require(relay.forwarded_control[relay.chunks] > 0, details + " missing forwarded receipt")
-
-    if scenario == "latency":
-        require(relay.data_transmissions == Counter(range(relay.chunks))
-                and len(relay.data_order) == relay.chunks,
-                details + " lossless path did not transmit and forward each DATA exactly once")
 
 
 def ready_line(proc):
@@ -279,7 +329,7 @@ def ready_line(proc):
 
 
 def run_case(receiver, sender, keys, directory, label, scenario, *,
-             latency_bytes=400 * 64, latency_rtt_ms=100., latency_timeout=10.):
+             latency_bytes=400 * 64, latency_rtt_ms=100., latency_timeout=10., latency_credit=LATENCY_CREDIT):
     server, client, stranger = keys
     size = (400 * 4098 + 17 if scenario == "faults" else
             latency_bytes if scenario == "latency" else 4097)
@@ -293,6 +343,8 @@ def run_case(receiver, sender, keys, directory, label, scenario, *,
     sender_service = "quantum-leap/different/v4" if scenario == "wrong-service" else service
     rx_cmd = [*receiver, "receive", "--port", "0", "--identity", str(server[0]),
               "--peer", str(receiver_pin), "--output", str(output), "--timeout", str(timeout), "--service", service]
+    if scenario == "latency":
+        rx_cmd.extend(["--credit", str(latency_credit)])
     start = time.monotonic()
     with subprocess.Popen(rx_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
         try:
@@ -335,9 +387,13 @@ def run_case(receiver, sender, keys, directory, label, scenario, *,
                 # Forwarded ACKs may still be in the sender's socket queue. This
                 # estimate cannot measure the sender's positional window.
                 minimum = 2 if chunks >= 3 and (scenario == "faults" or latency_rtt_ms >= 40) else 1
-                require(minimum <= relay.max_flight <= 2048, details + f" invalid flight estimate {relay.max_flight}")
+                credit = latency_credit if scenario == "latency" else 2048
+                require(min(minimum, credit) <= relay.max_flight <= credit,
+                        details + f" invalid flight estimate {relay.max_flight} with credit {credit}")
             return {"case": label, "scenario": scenario, "bytes": size, "sha256": digest,
-                    **({"configured_rtt_ms": latency_rtt_ms, "operation_timeout_seconds": timeout}
+                    **({"configured_rtt_ms": latency_rtt_ms, "operation_timeout_seconds": timeout,
+                        "receiver_credit_cells": latency_credit, "relay_kernel_ingress": relay.relay_ingress,
+                        "max_forward_lateness_ms": round(relay.max_forward_lateness * 1000, 3)}
                        if scenario == "latency" else {}),
                     "sender_exit": tx.returncode, "receiver_exit": proc.returncode,
                     "elapsed_seconds": round(time.monotonic() - start, 3), **relay.summary()}
@@ -353,10 +409,14 @@ def main():
     parser.add_argument("--json", type=Path)
     parser.add_argument("--case", choices=("faults", "latency", "wrong-service", "wrong-client-pin",
                         "wrong-server-pin", "publication-conflict", "receipt-loss", "first-data-loss"))
+    parser.add_argument("--latency-credit", type=int, default=LATENCY_CREDIT,
+                        help=f"receiver credit for the lossless latency case, 1 through 2048 cells (default {LATENCY_CREDIT})")
     parser.add_argument("--latency-bytes", type=int, default=400 * 64, help="lossless latency payload in bytes")
     parser.add_argument("--latency-rtt-ms", type=float, default=100., help="round-trip relay delay in milliseconds")
     parser.add_argument("--latency-timeout", type=float, default=10., help="latency-case operation timeout in seconds (1 ns through 3600 seconds)")
     args = parser.parse_args()
+    if not 1 <= args.latency_credit <= 2048:
+        parser.error("--latency-credit must be between 1 and 2048 cells")
     if not 0 <= args.latency_bytes <= 8 * 1024 * 1024:
         parser.error("--latency-bytes must be between zero and 8 MiB")
     if not math.isfinite(args.latency_rtt_ms) or args.latency_rtt_ms < 0:
@@ -381,7 +441,7 @@ def main():
                 result = run_case(receiver, sender, [keys[1], keys[0], keys[2]],
                                   directory, f"{direction}-{scenario}", scenario,
                                   latency_bytes=args.latency_bytes, latency_rtt_ms=args.latency_rtt_ms,
-                                  latency_timeout=args.latency_timeout)
+                                  latency_timeout=args.latency_timeout, latency_credit=args.latency_credit)
                 results.append(result)
                 print(json.dumps(result, sort_keys=True), flush=True)
     if args.json:

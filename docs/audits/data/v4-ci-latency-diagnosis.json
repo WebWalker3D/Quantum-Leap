@@ -1,0 +1,146 @@
+{
+  "local_tree": "5d8622402e9de8e808275f306cca5b12f7d6dd8c",
+  "debug_binary_sha256": "144a2c10196a1b6a620add1d8b4889e05632dec43a82ddf56a4f2e191bf10872",
+  "configured_rtt_ms": 100,
+  "size_bytes": 8388608,
+  "deadline_seconds": 180,
+  "method": "Instrumented actual localhost IPv4 UDP ports; sampled /proc/self/net/udp every 25 ms while endpoints were alive. Transmissions and forwarding counted by the case itself. These lifetime samples may miss late drops. Applies to this local debug build only.",
+  "trials": [
+    {
+      "variant": "original relay splits bundles; production default credit 2048",
+      "direction": "python-to-rust",
+      "sender_exit": 0,
+      "receiver_exit": 0,
+      "logical_cells": 20972,
+      "transmission_histogram": {
+        "1": 19938,
+        "2": 1034
+      },
+      "logical_data_forwarded": 22006,
+      "unique_data_forwarded": 20972,
+      "peak_relay_flight_estimate": 1955,
+      "matching_port_sample_rows": 949,
+      "peak_sampled_receive_queue_memory_bytes": {
+        "endpoint_receiver": 183040,
+        "endpoint_sender": 161536,
+        "relay_c2s": 12032,
+        "relay_s2c": 7488
+      },
+      "max_sampled_udp_socket_drops": {
+        "endpoint_receiver": 1034,
+        "endpoint_sender": 249,
+        "relay_c2s": 0,
+        "relay_s2c": 0
+      },
+      "first_repeated_sequence_examples": [
+        2793,
+        2794,
+        2837,
+        2838,
+        2839,
+        2840,
+        2841,
+        2842,
+        2843,
+        2844,
+        2845,
+        2846
+      ]
+    },
+    {
+      "variant": "relay keeps intact latency bundles; production default credit 2048",
+      "direction": "python-to-rust",
+      "sender_exit": 0,
+      "receiver_exit": 0,
+      "logical_cells": 20972,
+      "transmission_histogram": {
+        "1": 20804,
+        "2": 168
+      },
+      "logical_data_forwarded": 21140,
+      "unique_data_forwarded": 20972,
+      "peak_relay_flight_estimate": 686,
+      "matching_port_sample_rows": 903,
+      "peak_sampled_receive_queue_memory_bytes": {
+        "endpoint_receiver": 183808,
+        "endpoint_sender": 37440,
+        "relay_c2s": 9472,
+        "relay_s2c": 4992
+      },
+      "max_sampled_udp_socket_drops": {
+        "endpoint_receiver": 111,
+        "endpoint_sender": 0,
+        "relay_c2s": 0,
+        "relay_s2c": 0
+      },
+      "first_repeated_sequence_examples": [
+        1083,
+        1084,
+        1132,
+        1133,
+        1134,
+        1135,
+        1136,
+        1137,
+        1138,
+        1139,
+        1140,
+        1141
+      ]
+    },
+    {
+      "variant": "intact bundles; fixture credit 96",
+      "direction": "python-to-rust",
+      "sender_exit": 0,
+      "receiver_exit": 0,
+      "logical_cells": 20972,
+      "transmission_histogram": {
+        "1": 20972
+      },
+      "logical_data_forwarded": 20972,
+      "unique_data_forwarded": 20972,
+      "peak_relay_flight_estimate": 96,
+      "matching_port_sample_rows": 3705,
+      "peak_sampled_receive_queue_memory_bytes": {
+        "endpoint_receiver": 88064,
+        "endpoint_sender": 10816,
+        "relay_c2s": 16640,
+        "relay_s2c": 57408
+      },
+      "max_sampled_udp_socket_drops": {
+        "endpoint_receiver": 0,
+        "endpoint_sender": 0,
+        "relay_c2s": 0,
+        "relay_s2c": 0
+      },
+      "first_repeated_sequence_examples": []
+    },
+    {
+      "variant": "intact bundles; fixture credit 96",
+      "direction": "rust-to-python",
+      "sender_exit": 0,
+      "receiver_exit": 0,
+      "logical_cells": 20972,
+      "transmission_histogram": {
+        "1": 20972
+      },
+      "logical_data_forwarded": 20972,
+      "unique_data_forwarded": 20972,
+      "peak_relay_flight_estimate": 96,
+      "matching_port_sample_rows": 3668,
+      "peak_sampled_receive_queue_memory_bytes": {
+        "endpoint_receiver": 24320,
+        "endpoint_sender": 23296,
+        "relay_c2s": 23040,
+        "relay_s2c": 12480
+      },
+      "max_sampled_udp_socket_drops": {
+        "endpoint_receiver": 0,
+        "endpoint_sender": 0,
+        "relay_c2s": 0,
+        "relay_s2c": 0
+      },
+      "first_repeated_sequence_examples": []
+    }
+  ]
+}
