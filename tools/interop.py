@@ -71,10 +71,12 @@ def main():
     parser.add_argument("--size", type=int, default=256 * 5121,
                         help="payload bytes, from zero through 8 MiB")
     parser.add_argument("--timeout", type=int, default=40,
-                        help="per-transfer network deadline in seconds")
+                        help="per-transfer network deadline, 1 through 3600 seconds (5 more seconds of subprocess grace)")
     args = parser.parse_args()
-    if not 0 <= args.size <= 8 * 1024 * 1024 or args.timeout <= 0:
-        parser.error("size must be 0..8388608 and timeout must be positive")
+    if not 0 <= args.size <= 8 * 1024 * 1024:
+        parser.error("size must be 0..8388608")
+    if not 1 <= args.timeout <= 3600:
+        parser.error("--timeout must be between 1 and 3600 seconds")
     rust, python = [str(args.binary.resolve())], [sys.executable, "-m", "quantum_leap"]
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)

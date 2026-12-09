@@ -18,4 +18,5 @@
 
 #![no_main]
 use libfuzzer_sys::fuzz_target;
+// Commands issue, delay, reorder, replay and corrupt records across a key update.
 fuzz_target!(|data: &[u8]| quantum_leap::crypto::exercise_record_state(data));

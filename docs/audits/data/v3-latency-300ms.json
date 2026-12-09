@@ -1,0 +1,60 @@
+[
+  {
+    "case": "python-to-rust-latency",
+    "scenario": "latency",
+    "bytes": 8800,
+    "sha256": "5c6996d64dee5b27268adf2d915626586065d80ff0da80459969e7f37c4d4cce",
+    "configured_rtt_ms": 300.0,
+    "operation_timeout_seconds": 20.0,
+    "sender_exit": 0,
+    "receiver_exit": 0,
+    "elapsed_seconds": 2.47,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 2,
+      "s2c-kind-4": 5,
+      "c2s-kind-5": 4,
+      "s2c-kind-6": 9,
+      "c2s-kind-6": 9
+    },
+    "unique_data_chunks": 8,
+    "data_transmissions": 8,
+    "data_retransmissions": 0,
+    "chunks_by_transmission_count": {
+      "1": 8
+    },
+    "forwarded_receipts": 1,
+    "forwarded_unique_data_chunks": 8,
+    "max_relay_flight_estimate": 4
+  },
+  {
+    "case": "rust-to-python-latency",
+    "scenario": "latency",
+    "bytes": 8800,
+    "sha256": "5c6996d64dee5b27268adf2d915626586065d80ff0da80459969e7f37c4d4cce",
+    "configured_rtt_ms": 300.0,
+    "operation_timeout_seconds": 20.0,
+    "sender_exit": 0,
+    "receiver_exit": 0,
+    "elapsed_seconds": 2.485,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 2,
+      "s2c-kind-4": 5,
+      "c2s-kind-5": 4,
+      "s2c-kind-6": 9,
+      "c2s-kind-6": 9
+    },
+    "unique_data_chunks": 8,
+    "data_transmissions": 8,
+    "data_retransmissions": 0,
+    "chunks_by_transmission_count": {
+      "1": 8
+    },
+    "forwarded_receipts": 1,
+    "forwarded_unique_data_chunks": 8,
+    "max_relay_flight_estimate": 4
+  }
+]

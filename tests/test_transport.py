@@ -47,11 +47,43 @@ class TransportTests(unittest.TestCase):
                       (os.urandom(16), addr, 105), (sid, ('127.0.0.1', 1), 105)):
             self.assertFalse(t.valid_cookie(key, wrong_sid, wrong_addr, c, timestamp, 1))
 
+    def test_unsupported_timeout_precedes_carrier_access(self):
+        sock = Mock()
+        peer = self.server.public_key()
+        for value in (1e100, threading.TIMEOUT_MAX + 1):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "supported range"):
+                    t.send(sock, ('127.0.0.1', 1), self.client, peer, b'', value)
+                with self.assertRaisesRegex(ValueError, "supported range"):
+                    t.receive(sock, self.client, peer, self.fail, value)
+        self.assertFalse(sock.mock_calls)
+        with patch.object(t.time, "monotonic", return_value=100.):
+            self.assertEqual(t.deadline(.125), 100.125)
+            self.assertEqual(t.deadline(600.), 700.)
+
+    def test_sender_rejects_unusable_local_bind_before_handshake(self):
+        peer = self.server.public_key()
+        with t.udp() as raw:
+            sock = Mock(wraps=raw)
+            sock.type, sock.family = raw.type, raw.family
+            for host in ('0.1.2.3', '224.0.0.1', '240.1.2.3', '255.255.255.255'):
+                sock.getsockname.return_value = (host, 1234)
+                with (self.subTest(host=host), patch.object(t, "_handshake") as start,
+                      self.assertRaises(ValueError)):
+                    t.send(sock, ('127.0.0.1', 1), self.client, peer, b'')
+                start.assert_not_called()
+            for addr in [('0.0.0.0', 0), ('0.0.0.0', 1234), ('127.0.0.1', 1234)]:
+                sock.getsockname.return_value = addr
+                with (self.subTest(local=addr), patch.object(t, "_handshake", side_effect=OSError("probe")) as start,
+                      self.assertRaisesRegex(t.SendError, "probe")):
+                    t.send(sock, ('127.0.0.1', 1), self.client, peer, b'')
+                start.assert_called_once()
+
     def test_absent_peer(self):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as absent, t.udp() as client:
             absent.bind(('127.0.0.1', 0))
             start = time.monotonic()
-            with self.assertRaises(TimeoutError):
+            with self.assertRaises(t.SendError):
                 t.send(client, absent.getsockname(), self.client, self.server.public_key(), b'x', .15)
             self.assertLess(time.monotonic() - start, 1)
 
@@ -116,7 +148,7 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(len(notifications), 1)
         self.assertEqual(len(acks), 2)
         self.assertEqual(acks[0][0], acks[1][0])
-        self.assertGreaterEqual(acks[1][1] - acks[0][1], t.WAITS[0] - .005)
+        self.assertGreaterEqual(acks[1][1] - acks[0][1], t.RESPACING - .005)
 
     def test_fatal_selected_socket_errors_propagate(self):
         for operation in ('send', 'read'):
@@ -128,7 +160,7 @@ class TransportTests(unittest.TestCase):
             else:
                 sock.recvfrom.side_effect = error
             with self.subTest(operation=operation), self.assertRaises(OSError) as caught:
-                t.incoming_record(sock, ('127.0.0.1', 1), bytes(16), None, b'data', b'reply',
+                t.incoming_record(sock, ('127.0.0.1', 1), bytes(16), None, [b'data'], b'reply', [],
                                   t.deadline(1))
             self.assertIs(caught.exception, error)
 
@@ -138,8 +170,50 @@ class TransportTests(unittest.TestCase):
                  ('client', w.AUTH, 2), ('server', w.RECORD, 0), ('client', w.RECORD, 0),
                  ('server', w.RECORD, 1), ('server', w.RECORD, 3)}
         trace = {}
-        self.transfer(os.urandom(2500), lambda s, role: FaultSocket(s, role, drops, trace))
+        self.transfer(os.urandom(2500), lambda s, role: FaultSocket(s, role, drops, trace), timeout=16)
         self.assertFalse(drops)
+
+    def test_lost_final_receipt_recovered_by_earliest_outstanding_data(self):
+        # Lose the second ACK and the first receipt. In arrival order 0,1,2,
+        # retransmission of 1 must recover the receipt even though 2 arrived last.
+        # Reversing 1 and 2 also exercises completion by a lower-index hole.
+        for reorder in (False, True):
+            client_writes, receipt_writes, ack_writes, held = [], [], [], []
+            def wrap(sock, role):
+                wrapped = Mock(wraps=sock)
+                wrapped.type, wrapped.family = sock.type, sock.family
+                def write(raw, addr):
+                    kind, _, body = w.parse(raw)
+                    if kind != w.RECORD:
+                        return sock.sendto(raw, addr)
+                    index = int.from_bytes(body[:8], 'big')
+                    if role == 'server':
+                        if index == 2:
+                            ack_writes.append(raw)
+                            return len(raw)
+                        if index == 3:
+                            receipt_writes.append(raw)
+                            if len(receipt_writes) == 1:
+                                return len(raw)
+                    else:
+                        client_writes.append((index, raw))
+                        if reorder and index == 1 and len(client_writes) == 2:
+                            held.append(raw)
+                            return len(raw)
+                        if held and index == 2:
+                            count = sock.sendto(raw, addr)
+                            sock.sendto(held.pop(), addr)
+                            return count
+                    return sock.sendto(raw, addr)
+                wrapped.sendto.side_effect = write
+                return wrapped
+            with self.subTest(reorder=reorder):
+                self.transfer(bytes(2 * t.CHUNK + 1), wrap)
+                self.assertEqual([i for i, _ in client_writes], [0, 1, 2, 1, 3])
+                self.assertEqual(client_writes[1], client_writes[3])
+                self.assertEqual(len(ack_writes), 1)
+                self.assertEqual(len(receipt_writes), 2)
+                self.assertEqual(receipt_writes[0], receipt_writes[1])
 
     def test_duplicate_responses_back_off(self):
         events = {}
@@ -184,7 +258,7 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(set(events), {0, 1, 2})  # ESTABLISHED, ACK, RECEIPT
             for times in events.values():
                 self.assertEqual(len(times), 2)
-                self.assertGreaterEqual(times[1] - times[0], t.WAITS[0] - .005)
+                self.assertGreaterEqual(times[1] - times[0], t.RESPACING - .005)
 
     def test_deadline_after_callback(self):
         payload, accepted = b'accepted', []
@@ -200,7 +274,7 @@ class TransportTests(unittest.TestCase):
               patch.object(t.time, 'monotonic', side_effect=now)):
             server.bind(('127.0.0.1', 0))
             task = pool.submit(t.receive, server, self.server, self.client.public_key(), deliver, 5.)
-            with self.assertRaises(TimeoutError):
+            with self.assertRaises(t.SendError):
                 t.send(client, server.getsockname(), self.client, self.server.public_key(), payload, 1.)
             self.assertEqual(task.result(), hashlib.sha256(payload).digest())
             self.assertEqual(accepted, [payload])
@@ -211,7 +285,7 @@ class TransportTests(unittest.TestCase):
         with t.udp() as server, t.udp() as client, ThreadPoolExecutor() as pool:
             server.bind(('127.0.0.1', 0))
             task = pool.submit(t.receive, server, self.server, self.client.public_key(), fail, 3.)
-            with self.assertRaises(TimeoutError):
+            with self.assertRaises(t.SendError):
                 t.send(client, server.getsockname(), self.client, self.server.public_key(), b'hello', 1.)
             with self.assertRaisesRegex(TimeoutError, 'application failed'):
                 task.result()
@@ -251,7 +325,7 @@ class TransportTests(unittest.TestCase):
                                             payload, 1.5), digest)
                     peer_verified.set()
                 else:
-                    with self.assertRaises(TimeoutError):
+                    with self.assertRaises(t.SendError):
                         t.send(client, server.getsockname(), self.client, self.server.public_key(), payload, 1.5)
                 if fault == "callback":
                     with self.assertRaisesRegex(OSError, "application write failed"):
@@ -296,7 +370,7 @@ class TransportTests(unittest.TestCase):
                 task.result()
             self.assertEqual(accepted, [])
 
-    def transfer(self, payload, wrap=lambda sock, role: sock):
+    def transfer(self, payload, wrap=lambda sock, role: sock, timeout=6):
         delivered, errors = [], []
         with t.udp() as server, t.udp() as client:
             server.bind(('127.0.0.1', 0))
@@ -304,7 +378,7 @@ class TransportTests(unittest.TestCase):
             def receive():
                 try:
                     t.receive(wrap(server, 'server'), self.server, self.client.public_key(),
-                              delivered.append, 6)
+                              delivered.append, timeout)
                 except Exception as exc:
                     errors.append(exc)
             thread = threading.Thread(target=receive)
@@ -313,9 +387,9 @@ class TransportTests(unittest.TestCase):
                 client.sendto(b'junk', address)
                 client.sendto(os.urandom(1500), address)
                 digest = t.send(wrap(client, 'client'), address, self.client, self.server.public_key(),
-                                payload, 6)
+                                payload, timeout)
             finally:
-                thread.join(7)
+                thread.join(timeout + 1)
             self.assertFalse(thread.is_alive())
             self.assertEqual(errors, [])
             self.assertEqual(delivered, [payload])
@@ -345,8 +419,8 @@ class FaultSocket:
             self.trace[event] = data
             self.drops.remove(event)
             return len(data)
-        if event in self.trace and kind != w.RETRY:
-            assert self.trace[event] == data, "retry changed its wire bytes"
+        if event in self.trace and kind != w.RETRY and self.trace[event] != data:
+            raise AssertionError("retry changed its wire bytes")
         if self.role == 'client' and kind == w.INIT and index == 0:
             self.held = data
             return len(data)
@@ -380,12 +454,27 @@ class BoundsTests(unittest.TestCase):
                         t.read_packet(sock, 100)
                 sock.recvfrom.assert_called_once()
 
+    def test_udp_soft_wake_accepts_dequeued_packet_but_stops_noise(self):
+        addr = ("127.0.0.1", 40000)
+        valid = w.packet(w.RECORD, bytes(16), bytes(24))
+        for value in (valid, b"unrelated"):
+            sock = Mock(type=socket.SOCK_DGRAM)
+            sock.recvfrom.return_value = value, addr
+            with patch.object(t.time, "monotonic", side_effect=(99., 100.1, 100.1)):
+                if value == valid:
+                    self.assertEqual(t.read_packet(sock, 100., hard_end=101.)[-1], valid)
+                else:
+                    with self.assertRaises(TimeoutError):
+                        t.read_packet(sock, 100., hard_end=101.)
+                sock.recvfrom.assert_called_once()
+
     def test_cached_flight_transmit_limit(self):
         payload = [b'cached wire bytes']
         with patch.object(t.time, 'monotonic') as clock, patch.object(t, 'flight') as send:
             cached = t.CachedFlight(payload)
             now = 100.
-            for i, wait in enumerate(t.WAITS):
+            for i in range(6):
+                wait = t.RESPACING + .001
                 clock.return_value = now
                 cached.transmit(None, None, 1000.)
                 self.assertEqual(send.call_count, i + 1)
@@ -435,16 +524,16 @@ class BoundsTests(unittest.TestCase):
         for start, size, chunk in ((0, t.MAX_MESSAGE + 1, b'x' * t.CHUNK),
                     (t.CHUNK, 2 * t.CHUNK, b'x' * t.CHUNK), (0, 2 * t.CHUNK, b'x')):
             with self.assertRaises(ValueError):
-                msg.append(t.DATA + t.DATA_FIELDS.pack(mid, start, size) + chunk)
+                msg.append(t.DATA + t.DATA_FIELDS.pack(mid, start, size) + chunk, start // t.CHUNK)
             self.assertEqual(msg.payload, b'')
         p = t.DATA + t.DATA_FIELDS.pack(mid, 0, t.CHUNK + 1) + bytes(t.CHUNK)
-        self.assertFalse(msg.append(p))
+        self.assertFalse(msg.append(p, 0))
         with self.assertRaises(ValueError):
-            msg.append(p[:-1] + b'x')
+            msg.append(p[:-1] + b'x', 0)
         with self.assertRaises(ValueError):
-            msg.append(t.DATA + t.DATA_FIELDS.pack(os.urandom(16), t.CHUNK, t.CHUNK + 1) + b'z')
+            msg.append(t.DATA + t.DATA_FIELDS.pack(os.urandom(16), t.CHUNK, t.CHUNK + 1) + b'z', 1)
         self.assertEqual(len(msg.payload), t.CHUNK)
-        self.assertTrue(msg.append(t.DATA + t.DATA_FIELDS.pack(mid, t.CHUNK, t.CHUNK + 1) + b'z'))
+        self.assertTrue(msg.append(t.DATA + t.DATA_FIELDS.pack(mid, t.CHUNK, t.CHUNK + 1) + b'z', 1))
 
     def test_cli(self):
         cmd = [sys.executable, '-m', 'quantum_leap']

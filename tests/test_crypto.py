@@ -26,7 +26,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
-from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import (
+    MLDSA44PrivateKey, MLDSA65PrivateKey, MLDSA87PrivateKey,
+)
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
 from quantum_leap import crypto as c, transport as t, wire as w
 
@@ -121,19 +123,152 @@ class CryptoTests(unittest.TestCase):
 
     def test_carrier_cookie_kem_validation_and_freshness(self):
         for fields in (dict(carrier=3), dict(cookie=damage(self.cookie)),
-                       dict(hello=self.offer.hello[:73] + bytes([255]) * 1184)):
+                       dict(hello=self.offer.hello[:105] + bytes([255]) * 1184)):
             with self.assertRaises(ValueError):
                 self.respond(**fields)
         with self.assertRaises(ValueError):
             self.respond(peer=self.b.public_key())
         new = c._ClientOffer(self.a, self.b.public_key(), self.sid, self.cookie, 1)
-        self.assertNotEqual(new.hello[41:73], self.offer.hello[41:73])
-        self.assertNotEqual(new.hello[73:], self.offer.hello[73:])
+        self.assertNotEqual(new.hello[73:105], self.offer.hello[73:105])
+        self.assertNotEqual(new.hello[105:], self.offer.hello[105:])
         self.assertNotEqual(self.respond().response[:1120], self.server.response[:1120])
         kem = MLKEM768PrivateKey.generate()
         shared, ct = kem.public_key().encapsulate()
         self.assertEqual(shared, kem.decapsulate(ct))
         self.assertNotEqual(shared, MLKEM768PrivateKey.generate().decapsulate(ct))
+
+    def test_public_operations_reject_other_signature_suites_before_carrier_activity(self):
+        for suite in (MLDSA44PrivateKey, MLDSA87PrivateKey):
+            other = suite.generate()
+            for identity, peer in ((other, self.b.public_key()), (self.a, other.public_key())):
+                for operation in ("send", "receive"):
+                    with self.subTest(suite=suite, identity=type(identity), operation=operation):
+                        carrier = Mock()
+                        with self.assertRaisesRegex(ValueError, "1952-byte public key"):
+                            if operation == "send":
+                                t.send(carrier, ("127.0.0.1", 12345), identity, peer, b"data")
+                            else:
+                                t.receive(carrier, identity, peer, self.fail)
+                        self.assertEqual(carrier.mock_calls, [])
+
+    def test_pin_export_provider_failure_retains_original_cause(self):
+        peer = Mock(wraps=self.b.public_key())
+        failure = ValueError("key export provider failed")
+        peer.public_bytes_raw.side_effect = failure
+        carrier = Mock()
+        with self.assertRaises(t.SendError) as caught:
+            t.send(carrier, ("127.0.0.1", 12345), self.a, peer, b"data")
+        self.assertIsInstance(caught.exception.__cause__, c.ProviderError)
+        self.assertIs(caught.exception.__cause__.__cause__, failure)
+        with self.assertRaises(c.ProviderError) as caught:
+            t.receive(carrier, self.a, peer, self.fail)
+        self.assertIs(caught.exception.__cause__, failure)
+        self.assertEqual(carrier.mock_calls, [])
+
+    def test_local_signer_output_must_have_the_suite_signature_length(self):
+        server = Mock(wraps=self.b)
+        server.sign.return_value = bytes(3308)
+        with self.assertRaisesRegex(c.ProviderError, "signature encoding"):
+            self.respond(identity=server)
+        client = Mock(wraps=self.a)
+        client.sign.return_value = bytes(3310)
+        offer = c._ClientOffer(client, self.b.public_key(), self.sid, self.cookie, 1)
+        response = self.respond(hello=offer.hello).response
+        with patch.object(c, "_auth_aead") as cipher:
+            with self.assertRaisesRegex(c.ProviderError, "signature encoding"):
+                offer.authenticate(response)
+            cipher.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "spent"):
+            offer.authenticate(response)
+        client.sign.assert_called_once()
+
+    def test_service_binding_grammar_and_mismatch_before_provider(self):
+        for valid in ("9", "a._/-", "0" * 64):
+            expected = hashlib.sha256(b"QLP3/service\0" + valid.encode()).digest()
+            self.assertEqual(c.service_id(valid), expected)
+        for bad in ("", ".a", "A", "a" * 65, "a\n", "a\0", "é", b"abc", None):
+            with self.subTest(label=bad), self.assertRaises(ValueError):
+                c.service_id(bad)
+        service = c.service_id("example/v3")
+        offer = c._ClientOffer(self.a, self.b.public_key(), self.sid, self.cookie, 1, service)
+        self.assertEqual(offer.hello[41:73], service)
+        with patch.object(c, "MLKEM768PublicKey") as provider:
+            with self.assertRaises(ValueError):
+                self.respond(hello=offer.hello)
+            provider.from_public_bytes.assert_not_called()
+        pending = self.respond(hello=offer.hello, service_id=service)
+        changed = offer.hello[:41] + c.service_id(c.DEFAULT_SERVICE) + offer.hello[73:]
+        other = self.respond(hello=changed)
+        with self.assertRaises(InvalidSignature):
+            offer.authenticate(other.response)
+        auth, _ = offer.authenticate(pending.response)
+        self.assertIsNotNone(pending.activate(auth, lambda: True))
+
+    def test_local_verifier_error_preserves_cause_and_spends_context(self):
+        for error in (ValueError("backend failure"), TimeoutError("provider timeout")):
+            peer = Mock(wraps=self.b.public_key())
+            peer.verify.side_effect = error
+            offer = c._ClientOffer(self.a, peer, self.sid, self.cookie, 1)
+            response = self.respond(hello=offer.hello).response
+            charge = Mock()
+            with self.assertRaises(c.ProviderError) as caught:
+                offer.authenticate(response, before_verify=charge)
+            self.assertIs(caught.exception.__cause__, error)
+            with self.assertRaises(c.SecurityLimitError):
+                offer.authenticate(response, before_verify=charge)
+            peer.verify.assert_called_once()
+            charge.assert_called_once()
+
+    def test_invalid_kem_encoding_and_local_import_failure_are_distinct(self):
+        # Each three-byte pair is two little-endian 12-bit coefficients.
+        for x, y in ((3329, 0), (0, 3329)):
+            bad_key = (x | y << 12).to_bytes(3, "little") + bytes(1181)
+            with self.assertRaisesRegex(ValueError, "noncanonical"):
+                self.respond(hello=self.offer.hello[:105] + bad_key)
+        error = ValueError("backend refused a canonical key")
+        with patch.object(c, "MLKEM768PublicKey") as provider:
+            provider.from_public_bytes.side_effect = error
+            with self.assertRaises(c.ProviderError) as caught:
+                self.respond()
+        self.assertIs(caught.exception.__cause__, error)
+
+    def test_record_open_local_provider_failure_is_terminal(self):
+        failure = ValueError("AES provider unavailable")
+        with patch.object(c, "AESGCM") as provider:
+            receiver = c._Records(self.sid, bytes(48), bytes(48))
+            provider.return_value.decrypt.side_effect = failure
+            packet = w.packet(w.RECORD, self.sid, bytes(24))
+            with self.assertRaises(c.ProviderError) as caught:
+                receiver.open(packet)
+            self.assertIs(caught.exception.__cause__, failure)
+            with self.assertRaises(c.SecurityLimitError):
+                receiver.open(packet)
+            provider.return_value.decrypt.assert_called_once()
+
+    @unittest.skipUnless(hasattr(os, "fork"), "fork unavailable")
+    def test_fork_inside_verification_never_releases_successor(self):
+        peer = Mock(wraps=self.a.public_key())
+        pending = self.respond(peer=peer)
+        auth, _ = self.offer.authenticate(pending.response)
+        original_pid = os.getpid()
+        child = None
+
+        def fork_after_verify(*args):
+            nonlocal child
+            self.a.public_key().verify(*args)
+            child = os.fork()
+
+        peer.verify.side_effect = fork_after_verify
+        try:
+            result = pending.activate(auth, lambda: True)
+        except BaseException as exc:
+            if os.getpid() != original_pid:
+                os._exit(0 if isinstance(exc, RuntimeError) and "different process" in str(exc) else 1)
+            raise
+        if os.getpid() != original_pid:
+            os._exit(2)
+        self.assertEqual(os.waitpid(child, 0)[1], 0)
+        self.assertIsNotNone(result.seal(b"parent"))
 
     def test_four_bad_auth_tags_and_deferred_verification(self):
         auth, _ = self.offer.authenticate(self.server.response)
@@ -155,9 +290,12 @@ class CryptoTests(unittest.TestCase):
 
     def test_auth_provider_failure_spends_owner(self):
         with patch.object(c, '_auth_aead') as provider:
-            provider.return_value.encrypt.side_effect = OSError("provider failed")
-            with self.assertRaises(OSError):
+            failure = OSError("provider failed")
+            provider.return_value.encrypt.side_effect = failure
+            with self.assertRaises(c.ProviderError) as caught:
                 self.offer.authenticate(self.server.response)
+            self.assertIs(caught.exception.__cause__, failure)
+            provider.return_value.encrypt.assert_called_once()
         with self.assertRaises(RuntimeError):
             self.offer.authenticate(self.server.response)
 
@@ -205,7 +343,7 @@ class RotationTests(unittest.TestCase):
         self.tx, self.rx = c._Records(self.sid, root, rev), c._Records(self.sid, rev, root)
 
     def test_fixed_agreement_and_epoch_vectors(self):
-        path = Path(__file__).resolve().parents[1] / "docs/vectors/qlp2.txt"
+        path = Path(__file__).resolve().parents[1] / "docs/vectors/qlp3.txt"
         v = {k: bytes.fromhex(value) for line in path.read_text().splitlines() if not line.startswith('#')
              for k, value in [line.split('=', 1)]}
         client = MLDSA65PrivateKey.from_seed_bytes(v['client_seed'])
@@ -225,10 +363,55 @@ class RotationTests(unittest.TestCase):
         rx = c._Records(v['sid'], v['server_root_0'], v['client_root_0'])
         tx = waiting.confirm(rx.seal(t.ESTABLISHED))
         for seq in range(2049):
-            record = tx.seal(b'QLP2 public vector')
-            if seq in (0, 1023, 1024, 2048):
+            record = tx.seal(b'QLP3 public vector')
+            if seq in (0, 1022, 1023, 1024, 1086, 1087, 2048):
                 self.assertEqual(record, v[f'record_{seq}'])
-                self.assertEqual(rx.open(record), b'QLP2 public vector')
+                self.assertEqual(rx.open(record), b'QLP3 public vector')
+
+    def test_previous_material_and_exact_replay_window_edge(self):
+        packets = {}
+        for seq in range(2049):
+            record = self.tx.seal(seq.to_bytes(8, "big"))
+            if seq in (1022, 1023, 1024, 1086, 1087, 2048):
+                packets[seq] = record
+        for seq in (1024, 1022):
+            self.assertEqual(self.rx.open(packets[seq]), seq.to_bytes(8, "big"))
+            with self.assertRaises(ValueError):
+                self.rx.open(packets[seq])
+        with self.assertRaises(InvalidTag):
+            self.rx.open(damage(packets[2048]))
+        self.assertEqual(self.rx.open(packets[1086]), (1086).to_bytes(8, "big"))
+        self.assertIsInstance(self.rx._Records__previous, c._Material)
+        self.assertEqual(self.rx.open(packets[1023]), (1023).to_bytes(8, "big"))
+        self.assertEqual(self.rx.open(packets[1087]), (1087).to_bytes(8, "big"))
+        self.assertIsNone(self.rx._Records__previous)
+        with self.assertRaises(ValueError):
+            self.rx.open(damage(packets[1023]))
+        self.assertEqual(self.rx._Records__failed, 1)
+        self.assertEqual(self.rx.open(packets[2048]), (2048).to_bytes(8, "big"))
+
+        # A fresh receiver never saw 1023. At distance 64 the valid tag is
+        # dropped before AEAD, even after a failed speculative successor tag.
+        root = bytes(range(48))
+        delayed = c._Records(self.sid, root[::-1], root)
+        delayed.open(packets[1024])
+        with self.assertRaises(InvalidTag):
+            delayed.open(damage(packets[2048]))
+        delayed.open(packets[1087])
+        with self.assertRaises(ValueError):
+            delayed.open(packets[1023])
+        self.assertEqual(delayed._Records__failed, 1)
+
+        across = c._Records(self.sid, root[::-1], root)
+        across.open(packets[1024])
+        for seq in [2048, 1023] + [1086] * 1021:
+            with self.assertRaises(InvalidTag):
+                across.open(damage(packets[seq]))
+        across.open(packets[1086])
+        with self.assertRaises(c.SecurityLimitError):
+            across.open(damage(packets[1023]))
+        with self.assertRaises(c.SecurityLimitError):
+            across.open(packets[2048])
 
     def test_preconditions_epoch_rejection_and_exhaustion(self):
         with patch.object(c, 'LIMIT', 1025):

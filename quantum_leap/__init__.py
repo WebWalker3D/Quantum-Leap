@@ -16,4 +16,4 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Experimental Quantum Leap v0.2 message transport."""
+"""Experimental Quantum Leap v0.3 message transport."""

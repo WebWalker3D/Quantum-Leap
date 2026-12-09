@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: CPAL-1.0
+#
+# The contents of this file are subject to the Common Public Attribution License Version 1.0
+# (the “License”); you may not use this file except in compliance with the License. You may
+# obtain a copy of the License at https://opensource.org/license/CPAL-1.0. The License is
+# based on the Mozilla Public License Version 1.1 but Sections 14 and 15 have been added to
+# cover use of software over a computer network and provide for limited attribution for the
+# Original Developer. In addition, Exhibit A has been modified to be consistent with Exhibit
+# B.
+# Software distributed under the License is distributed on an “AS IS” basis, WITHOUT WARRANTY
+# OF ANY KIND, either express or implied. See the License for the specific language governing
+# rights and limitations under the License.
+# The Original Code is Quantum Leap.
+# The Original Developer is the Initial Developer.
+# The Initial Developer of the Original Code is Blaine Bouvier. All portions of the code
+# written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
+# Contributor: none designated in this notice.
+
+"""Verify the sdist-built, separately installed wheel with preinstalled dependencies."""
+import argparse
+import hashlib
+import importlib.metadata
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+
+
+def run(command, *, cwd, env=None, timeout=240):
+    subprocess.run(command, cwd=cwd, env=env, check=True, timeout=timeout)
+
+
+def compare_test_inventory(repository, distribution):
+    def inventory(root):
+        tests = root / "tests"
+        return {path.relative_to(tests).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in tests.rglob("*") if path.is_file()
+                and "__pycache__" not in path.parts and path.suffix not in (".pyc", ".pyo")}
+
+    expected, shipped = inventory(repository), inventory(distribution)
+    if not any(Path(path).match("test*.py") for path in expected):
+        raise RuntimeError("repository has no discoverable test modules")
+    if expected != shipped:
+        missing = sorted(expected.keys() - shipped.keys())
+        extra = sorted(shipped.keys() - expected.keys())
+        changed = sorted(path for path in expected.keys() & shipped.keys() if expected[path] != shipped[path])
+        raise RuntimeError(f"sdist test inventory mismatch: missing={missing}, extra={extra}, changed={changed}")
+    return sorted(expected)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--artifacts", type=Path, help="optional destination for the tested sdist and wheel")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    expected_version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    with tempfile.TemporaryDirectory(prefix="qlp3-distribution-") as tmp:
+        base = Path(tmp)
+        source, artifacts, unpacked, installed, outside = (base / name for name in
+            ("source", "artifacts", "unpacked", "installed", "outside"))
+        shutil.copytree(root, source, ignore=shutil.ignore_patterns(
+            ".git", ".worktrees", ".superpowers", "__pycache__", "*.egg-info", "target", "dist", "build", "fuzz"))
+        for directory in (artifacts, unpacked, installed, outside):
+            directory.mkdir()
+        build_sdist = "import setuptools.build_meta as b,sys; b.build_sdist(sys.argv[1])"
+        run([sys.executable, "-c", build_sdist, str(artifacts)], cwd=source)
+        sdist, = artifacts.glob("*.tar.gz")
+        with tarfile.open(sdist) as archive:
+            archive.extractall(unpacked, filter="data")
+        distribution, = unpacked.iterdir()
+        suite = compare_test_inventory(root, distribution)
+        for required in ("tools/check_vectors.py", "tools/fault_matrix.py", "docs/vectors/qlp3.txt"):
+            if not (distribution / required).is_file():
+                raise RuntimeError(f"sdist omitted required verification artifact: {required}")
+        build_wheel = "import setuptools.build_meta as b,sys; b.build_wheel(sys.argv[1])"
+        run([sys.executable, "-c", build_wheel, str(artifacts)], cwd=distribution)
+        wheel, = artifacts.glob("*.whl")
+        run([sys.executable, "-m", "pip", "--disable-pip-version-check", "install", "--no-index", "--no-deps",
+             "--target", str(installed), str(wheel)], cwd=outside)
+        env = os.environ.copy()
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(installed), env.get("PYTHONPATH", ""))))
+        provenance = (
+            "import pathlib,sys,quantum_leap,cryptography; "
+            "from cryptography.hazmat.backends.openssl.backend import backend; "
+            "p=pathlib.Path(quantum_leap.__file__).resolve(); "
+            "print('installed package',p); print(sys.version); "
+            "print('cryptography',cryptography.__version__,backend.openssl_version_text()); "
+            "p.relative_to(pathlib.Path(sys.argv[1]).resolve())"
+        )
+        run([sys.executable, "-c", provenance, str(installed)], cwd=outside, env=env)
+        for command in ([sys.executable, "-m", "quantum_leap"], [str(installed / "bin" / "quantum-leap")]):
+            version = subprocess.run([*command, "--version"], cwd=outside, env=env,
+                                     text=True, capture_output=True, check=True, timeout=15).stdout.strip()
+            if version != f"quantum-leap {expected_version}":
+                raise RuntimeError(f"installed entry point version mismatch: {version}")
+        run([sys.executable, str(distribution / "tools" / "check_vectors.py")], cwd=outside, env=env)
+        run([sys.executable, "-O", str(distribution / "tools" / "check_vectors.py")], cwd=outside, env=env)
+        run([sys.executable, "-m", "unittest", "discover", "-s", str(distribution / "tests"), "-v"],
+            cwd=outside, env=env)
+        run([str(installed / "bin" / "quantum-leap"), "demo"], cwd=outside, env=env, timeout=20)
+        result = {"version": expected_version, "setuptools": importlib.metadata.version("setuptools"),
+                  "wheel_builder": importlib.metadata.version("wheel"), "artifacts": [],
+                  "verified_test_files": suite,
+                  "dependency_environment": "preinstalled site packages and supplied PYTHONPATH, pip --no-deps"}
+        for artifact in (sdist, wheel):
+            result["artifacts"].append({"name": artifact.name, "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
+                                        "size": artifact.stat().st_size})
+        if args.artifacts:
+            args.artifacts.mkdir(parents=True, exist_ok=True)
+            for artifact in (sdist, wheel):
+                shutil.copy2(artifact, args.artifacts / artifact.name)
+            (args.artifacts / "verification.json").write_text(json.dumps(result, indent=2) + "\n")
+        print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

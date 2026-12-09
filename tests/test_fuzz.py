@@ -44,7 +44,7 @@ class ParserFuzzTests(unittest.TestCase):
                     elif case % 3 == 1:
                         raw[rng.randrange(len(raw))] ^= 1 << rng.randrange(8)
                     raw = bytes(raw)
-                    valid = (23 <= len(raw) <= 1200 and raw[:6] == b'QLP2\x02\x01'
+                    valid = (23 <= len(raw) <= 1200 and raw[:6] == b'QLP3\x03\x01'
                              and 1 <= raw[6] <= 6)
                     if valid:
                         self.assertEqual(w.packet(*w.parse(raw)), raw)
@@ -109,11 +109,11 @@ class ParserFuzzTests(unittest.TestCase):
                         rng.shuffle(variants)
                         for bad in variants:
                             with self.assertRaises(ValueError):
-                                msg.append(bad)
+                                msg.append(bad, start // t.CHUNK)
                             self.assertEqual(msg.payload, payload[:start])
-                        self.assertEqual(msg.append(valid), start + len(piece) == size)
+                        self.assertEqual(msg.append(valid, start // t.CHUNK), start + len(piece) == size)
                     with self.assertRaises(ValueError):
-                        msg.append(valid)
+                        msg.append(valid, start // t.CHUNK)
                     self.assertEqual(msg.payload, payload)
 
     def test_aead_mutations(self):
@@ -137,3 +137,29 @@ class ParserFuzzTests(unittest.TestCase):
                     self.assertEqual(rx.open(authentic), clear)
                     with self.assertRaises(ValueError):
                         rx.open(authentic)
+
+    def test_window_reordering_and_ack_snapshot_oracle(self):
+        for seed in SEEDS:
+            rng = random.Random(seed)
+            mid = rng.randbytes(16)
+            payload = rng.randbytes(t.CHUNK * 80 + 37)
+            pieces = [payload[i:i + t.CHUNK] for i in range(0, len(payload), t.CHUNK)]
+            message = t.Message()
+            saved = set()
+            base = 0
+            while len(saved) < len(pieces):
+                candidates = [i for i in range(base, min(base + 16, len(pieces))) if i not in saved]
+                i = 0 if not saved else rng.choice(candidates)
+                packet = t.DATA + t.DATA_FIELDS.pack(mid, i * t.CHUNK, len(payload)) + pieces[i]
+                complete = message.append(packet, i)
+                saved.add(i)
+                while base in saved:
+                    base += 1
+                self.assertEqual(complete, base == len(pieces))
+                self.assertEqual(message.payload, payload[:base * t.CHUNK])
+                if not complete:
+                    _, first, mask = t.ACK_FIELDS.unpack(message.ack()[1:])
+                    self.assertEqual(first, base)
+                    self.assertEqual(first + mask.bit_count(), len(saved))
+                    self.assertEqual({base + k for k in range(16) if mask & (1 << k)},
+                                     {j for j in saved if j >= base})

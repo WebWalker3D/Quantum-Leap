@@ -9,7 +9,7 @@ Each milestone needs explicit evidence before its claim enters the README.
 - Model transcript agreement, replay, role confusion, state exhaustion, and
   overlapping/repeated sessions. Analyze forward-secrecy assumptions explicitly.
 - Sustain fuzzing of wire parsing, bounds and authenticated transitions. Extend the
-  v2 adversarial regressions and public project vectors with externally authored
+  v3 adversarial regressions and public project vectors with externally authored
   traces, concurrency models and longer campaigns.
 - Extend the existing Rust/Python interoperability checks with an independently
   developed implementation and externally authored vectors, to reveal shared
@@ -20,10 +20,11 @@ fixes, interoperable transcripts, and sustained fuzzing results.
 
 ## 2. A transport suitable for sustained WAN traffic
 
-The v2 stop-and-wait sender is intentionally simple and latency-limited.
-Replace it with a bounded flight window, selective acknowledgments, accurate
-round-trip-time estimation, loss recovery, and a reviewed paced congestion
-controller. Receiver credit must be separate from network congestion state.
+V3 implements a 16-position window, selective acknowledgements, RTT estimation,
+pacing and timeout congestion response. It remains a small bounded-message
+profile. Evaluate larger receiver credit separately from network congestion
+state, improve loss recovery only with reviewed rules, and assess the fixed
+RTO/progress limits and lack of PMTU discovery under realistic conditions.
 
 Compare goodput, latency, CPU, memory, and fairness against current TCP and
 QUIC under equal link conditions, with loss, jitter, reordering, bottleneck
@@ -99,7 +100,7 @@ gateway or alter host firewall configuration.
 
 ## Project decisions still reserved to the owner
 
-- License selection and public project governance.
+- Public project governance; the current license is CPAL-1.0.
 - Whether the primary goal is messages, bulk objects, interactive applications,
   or a general transport; benchmarks and API choices depend on that goal.
 - Whether future versions may use compatibility fallbacks beyond UDP/IP.

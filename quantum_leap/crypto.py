@@ -16,14 +16,15 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Internal single-owner handshake and traffic state for wire version 2."""
+"""Internal single-owner handshake and traffic state for wire version 3."""
 from functools import wraps
 import hashlib
 import hmac
 import os
+import re
 import threading
 
-from cryptography.exceptions import InvalidTag
+from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey, MLKEM768PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -34,9 +35,25 @@ from . import wire as w
 LIMIT = 1 << 20
 RECORDS_PER_EPOCH = 1024
 FAILED_TAG_LIMIT = 1024
-PREFIX = b"QLP2/"
+PREFIX = b"QLP3/"
 SIGN_C = PREFIX + b"client signature\0"
 SIGN_S = PREFIX + b"server signature\0"
+
+
+DEFAULT_SERVICE = "quantum-leap/file/v3"
+
+
+def service_id(label):
+    if type(label) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9._/-]{0,63}", label):
+        raise ValueError("invalid service label")
+    return hashlib.sha256(PREFIX + b"service\0" + label.encode("ascii")).digest()
+
+
+_DEFAULT_ID = service_id(DEFAULT_SERVICE)
+
+
+class ProviderError(RuntimeError):
+    """A local cryptographic provider failed. The original exception is the cause."""
 
 
 class SecurityLimitError(RuntimeError):
@@ -48,16 +65,51 @@ class ProtocolError(RuntimeError):
 
 
 class _Owned:
-    __slots__ = ("__pid", "__thread", "_operation_lock")
+    __slots__ = ("__lineage", "__failed_provider", "_operation_lock")
 
-    def __init__(self):
-        self.__pid = os.getpid()
-        self.__thread = threading.current_thread()
+    def __init__(self, parent=None):
+        self.__lineage = ((os.getpid(), threading.current_thread()) if parent is None
+                          else parent.__lineage)
+        self.__failed_provider = False
+        self._check_owner()
         self._operation_lock = threading.Lock()
 
     def _check_owner(self):
-        if os.getpid() != self.__pid or threading.current_thread() is not self.__thread:
+        pid, thread = self.__lineage
+        if os.getpid() != pid or threading.current_thread() is not thread:
             raise RuntimeError("session belongs to a different process or thread")
+        if self.__failed_provider:
+            raise SecurityLimitError("session closed after local provider failure")
+
+    def _provider(self, operation, *args, invalid=()):
+        self._check_owner()
+        try:
+            result = operation(*args)
+        except invalid:
+            self._check_owner()
+            raise
+        except Exception as exc:
+            self.__failed_provider = True
+            raise ProviderError(f"local cryptographic provider failed: {exc}") from exc
+        self._check_owner()
+        return result
+
+    def _pin(self, key):
+        raw = self._provider(key.public_bytes_raw)
+        if type(raw) is not bytes or len(raw) != 1952:
+            raise ValueError("ML-DSA-65 requires a 1952-byte public key")
+        return self._provider(digest, raw)
+
+    def _sign(self, identity, message):
+        signature = self._provider(identity.sign, message)
+        if type(signature) is not bytes or len(signature) != 3309:
+            raise ProviderError("ML-DSA-65 signer returned an invalid signature encoding")
+        return signature
+
+    def _distinct(self, identity, peer):
+        own_pin = self._pin(self._provider(identity.public_key))
+        if hmac.compare_digest(own_pin, self._pin(peer)):
+            raise ValueError("local identity and peer pin must differ")
 
     def __copy__(self):
         raise TypeError("session cannot be copied")
@@ -76,7 +128,9 @@ def _exclusive(method):
         if not owner._operation_lock.acquire(blocking=False):
             raise RuntimeError("session operation already in progress")
         try:
-            return method(owner, *args, **kwargs)
+            result = method(owner, *args, **kwargs)
+            owner._check_owner()
+            return result
         finally:
             owner._operation_lock.release()
     return call
@@ -87,17 +141,26 @@ def digest(data):
 
 
 def pin(key):
-    return digest(key.public_bytes_raw())
+    return _Owned()._pin(key)
 
 
 def distinct_pins(identity, peer):
-    if hmac.compare_digest(pin(identity.public_key()), pin(peer)):
-        raise ValueError("local identity and peer pin must differ")
+    _Owned()._distinct(identity, peer)
 
 
 def derive(shared, salt, label, length):
     return HKDF(algorithm=hashes.SHA384(), length=length, salt=salt,
                 info=PREFIX + label).derive(shared)
+
+
+def _check_kem_encoding(encoded):
+    # FIPS 203 encapsulation-key check. The last 32 bytes are the public seed.
+    # Each three-byte group encodes two little-endian 12-bit coefficients.
+    # After this check, a provider import failure on these bytes is local.
+    for i in range(0, 1152, 3):
+        a, b, c = encoded[i:i + 3]
+        if (a | (b & 15) << 8) >= 3329 or (b >> 4 | c << 4) >= 3329:
+            raise ValueError("noncanonical ML-KEM public key")
 
 
 def _transcript(sid, offer, core):
@@ -118,48 +181,58 @@ def _auth_aead(shared, th):
     return AESGCM(derive(shared, th, b"client authentication", 32))
 
 
-def _records(sid, shared, th, sf, auth, server):
-    final = digest(th + sf + auth)
-    client_root = derive(shared, final, b"client traffic secret", 48)
-    server_root = derive(shared, final, b"server traffic secret", 48)
+def _records(sid, shared, th, sf, auth, server, parent):
+    final = parent._provider(digest, th + sf + auth)
+    client_root = parent._provider(derive, shared, final, b"client traffic secret", 48)
+    server_root = parent._provider(derive, shared, final, b"server traffic secret", 48)
     if server:
-        return _Records(sid, server_root, client_root)
-    return _Records(sid, client_root, server_root)
+        return _Records(sid, server_root, client_root, parent)
+    return _Records(sid, client_root, server_root, parent)
 
 
 class _ClientOffer(_Owned):
     __slots__ = ("__identity", "__peer", "__sid", "__ephemeral", "hello")
 
-    def __init__(self, identity, peer, sid, cookie, carrier):
+    def __init__(self, identity, peer, sid, cookie, carrier, service_id=_DEFAULT_ID):
         super().__init__()
-        distinct_pins(identity, peer)
+        if type(service_id) is not bytes or len(service_id) != 32:
+            raise ValueError("service ID must be 32 bytes")
+        self._distinct(identity, peer)
         w.header(w.INIT, sid)
-        if len(cookie) != 40 or carrier not in (1, 2, 3):
+        if type(cookie) is not bytes or len(cookie) != 40 or carrier not in (1, 2, 3):
             raise ValueError("invalid cookie or carrier")
         self.__identity, self.__peer, self.__sid = identity, peer, sid
-        self.__ephemeral = MLKEM768PrivateKey.generate()
-        self.hello = cookie + bytes([carrier]) + os.urandom(32) + self.__ephemeral.public_key().public_bytes_raw()
+        self.__ephemeral = self._provider(MLKEM768PrivateKey.generate)
+        public = self._provider(self.__ephemeral.public_key)
+        self.hello = (cookie + bytes([carrier]) + service_id + self._provider(os.urandom, 32)
+                      + self._provider(public.public_bytes_raw))
+        self._check_owner()
 
     @_exclusive
-    def authenticate(self, response):
+    def authenticate(self, response, before_verify=None):
         if self.__ephemeral is None:
             raise RuntimeError("client offer is spent")
         if type(response) is not bytes or len(response) != w.SERVER_SIZE:
             raise ValueError("invalid server hello length")
         core, signature, sf = response[:1120], response[1120:-48], response[-48:]
-        t0 = _transcript(self.__sid, self.hello, core)
-        server_pin = pin(self.__peer)
-        self.__peer.verify(signature, SIGN_S + t0 + server_pin)
-        shared = self.__ephemeral.decapsulate(core[32:])
-        th = digest(t0 + signature)
-        if not hmac.compare_digest(sf, _sf(shared, th)):
+        t0 = self._provider(_transcript, self.__sid, self.hello, core)
+        server_pin = self._pin(self.__peer)
+        signed = SIGN_S + t0 + server_pin
+        if before_verify is not None:
+            before_verify()
+        self._provider(self.__peer.verify, signature, signed, invalid=InvalidSignature)
+        shared = self._provider(self.__ephemeral.decapsulate, core[32:])
+        th = self._provider(digest, t0 + signature)
+        if not hmac.compare_digest(sf, self._provider(_sf, shared, th)):
             raise ValueError("incorrect server Finished")
         # Reserve the sole AUTH nonce before signing/encrypting or exposing traffic state.
         self.__ephemeral = None
-        csig = self.__identity.sign(SIGN_C + th + pin(self.__identity.public_key()) + server_pin)
-        proof = csig + _cf(shared, th, csig)
-        auth = _auth_aead(shared, th).encrypt(bytes(12), proof, w.header(w.AUTH, self.__sid) + th)
-        records = _records(self.__sid, shared, th, sf, auth, False)
+        own_pin = self._pin(self._provider(self.__identity.public_key))
+        csig = self._sign(self.__identity, SIGN_C + th + own_pin + server_pin)
+        proof = csig + self._provider(_cf, shared, th, csig)
+        cipher = self._provider(_auth_aead, shared, th)
+        auth = self._provider(cipher.encrypt, bytes(12), proof, w.header(w.AUTH, self.__sid) + th)
+        records = _records(self.__sid, shared, th, sf, auth, False, self)
         return auth, _AwaitEstablished(records)
 
 
@@ -167,7 +240,7 @@ class _AwaitEstablished(_Owned):
     __slots__ = ("__records",)
 
     def __init__(self, records):
-        super().__init__()
+        super().__init__(records)
         self.__records = records
 
     @_exclusive
@@ -186,23 +259,31 @@ class _PendingAuth(_Owned):
     __slots__ = ("__sid", "__shared", "__th", "__sf", "__peer", "__server_pin",
                  "__failed", "__checked", "response")
 
-    def __init__(self, identity, peer, sid, hello, cookie, carrier):
+    def __init__(self, identity, peer, sid, hello, cookie, carrier, service_id=_DEFAULT_ID):
         super().__init__()
-        distinct_pins(identity, peer)
-        if (type(hello) is not bytes or len(hello) != w.INIT_SIZE or len(cookie) != 40
+        if type(service_id) is not bytes or len(service_id) != 32:
+            raise ValueError("service ID must be 32 bytes")
+        w.header(w.INIT, sid)
+        if (type(hello) is not bytes or len(hello) != w.INIT_SIZE
+                or type(cookie) is not bytes or len(cookie) != 40
                 or not hmac.compare_digest(hello[:40], cookie) or hello[40] != carrier
-                or carrier not in (1, 2, 3)):
+                or carrier not in (1, 2, 3) or not hmac.compare_digest(hello[41:73], service_id)):
             raise ValueError("invalid client offer")
-        self.__sid, self.__peer, self.__server_pin = sid, peer, pin(identity.public_key())
-        ephemeral = MLKEM768PublicKey.from_public_bytes(hello[73:])
-        self.__shared, ciphertext = ephemeral.encapsulate()
-        core = os.urandom(32) + ciphertext
-        t0 = _transcript(sid, hello, core)
-        signature = identity.sign(SIGN_S + t0 + self.__server_pin)
-        self.__th = digest(t0 + signature)
-        self.__sf = _sf(self.__shared, self.__th)
+        self._distinct(identity, peer)
+        self.__sid, self.__peer = sid, peer
+        self.__server_pin = self._pin(self._provider(identity.public_key))
+        encoded = hello[105:]
+        _check_kem_encoding(encoded)
+        ephemeral = self._provider(MLKEM768PublicKey.from_public_bytes, encoded)
+        self.__shared, ciphertext = self._provider(ephemeral.encapsulate)
+        core = self._provider(os.urandom, 32) + ciphertext
+        t0 = self._provider(_transcript, sid, hello, core)
+        signature = self._sign(identity, SIGN_S + t0 + self.__server_pin)
+        self.__th = self._provider(digest, t0 + signature)
+        self.__sf = self._provider(_sf, self.__shared, self.__th)
         self.response = core + signature + self.__sf
         self.__failed, self.__checked = 0, None
+        self._check_owner()
 
     @_exclusive
     def activate(self, auth, allow_verify):
@@ -212,8 +293,9 @@ class _PendingAuth(_Owned):
             raise ValueError("invalid AUTH length")
         if self.__checked is None:
             try:
-                proof = _auth_aead(self.__shared, self.__th).decrypt(
-                    bytes(12), auth, w.header(w.AUTH, self.__sid) + self.__th)
+                cipher = self._provider(_auth_aead, self.__shared, self.__th)
+                proof = self._provider(cipher.decrypt, bytes(12), auth,
+                                       w.header(w.AUTH, self.__sid) + self.__th, invalid=InvalidTag)
             except InvalidTag:
                 self.__failed += 1
                 if self.__failed >= 4:
@@ -221,7 +303,7 @@ class _PendingAuth(_Owned):
                     raise SecurityLimitError("AUTH tag check limit reached") from None
                 raise
             csig = proof[:-48]
-            if not hmac.compare_digest(proof[-48:], _cf(self.__shared, self.__th, csig)):
+            if not hmac.compare_digest(proof[-48:], self._provider(_cf, self.__shared, self.__th, csig)):
                 self.__shared = None
                 raise ProtocolError("invalid client Finished")
             self.__checked = auth, csig
@@ -231,17 +313,26 @@ class _PendingAuth(_Owned):
         if not allow_verify():
             return None
         shared, self.__shared, self.__checked = self.__shared, None, None
-        self.__peer.verify(csig, SIGN_C + self.__th + pin(self.__peer) + self.__server_pin)
-        return _records(self.__sid, shared, self.__th, self.__sf, auth, True)
+        peer_pin = self._pin(self.__peer)
+        self._provider(self.__peer.verify, csig, SIGN_C + self.__th + peer_pin + self.__server_pin,
+                       invalid=InvalidSignature)
+        return _records(self.__sid, shared, self.__th, self.__sf, auth, True, self)
+
+
+class _Material:
+    __slots__ = ("cipher", "prefix")
+
+    def __init__(self, raw):
+        self.cipher, self.prefix = AESGCM(raw[:32]), raw[32:]
 
 
 class _Epoch:
-    __slots__ = ("number", "_root", "cipher", "prefix")
+    __slots__ = ("number", "_root", "material")
 
     def __init__(self, number, root):
         self.number, self._root = number, root
         material = derive(root, number.to_bytes(8, "big"), b"aead key and iv", 36)
-        self.cipher, self.prefix = AESGCM(material[:32]), material[32:]
+        self.material = _Material(material)
 
     def successor(self):
         n = self.number + 1
@@ -249,15 +340,17 @@ class _Epoch:
 
 
 class _Records(_Owned):
-    __slots__ = ("__sid", "__tx", "__rx", "__speculative", "__next", "__highest", "__failed")
+    __slots__ = ("__sid", "__tx", "__rx", "__speculative", "__next", "__highest", "__failed",
+                 "__previous", "__bitmap")
 
-    def __init__(self, sid, tx, rx):
-        super().__init__()
+    def __init__(self, sid, tx, rx, parent=None):
+        super().__init__(parent)
         w.header(w.RECORD, sid)
         self.__sid = sid
-        self.__tx, self.__rx = _Epoch(0, tx), _Epoch(0, rx)
+        self.__tx, self.__rx = self._provider(_Epoch, 0, tx), self._provider(_Epoch, 0, rx)
         self.__next, self.__highest, self.__failed = 0, -1, 0
-        self.__speculative = None
+        self.__speculative = self.__previous = None
+        self.__bitmap = 0
 
     @_exclusive
     def seal(self, plaintext):
@@ -275,8 +368,9 @@ class _Records(_Owned):
         self.__next += 1
         try:
             if seq // RECORDS_PER_EPOCH != self.__tx.number:
-                self.__tx = self.__tx.successor()
-            return aad + self.__tx.cipher.encrypt(self.__tx.prefix + number, plaintext, aad)
+                self.__tx = self._provider(self.__tx.successor)
+            material = self.__tx.material
+            return aad + self._provider(material.cipher.encrypt, material.prefix + number, plaintext, aad)
         except BaseException:
             self.__tx = None
             raise
@@ -292,25 +386,38 @@ class _Records(_Owned):
             raise ValueError("invalid record")
         number = body[:8]
         seq = int.from_bytes(number, "big")
-        if not self.__highest < seq < LIMIT:
+        behind = self.__highest - seq
+        if seq >= LIMIT or behind >= 64 or (behind >= 0 and self.__bitmap & (1 << behind)):
             raise ValueError("replayed or out-of-range record")
         epoch = seq // RECORDS_PER_EPOCH
-        candidate = self.__rx
-        if epoch != candidate.number:
-            if epoch != candidate.number + 1:
-                raise ValueError("invalid traffic epoch")
+        if epoch == self.__rx.number:
+            material = self.__rx.material
+        elif epoch == self.__rx.number + 1:
             if self.__speculative is None:
-                self.__speculative = candidate.successor()
-            candidate = self.__speculative
+                self.__speculative = self._provider(self.__rx.successor)
+            material = self.__speculative.material
+        elif epoch + 1 == self.__rx.number and self.__previous is not None:
+            material = self.__previous
+        else:
+            raise ValueError("invalid traffic epoch")
         try:
-            clear = candidate.cipher.decrypt(candidate.prefix + number, body[8:], data[:w.HEADER.size + 8])
+            clear = self._provider(material.cipher.decrypt, material.prefix + number, body[8:],
+                                   data[:w.HEADER.size + 8], invalid=InvalidTag)
         except InvalidTag:
             self.__failed += 1
             if self.__failed >= FAILED_TAG_LIMIT:
-                self.__rx = self.__tx = self.__speculative = None
+                self.__rx = self.__tx = self.__speculative = self.__previous = None
                 raise SecurityLimitError("record tag check limit reached") from None
             raise
-        if candidate is self.__speculative:
-            self.__speculative = None
-        self.__rx, self.__highest = candidate, seq
+        if epoch > self.__rx.number:
+            self.__previous = self.__rx.material
+            self.__rx, self.__speculative = self.__speculative, None
+        if behind >= 0:
+            self.__bitmap |= 1 << behind
+        else:
+            self.__bitmap = (1 if behind <= -64 else
+                             (self.__bitmap << -behind | 1) & ((1 << 64) - 1))
+            self.__highest = seq
+            if seq % RECORDS_PER_EPOCH >= 63:
+                self.__previous = None
         return clear

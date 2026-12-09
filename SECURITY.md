@@ -1,10 +1,10 @@
-# Quantum Leap v2 security model
+# Quantum Leap v3 security model
 
-Quantum Leap is experimental. Its primitives are standardized, but QLP2's
+Quantum Leap is experimental. Its primitives are standardized, but QLP3's
 composition, state machines and implementations are new. Internal review,
 regression tests and short fuzz campaigns are not an independent external audit
 or proof that every vulnerability has been found. The exact implemented profile
-is in [PROTOCOL_V2.md](docs/PROTOCOL_V2.md); actual evidence belongs in
+is in [PROTOCOL_V3.md](docs/PROTOCOL_V3.md); actual evidence belongs in
 [VALIDATION.md](docs/VALIDATION.md).
 
 ## Threat and trust boundary
@@ -23,7 +23,7 @@ application content; the protocol authenticates origin, not content safety.
 | Peer impersonation / network MITM | Mutually pinned ML-DSA signatures and transcript/key confirmation; initial pin authenticity is external |
 | Future quantum attack on RSA-style public keys | ML-KEM-768 and ML-DSA-65 are used instead; resistance is based on current assumptions, not a guarantee against every future discovery |
 | Record modification/injection | Full 128-bit AEAD tags; fail before application processing |
-| Replay/session hijacking | Random SID, authenticated transcript, monotonic records and single-use activation |
+| Replay/session hijacking | Random SID, authenticated transcript, windowed replay protection and single-use activation |
 | Clear client identity proof | Client signs only after pinned server verification, and sends the proof encrypted |
 | Admission exhaustion | Cookies, finite candidate table, global/per-IP work limits and hard expirations; reachable distributed sources can exhaust them |
 | Endpoint malware or live-process compromise | No inherent protection |
@@ -35,14 +35,14 @@ application content; the protocol authenticates origin, not content safety.
 
 After a small return-path exchange, an unsigned INIT carries a fresh ephemeral
 ML-KEM key and nonce. It contains no stable client pin hash or signature. The
-server validates the carrier and cookie, then spends bounded work to encapsulate
+server validates the carrier, service and cookie, then spends bounded work to encapsulate
 and sign the transcript. The client verifies its pinned server signature and
 Finished before producing its own proof. Client AUTH contains its signature and
 Finished encrypted under a distinct single-use handshake key. The server still
 checks the expected client signature: possession of an initiator's own handshake
 secret or a valid AUTH tag is not client authentication.
 
-Role labels, canonical headers, exact lengths, SID, selected carrier, both
+Role labels, canonical headers, exact lengths, SID, selected carrier and service, both
 nonces and KEM material bind the exchange. The encrypted client signature binds
 ordered client/server identities. No negotiation or fallback can silently remove
 authentication, change a suite, adopt an unknown pin, or switch carriers. The
@@ -66,14 +66,20 @@ or poisons the owner, never rolls it back.
 
 Rust record/pending state is private and non-Clone. Python prevents ordinary
 copy, deepcopy, serialization, use by another thread and inherited use after
-fork. Those controls prevent supported-programming mistakes. They are not a
+fork. Successor state carries original ownership and checks it after provider
+callbacks. Quiesce transfers before fork or immediately exec/exit the child; the
+guards cannot interrupt a native provider mid-call. Those controls prevent
+supported-programming mistakes. They are not a
 boundary against malicious code already in the interpreter, arbitrary memory
 writes, VM snapshots or complete state cloning.
 
 Every direction has its own update root and global sequence. The sequence never
 resets across epochs; an epoch permits 1024 fresh records and the whole direction
 permits at most 2^20. Authentication precedes receive epoch/replay-state commit.
-Only the current or immediately following epoch may be tried. A lifetime cap of
+A 64-position replay bitmap permits unseen delayed records. The current or
+immediately following epoch may be tried, with previous AES material retained
+only while that epoch intersects the bitmap. The previous update root is not
+retained. A lifetime cap of
 1024 actual failed record-tag checks terminates the state; valid traffic and
 updates do not replenish that budget. Syntax/replay rejections that never invoke
 AEAD do not spend it. This deliberately permits an on-path attacker to end a
@@ -90,7 +96,8 @@ alone cannot heal a compromise.
 Fresh client KEM state and responder encapsulation support forward secrecy with
 respect to later theft of a long-term signing seed, conditional on correctly
 erasing ephemeral/shared/traffic secrets. Rust zeroizes owned secret buffers and
-uses dependency zeroization features. Stack/compiler/backend copies, crash dumps,
+uses dependency zeroization features. The locked GHASH/POLYVAL backend has incomplete drop erasure.
+Stack/compiler/backend copies, crash dumps,
 swap and hardware behavior require separate assessment. Python cannot guarantee
 erasure of immutable bytes or native backend copies. Neither implementation
 claims post-compromise security or proven constant-time behavior of its full stack.
@@ -123,7 +130,7 @@ Raw protocol253/254 and UDP each require an allowed path. No router firmware
 change is needed for an already-forwardable IP packet, but the protocol cannot
 compel a firewall/NAT to forward it. Native sockets require local capability.
 The clear outer routing header cannot be encrypted away while expecting unchanged
-routers to route it. Fixed framing assumes the path can carry a 1200-byte QLP2
+routers to route it. Fixed framing assumes the path can carry a 1200-byte QLP3
 payload; no automatic PMTU recovery is implemented.
 
 ## Delivery and local files
@@ -157,9 +164,27 @@ seed; effective-UID or root ownership is required. Default ACL inheritance can a
 modes still cap access. POSIX modes do not establish Windows ACL guarantees. Seed files are unencrypted at rest. Locally
 printed plaintext digests can reveal known/guessable content to a log reader.
 
+## Service, callback and uncertainty boundaries
+
+The signed transcript binds a canonical configured service ID. This prevents
+accidental cross-service acceptance when applications deliberately choose distinct
+labels under reused identity keys. It does not create an authorization database,
+hide service names, protect existing SSH/database listeners, or revoke stolen keys.
+
+A Python callback must execute synchronously and return exactly `None`; known
+coroutine/generator functions are rejected before I/O and deferred results never
+receive a receipt. An arbitrary callback may already have performed a side effect
+before raising or returning a wrong value. Receiver errors cannot imply rollback.
+Sender `unconfirmed` is deliberately conservative from the first DATA carrier-send
+invocation. Reconcile such outcomes before repeating external effects.
+
+Client proof verification is bounded to 16 dispatches across all pre-DATA attempts.
+Cached invalid proofs cost no new signature check. An attacker able to supply
+traffic to a live path can still force failure or expend the finite budgets.
+
 ## Evidence and disclosure
 
-[The v1 audit reports](docs/audits/V2_REMEDIATION.md) distinguish remote
+[The V2 audit reports](docs/audits/V3_REMEDIATION.md) distinguish remote
 availability problems, low-level API misuse hazards, local filesystem races,
 privacy limitations and documented transport constraints. No reviewed finding
 established a break of ML-KEM/ML-DSA or an unauthenticated plaintext-delivery bypass.

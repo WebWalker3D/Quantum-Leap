@@ -73,6 +73,45 @@ class SafeFiles(TestCase):
             with self.assertRaises(PermissionError):
                 files.write_new(self.directory / "other", b"")
 
+    def test_public_pin_integrity_policy_is_separate_from_payload_reads(self):
+        self.output.write_bytes(b"public pin")
+        for mode in (0o644, 0o600, 0o444):
+            self.output.chmod(mode)
+            self.assertEqual(files.read_pin(self.output, 10), b"public pin")
+        for mode in (0o664, 0o646, 0o622, 0o777):
+            self.output.chmod(mode)
+            with self.subTest(mode=mode), self.assertRaises(PermissionError):
+                files.read_pin(self.output, 10)
+            self.assertEqual(files.read_regular(self.output, 10), b"public pin")
+        metadata = SimpleNamespace(st_uid=12345, st_size=10, st_mode=stat.S_IFREG | 0o644)
+        with patch.object(os, "fstat", return_value=metadata):
+            for caller in (0, 12346):
+                with patch.object(os, "geteuid", return_value=caller), self.assertRaises(PermissionError):
+                    files.read_pin(self.output, 10)
+            with patch.object(os, "geteuid", return_value=12345):
+                self.assertEqual(files.read_pin(self.output, 10), b"public pin")
+            metadata.st_uid = 0
+            with patch.object(os, "geteuid", return_value=12346):
+                self.assertEqual(files.read_pin(self.output, 10), b"public pin")
+
+    def test_raw_output_spelling_cannot_create_a_directory_named_file(self):
+        for suffix in ("/", "/.", "/.."):
+            path = str(self.directory / "absent") + suffix
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                files.write_new(path, b"not published")
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_cli_preserves_raw_path_spelling_before_key_publication(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from quantum_leap import cli
+        for suffix in ("/", "/.", "/.."):
+            private = str(self.directory / "private")
+            public = str(self.directory / "public") + suffix
+            with self.subTest(suffix=suffix), redirect_stderr(StringIO()):
+                self.assertEqual(cli.main(["keygen", "--private", private, "--public", public]), 1)
+            self.assertEqual(list(self.directory.iterdir()), [])
+
     def test_reads_inspect_open_descriptor_and_enforce_actual_read_bound(self):
         self.output.write_bytes(b"original")
         inspect_fd = os.fstat
@@ -127,8 +166,19 @@ class SafeFiles(TestCase):
         self.assertEqual(self.output.read_bytes(), b"x")
         alias = self.directory / "alias"
         alias.symlink_to(self.directory)
-        with self.assertRaises(OSError):
-            files.write_new(alias / "new", b"no")
+        for dots in ("", "/.", "/./.", "//.//."):
+            with self.subTest(dots=dots), self.assertRaises(OSError):
+                files.write_new(str(alias) + dots + "/new", b"no")
+        self.assertFalse((self.directory / "new").exists())
+
+    def test_parent_dots_preserve_kernel_parent_traversal(self):
+        nested = self.directory / "real" / "child"
+        nested.mkdir(parents=True)
+        alias = self.directory / "alias"
+        alias.symlink_to(nested)
+        files.write_new(str(alias) + "/../././new", b"written")
+        self.assertEqual((nested.parent / "new").read_bytes(), b"written")
+        self.assertFalse((self.directory / "new").exists())
 
     def test_private_staging_modes_and_complete_only_visibility(self):
         started, resume = Event(), Event()

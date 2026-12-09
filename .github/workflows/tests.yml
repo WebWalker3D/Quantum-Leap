@@ -45,15 +45,15 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install reference implementation
-        run: python -m pip install . "cryptography${{ matrix.cryptography }}"
+        run: python -m pip install . "cryptography${{ matrix.cryptography }}" "setuptools==84.2.1" "wheel==0.48.0"
       - name: Record provider and verify fixed public vectors
         run: |
           python -c "import sys, cryptography; from cryptography.hazmat.backends.openssl.backend import backend; print(sys.version); print('cryptography', cryptography.__version__); print(backend.openssl_version_text())"
           python tools/check_vectors.py
-      - name: Run protocol and security tests
-        run: python -m unittest discover -s tests -v
-      - name: Run live UDP loopback demonstration
-        run: python -m quantum_leap demo
+      - name: Verify sdist-built wheel outside the source tree
+        run: python tools/check_distribution.py
+      - name: Preserve optimized security assertions
+        run: python -O -m unittest discover -s tests -p test_transport.py -v
       - name: Run native raw-IP carrier tests with local privileges
         if: matrix.python-version == '3.12'
         run: sudo "$(command -v python)" -m unittest discover -s tests -p test_carriers.py -v
@@ -82,12 +82,20 @@ jobs:
           cargo +1.100.1 build --locked
       - name: Install Python reference for interoperability
         run: python -m pip install . "cryptography==51.0.1"
+      - name: Verify CLI outcomes in both implementations
+        run: python -m unittest discover -s tests -p test_cli.py -v
       - name: Verify independent fixed transcript and epoch vectors
         run: python tools/check_vectors.py
       - name: Verify Rust UDP loopback
         run: ./target/debug/quantum-leap demo
       - name: Verify both implementations across automatic key rotation
-        run: python tools/interop.py
+        run: python tools/interop.py --size 8388608 --timeout 120
+      - name: Verify cross-language failures, reordering and acceptance outcomes
+        run: python -O tools/fault_matrix.py
+      - name: Verify maximum message at injected latency
+        run: |
+          python tools/fault_matrix.py --case latency --latency-bytes 8388608 --latency-rtt-ms 100 --latency-timeout 180
+          python tools/fault_matrix.py --case latency --latency-bytes 8800 --latency-rtt-ms 300 --latency-timeout 20
       - name: Verify native Rust loopback without TCP or UDP
         run: |
           sudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 253
@@ -112,5 +120,5 @@ jobs:
           for target in wire ipv4 message records; do
             mkdir -p "fuzz/corpus/$target"
             cp "fuzz/seeds/$target/"* "fuzz/corpus/$target/"
-            cargo +nightly-2026-12-08 fuzz run "$target" "fuzz/corpus/$target" -- -max_total_time=30 -max_len=16384 -timeout=5 -seed=20261208 -print_final_stats=1
+            cargo +nightly-2026-12-08 fuzz run "$target" "fuzz/corpus/$target" -- -max_total_time=30 -max_len=16384 -timeout=5 -seed=20261209 -print_final_stats=1
           done

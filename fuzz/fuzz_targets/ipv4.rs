@@ -21,6 +21,22 @@ use libfuzzer_sys::fuzz_target;
 use quantum_leap::{carrier::decode_ipv4, wire::parse};
 fuzz_target!(|data: &[u8]| {
     for proto in [253, 254] {
+        // A positive witness prevents an always-reject parser from vacuously
+        // satisfying only the conditional mutation checks below.
+        let mut payload = b"QLP3\x03\x01\x01".to_vec();
+        payload.extend_from_slice(&[0; 56]); // SID[16] and PROBE body[40].
+        let mut witness = vec![0u8; 24];
+        witness[0] = 0x46; // IPv4 with four bytes of options.
+        witness[9] = proto;
+        witness[6] = 0x40; // DF is allowed.
+        witness[12..16].copy_from_slice(&[127, 0, 0, 2]);
+        witness[16..20].copy_from_slice(&[127, 0, 0, 1]);
+        witness.extend_from_slice(&payload);
+        let total = (witness.len() as u16).to_be_bytes();
+        witness[2..4].copy_from_slice(&total);
+        let (source, body) = decode_ipv4(&witness, proto).expect("positive IPv4 witness");
+        assert_eq!(source.ip().octets(), [127, 0, 0, 2]);
+        assert_eq!(body, payload);
         if let Ok((src, body)) = decode_ipv4(data, proto) {
             assert_eq!(src.port(), 0);
             assert_eq!(data[9], proto);

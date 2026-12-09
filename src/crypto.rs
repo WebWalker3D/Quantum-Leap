@@ -31,7 +31,7 @@ use ml_kem::{
     DecapsulationKey, EncapsulationKey, MlKem768,
     kem::{Decapsulate, Generate},
 };
-use sha2::{Digest, Sha384};
+use sha2::{Digest, Sha256, Sha384};
 use std::io;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -43,6 +43,28 @@ type Material = Zeroizing<[u8; 36]>;
 pub(crate) type Finished = [u8; 48];
 const LIMIT: u64 = 1 << 20;
 const EPOCH: u64 = 1024;
+
+pub const DEFAULT_SERVICE: &str = "quantum-leap/file/v3";
+
+pub fn service_id(label: &str) -> io::Result<[u8; 32]> {
+    let alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let bytes = label.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 64
+        || !alnum(bytes[0])
+        || !bytes.iter().all(|&c| alnum(c) || b"._/-".contains(&c))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid service label",
+        ));
+    }
+    Ok(Sha256::new()
+        .chain_update(b"QLP3/service\0")
+        .chain_update(bytes)
+        .finalize()
+        .into())
+}
 
 pub fn identity(seed: &[u8]) -> io::Result<Identity> {
     use ml_dsa::KeyInit;
@@ -107,7 +129,7 @@ fn transcript(sid: &Sid, hello: &[u8], server_core: &[u8]) -> Finished {
 }
 
 type Root = Zeroizing<[u8; 48]>;
-const AUTH_SIGN: &[u8] = b"QLP2/client signature\0";
+const AUTH_SIGN: &[u8] = b"QLP3/client signature\0";
 
 pub(crate) fn distinct(me: &Identity, peer: &Pin) -> io::Result<()> {
     if equal(&public_key(me), &peer.to_bytes()) {
@@ -127,8 +149,8 @@ impl Handshake {
     fn new(sid: Sid, secret: &[u8], t0: &Finished, sig: &[u8]) -> Self {
         let th = digest(&[t0, sig]);
         let sf = mac(
-            derive::<48>(secret, &th, b"QLP2/server finished").as_ref(),
-            &[b"QLP2/SF\0", &th],
+            derive::<48>(secret, &th, b"QLP3/server finished").as_ref(),
+            &[b"QLP3/SF\0", &th],
         );
         Self {
             sid,
@@ -139,8 +161,8 @@ impl Handshake {
     }
     fn client_finished(&self, sig: &[u8]) -> Finished {
         mac(
-            derive::<48>(self.secret.as_ref(), &self.th, b"QLP2/client finished").as_ref(),
-            &[b"QLP2/CF\0", &self.th, sig],
+            derive::<48>(self.secret.as_ref(), &self.th, b"QLP3/client finished").as_ref(),
+            &[b"QLP3/CF\0", &self.th, sig],
         )
     }
     fn auth_key(&self) -> Aes256Gcm {
@@ -148,7 +170,7 @@ impl Handshake {
             derive::<32>(
                 self.secret.as_ref(),
                 &self.th,
-                b"QLP2/client authentication",
+                b"QLP3/client authentication",
             )
             .as_ref(),
         )
@@ -162,12 +184,12 @@ impl Handshake {
         let c = derive(
             self.secret.as_ref(),
             &final_hash,
-            b"QLP2/client traffic secret",
+            b"QLP3/client traffic secret",
         );
         let s = derive(
             self.secret.as_ref(),
             &final_hash,
-            b"QLP2/server traffic secret",
+            b"QLP3/server traffic secret",
         );
         let (tx, rx) = if server { (s, c) } else { (c, s) };
         Records::new(self.sid, tx, rx)
@@ -176,7 +198,7 @@ impl Handshake {
 
 fn server_signed(t0: &Finished, server: &[u8]) -> Vec<u8> {
     [
-        b"QLP2/server signature\0".as_slice(),
+        b"QLP3/server signature\0".as_slice(),
         t0,
         &digest(&[server]),
     ]
@@ -195,13 +217,25 @@ impl ClientOffer {
     pub(crate) fn hello(&self) -> &[u8] {
         &self.hello
     }
+    #[cfg(test)]
     pub(crate) fn new(sid: Sid, proof: &[u8; 40], carrier: u8) -> io::Result<Self> {
-        let dk = Ephemeral::try_generate()
-            .map_err(|_| io::Error::other("ML-KEM entropy unavailable"))?;
+        Self::new_for_service(sid, proof, carrier, &service_id(DEFAULT_SERVICE)?)
+    }
+    pub(crate) fn new_for_service(
+        sid: Sid,
+        proof: &[u8; 40],
+        carrier: u8,
+        service_id: &[u8; 32],
+    ) -> io::Result<Self> {
+        if !(1..=3).contains(&carrier) {
+            return Err(invalid("invalid carrier"));
+        }
+        let dk = Ephemeral::try_generate().map_err(io::Error::other)?;
         let ek = dk.encapsulation_key();
         let hello = [
             proof.as_slice(),
             &[carrier],
+            service_id,
             &random::<32>()?,
             &ek.to_bytes(),
         ]
@@ -241,7 +275,7 @@ impl ClientOffer {
         drop(self.ephemeral.take());
         let csig = me
             .try_sign(&client_signed(&hs.th, &public_key(me), &server))
-            .map_err(|_| io::Error::other("client signing failed"))?
+            .map_err(io::Error::other)?
             .encode();
         let plain = Zeroizing::new([csig.as_slice(), &hs.client_finished(&csig)].concat());
         let auth = hs
@@ -253,7 +287,7 @@ impl ClientOffer {
                     aad: &hs.auth_aad(),
                 },
             )
-            .map_err(|_| io::Error::other("AUTH encryption failed"))?;
+            .map_err(io::Error::other)?;
         let rec = hs.records(&auth, false);
         Ok((auth, Provisional(Some(rec))))
     }
@@ -285,6 +319,7 @@ pub(crate) struct PendingAuth<'pin> {
     failures: u8,
 }
 
+#[cfg(test)]
 pub(crate) fn server_hello<'pin>(
     me: &Identity,
     peer: &'pin Pin,
@@ -293,17 +328,40 @@ pub(crate) fn server_hello<'pin>(
     carrier: u8,
     hello: &[u8],
 ) -> io::Result<(Vec<u8>, PendingAuth<'pin>)> {
-    if hello.len() != wire::CLIENT_SIZE || !equal(&hello[..40], proof) || hello[40] != carrier {
-        return Err(invalid("cookie or carrier mismatch"));
+    server_hello_for_service(
+        me,
+        peer,
+        sid,
+        proof,
+        carrier,
+        hello,
+        &service_id(DEFAULT_SERVICE)?,
+    )
+}
+
+pub(crate) fn server_hello_for_service<'pin>(
+    me: &Identity,
+    peer: &'pin Pin,
+    sid: Sid,
+    proof: &[u8; 40],
+    carrier: u8,
+    hello: &[u8],
+    service_id: &[u8; 32],
+) -> io::Result<(Vec<u8>, PendingAuth<'pin>)> {
+    if hello.len() != wire::CLIENT_SIZE
+        || !equal(&hello[..40], proof)
+        || !(1..=3).contains(&carrier)
+        || hello[40] != carrier
+        || !equal(&hello[41..73], service_id)
+    {
+        return Err(invalid("cookie, carrier or service mismatch"));
     }
     let ek =
-        EncapsulationKey::<MlKem768>::new(hello[73..].try_into().expect("KEM public key length"))
+        EncapsulationKey::<MlKem768>::new(hello[105..].try_into().expect("KEM public key length"))
             .map_err(|_| invalid("invalid ML-KEM public key"))?;
     // This is the provider's encapsulate_with_rng construction, using its
     // fallible OS randomness entry point so an unavailable RNG returns io::Error.
-    let coins = Zeroizing::new(
-        ml_kem::B32::try_generate().map_err(|_| io::Error::other("ML-KEM entropy unavailable"))?,
-    );
+    let coins = Zeroizing::new(ml_kem::B32::try_generate().map_err(io::Error::other)?);
     let (ct, ss) = ek.encapsulate_deterministic(&coins);
     drop(coins);
     let secret = Zeroizing::new(ss);
@@ -312,7 +370,7 @@ pub(crate) fn server_hello<'pin>(
     let server = public_key(me);
     let sig = me
         .try_sign(&server_signed(&t0, &server))
-        .map_err(|_| io::Error::other("server signing failed"))?
+        .map_err(io::Error::other)?
         .encode();
     let hs = Handshake::new(sid, &secret, &t0, &sig);
     let signed = client_signed(&hs.th, &peer.to_bytes(), &server);
@@ -343,9 +401,12 @@ pub(crate) enum AuthCheck {
     Retire,
     Proof(AuthProof),
 }
+const AUTH_FAILURE_LIMIT: u8 = 4;
+
 impl PendingAuth<'_> {
     pub(crate) fn check(&mut self, auth: &[u8]) -> AuthCheck {
-        if self.failures >= 4 || auth.len() != wire::AUTH_SIZE {
+        if self.failures >= AUTH_FAILURE_LIMIT || auth.len() != wire::AUTH_SIZE {
+            self.failures = AUTH_FAILURE_LIMIT;
             return AuthCheck::Retire;
         }
         let Ok(plain) = self.hs.auth_key().decrypt(
@@ -356,7 +417,7 @@ impl PendingAuth<'_> {
             },
         ) else {
             self.failures += 1;
-            return if self.failures == 4 {
+            return if self.failures == AUTH_FAILURE_LIMIT {
                 AuthCheck::Retire
             } else {
                 AuthCheck::Retry
@@ -365,7 +426,7 @@ impl PendingAuth<'_> {
         let mut sig = Zeroizing::new(plain);
         let (signature, cf) = sig.split_at(3309);
         if !equal(cf, &self.hs.client_finished(signature)) {
-            self.failures = 4;
+            self.failures = AUTH_FAILURE_LIMIT;
             return AuthCheck::Retire;
         }
         sig.truncate(3309);
@@ -375,6 +436,9 @@ impl PendingAuth<'_> {
         })
     }
     pub(crate) fn activate(self, proof: AuthProof) -> io::Result<(Records, Vec<u8>)> {
+        if self.failures >= AUTH_FAILURE_LIMIT {
+            return Err(invalid("retired AUTH context"));
+        }
         verify(self.peer, &self.signed, &proof.sig)?;
         Ok((self.hs.records(&proof.auth, true), proof.auth))
     }
@@ -388,7 +452,7 @@ struct Direction {
 
 impl Direction {
     fn new(root: Root, epoch: u64) -> Self {
-        let material = derive(root.as_ref(), &epoch.to_be_bytes(), b"QLP2/aead key and iv");
+        let material = derive(root.as_ref(), &epoch.to_be_bytes(), b"QLP3/aead key and iv");
         Self {
             epoch,
             root,
@@ -400,19 +464,20 @@ impl Direction {
         let root = derive(
             self.root.as_ref(),
             &epoch.to_be_bytes(),
-            b"QLP2/traffic update",
+            b"QLP3/traffic update",
         );
         Self::new(root, epoch)
     }
-    fn cipher_nonce(&self, number: u64) -> (Aes256Gcm, [u8; 12]) {
-        let mut nonce = [0; 12];
-        nonce[..4].copy_from_slice(&self.material[32..]);
-        nonce[4..].copy_from_slice(&number.to_be_bytes());
-        (
-            Aes256Gcm::new_from_slice(&self.material[..32]).expect("AES-256 key length"),
-            nonce,
-        )
-    }
+}
+
+fn cipher_nonce(material: &Material, number: u64) -> (Aes256Gcm, [u8; 12]) {
+    let mut nonce = [0; 12];
+    nonce[..4].copy_from_slice(&material[32..]);
+    nonce[4..].copy_from_slice(&number.to_be_bytes());
+    (
+        Aes256Gcm::new_from_slice(&material[..32]).expect("AES-256 key length"),
+        nonce,
+    )
 }
 
 pub(crate) struct Records {
@@ -420,6 +485,8 @@ pub(crate) struct Records {
     tx: Direction,
     rx: Direction,
     candidate: Option<Direction>,
+    previous: Option<Material>,
+    bitmap: u64,
     next: u64,
     highest: Option<u64>,
     failures: u16,
@@ -433,6 +500,8 @@ impl Records {
             tx: Direction::new(tx, 0),
             rx: Direction::new(rx, 0),
             candidate: None,
+            previous: None,
+            bitmap: 0,
             next: 0,
             highest: None,
             failures: 0,
@@ -459,7 +528,7 @@ impl Records {
         if n / EPOCH != self.tx.epoch {
             self.tx = self.tx.next();
         }
-        let (cipher, nonce) = self.tx.cipher_nonce(n);
+        let (cipher, nonce) = cipher_nonce(&self.tx.material, n);
         let mut packet = wire::packet(wire::RECORD, &self.sid, &n.to_be_bytes());
         self.next += 1;
         self.send_closed = true;
@@ -471,7 +540,7 @@ impl Records {
                 aad: &packet,
             },
         )
-        .map_err(|_| io::Error::other("record encryption failed"))?;
+        .map_err(io::Error::other)?;
         self.send_closed = false;
         packet.extend_from_slice(&ct);
         Ok(packet)
@@ -489,19 +558,30 @@ impl Records {
         }
         let n = u64::from_be_bytes(body[..8].try_into().unwrap());
         let epoch = n / EPOCH;
-        if n >= LIMIT
-            || self.highest.is_some_and(|h| n <= h)
-            || epoch < self.rx.epoch
-            || epoch > self.rx.epoch + 1
+        if n >= LIMIT {
+            return Ok(None);
+        }
+        if let Some(behind) = self.highest.and_then(|h| h.checked_sub(n))
+            && (behind >= 64 || self.bitmap & (1 << behind) != 0)
         {
             return Ok(None);
         }
-        let dir = if epoch > self.rx.epoch {
-            self.candidate.get_or_insert_with(|| self.rx.next())
+        let material = if epoch == self.rx.epoch {
+            &self.rx.material
+        } else if epoch == self.rx.epoch + 1 {
+            &self
+                .candidate
+                .get_or_insert_with(|| self.rx.next())
+                .material
+        } else if epoch + 1 == self.rx.epoch {
+            let Some(material) = &self.previous else {
+                return Ok(None);
+            };
+            material
         } else {
-            &self.rx
+            return Ok(None);
         };
-        let (cipher, nonce) = dir.cipher_nonce(n);
+        let (cipher, nonce) = cipher_nonce(material, n);
         match cipher.decrypt(
             Nonce::from_slice(&nonce),
             Payload {
@@ -511,9 +591,25 @@ impl Records {
         ) {
             Ok(plain) => {
                 if epoch > self.rx.epoch {
-                    self.rx = self.candidate.take().expect("speculative epoch");
+                    let next = self.candidate.take().expect("speculative epoch");
+                    let old = std::mem::replace(&mut self.rx, next);
+                    self.previous = Some(old.material);
                 }
-                self.highest = Some(n);
+                match self.highest {
+                    Some(h) if h >= n => self.bitmap |= 1 << (h - n),
+                    old => {
+                        let advance = old.map_or(64, |h| n - h);
+                        self.bitmap = if advance >= 64 {
+                            1
+                        } else {
+                            (self.bitmap << advance) | 1
+                        };
+                        self.highest = Some(n);
+                        if n % EPOCH >= 63 {
+                            self.previous = None;
+                        }
+                    }
+                }
                 Ok(Some(plain))
             }
             Err(_) => {
@@ -533,43 +629,65 @@ impl Records {
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn exercise_record_state(commands: &[u8]) {
-    let sid = [0; 16];
-    let owner = || Records::new(sid, Zeroizing::new([1; 48]), Zeroizing::new([1; 48]));
+    run_record_commands(commands);
+}
+
+#[cfg(any(test, feature = "fuzzing"))]
+fn run_record_commands(commands: &[u8]) -> (std::collections::BTreeSet<u64>, u16) {
+    use std::collections::BTreeSet;
+
+    let owner = || Records::new([0; 16], Zeroizing::new([1; 48]), Zeroizing::new([1; 48]));
     let mut tx = owner();
     let mut rx = owner();
-    // Exercise the epoch transition in short generated sequences.
+    // Begin close to rotation and save issued packets to exercise reordering.
     tx.next = EPOCH - 2;
-    let mut last = Vec::new();
-    for &cmd in commands.iter().take(128) {
-        let before = (rx.highest, rx.rx.epoch, rx.failures);
-        match cmd % 5 {
-            0 | 1 => {
-                let p = tx.seal(&[cmd]).unwrap();
-                if cmd % 5 == 0 {
-                    assert_eq!(rx.try_open(&p).unwrap().unwrap(), [cmd]);
-                    last = p;
-                } else {
-                    let mut bad = p;
-                    *bad.last_mut().unwrap() ^= 1;
-                    assert!(rx.try_open(&bad).unwrap().is_none());
-                    assert_eq!(
-                        (rx.highest, rx.rx.epoch, rx.failures),
-                        (before.0, before.1, before.2 + 1)
-                    );
-                }
-            }
-            _ => {
-                let mut p = last.clone();
-                if cmd % 5 == 3 && !p.is_empty() {
-                    p[wire::HEADER..wire::HEADER + 8].copy_from_slice(&LIMIT.to_be_bytes());
-                } else if cmd % 5 == 4 {
-                    p.truncate(wire::HEADER);
-                }
-                assert!(rx.try_open(&p).unwrap().is_none());
-                assert_eq!((rx.highest, rx.rx.epoch, rx.failures), before);
-            }
+    let mut issued = Vec::new();
+    let mut accepted = BTreeSet::new();
+    let mut failures = 0;
+    // Each operation is followed by an independent eight-bit lookback distance.
+    for &[command, distance] in commands.as_chunks::<2>().0.iter().take(128) {
+        let op = command % 8;
+        if issued.is_empty() || op <= 2 {
+            let n = tx.next;
+            issued.push((n, tx.seal(&n.to_be_bytes()).unwrap()));
         }
+        let last = issued.len() - 1;
+        let index = if op <= 2 {
+            last
+        } else {
+            last.saturating_sub(usize::from(distance))
+        };
+        let (seq, original) = &issued[index];
+        if op == 0 {
+            continue; // hold this packet in the network
+        }
+        let mut packet = original.clone();
+        let in_window = accepted.last().is_none_or(|highest| seq + 64 > *highest);
+        let unseen = in_window && !accepted.contains(seq);
+        let mut authentic = false;
+        match op {
+            1 | 3 => authentic = unseen,
+            2 | 4 => {
+                *packet.last_mut().unwrap() ^= 1;
+                if unseen {
+                    failures += 1;
+                }
+            }
+            5 => packet[wire::HEADER..wire::HEADER + 8].copy_from_slice(&LIMIT.to_be_bytes()),
+            6 => packet.truncate(wire::HEADER),
+            _ => packet[wire::HEADER..wire::HEADER + 8].copy_from_slice(&(4 * EPOCH).to_be_bytes()),
+        }
+        let opened = rx.try_open(&packet).unwrap();
+        if authentic {
+            assert_eq!(opened.unwrap(), seq.to_be_bytes());
+            accepted.insert(*seq);
+        } else {
+            assert!(opened.is_none());
+        }
+        assert_eq!(rx.highest, accepted.last().copied());
+        assert_eq!(rx.failures, failures);
     }
+    (accepted, failures)
 }
 
 #[cfg(test)]
@@ -581,7 +699,7 @@ mod tests {
     };
 
     fn fixture() -> HashMap<&'static str, Vec<u8>> {
-        include_str!("../docs/vectors/qlp2.txt")
+        include_str!("../docs/vectors/qlp3.txt")
             .lines()
             .filter_map(|l| {
                 let (name, hex) = l.split_once('=')?;
@@ -619,7 +737,9 @@ mod tests {
         let cookie = crate::transport::cookie(&v["cookie_key"], 1, &sid, address, 1800000000);
         assert_eq!(cookie.as_slice(), v["cookie"]);
         let ek = dk.encapsulation_key().to_bytes();
-        let ci = [cookie.as_slice(), &[1], &v["nonce_c"], &ek].concat();
+        let service = service_id(DEFAULT_SERVICE).unwrap();
+        assert_eq!(service.as_slice(), v["service_id"]);
+        let ci = [cookie.as_slice(), &[1], &service, &v["nonce_c"], &ek].concat();
         let sc = [v["nonce_s"].as_slice(), &v["kem_ciphertext"]].concat();
         assert_eq!(digest(&[&ci]).as_slice(), v["ci_sha384"]);
         let ss = dk.decapsulate(v["kem_ciphertext"].as_slice().try_into().unwrap());
@@ -663,15 +783,104 @@ mod tests {
             }
         }
         let mut client = Records::new(sid, record.rx.root.clone(), record.tx.root.clone());
-        for n in [0, 1023, 1024, 2048] {
+        for n in [0, 1022, 1023, 1024, 1086, 1087, 2048] {
             client.next = n;
-            let sealed = client.seal(b"QLP2 public vector").unwrap();
+            let sealed = client.seal(b"QLP3 public vector").unwrap();
             assert_eq!(sealed, v[format!("record_{n}").as_str()]);
             assert_eq!(
                 record.try_open(&sealed).unwrap().unwrap(),
-                b"QLP2 public vector"
+                b"QLP3 public vector"
             );
         }
+    }
+
+    #[test]
+    fn service_binding_rejects_wrong_context_and_invalid_labels() {
+        for good in ["9", "a._/-", &"0".repeat(64)] {
+            assert!(service_id(good).is_ok());
+        }
+        for bad in ["", ".a", "A", &"a".repeat(65), "a\n", "a\0", "é"] {
+            assert!(service_id(bad).is_err());
+        }
+        let sid = [0; 16];
+        let cookie = [0; 40];
+        let client = identity(&[1; 32]).unwrap();
+        let server = identity(&[2; 32]).unwrap();
+        let pin = client.verifying_key();
+        let label = service_id("example/v3").unwrap();
+        let mut offer = ClientOffer::new_for_service(sid, &cookie, 1, &label).unwrap();
+        assert_eq!(&offer.hello[41..73], label.as_slice());
+        assert!(server_hello(&server, &pin, sid, &cookie, 1, offer.hello()).is_err());
+        let mut changed = offer.hello.clone();
+        changed[41..73].copy_from_slice(&service_id(DEFAULT_SERVICE).unwrap());
+        let (other, _) = server_hello(&server, &pin, sid, &cookie, 1, &changed).unwrap();
+        assert!(
+            offer
+                .authenticate(&client, &server.verifying_key(), &other)
+                .is_err()
+        );
+        let (response, _) =
+            server_hello_for_service(&server, &pin, sid, &cookie, 1, offer.hello(), &label)
+                .unwrap();
+        assert!(
+            offer
+                .authenticate(&client, &server.verifying_key(), &response)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn previous_material_survives_forged_successor_until_window_passes_epoch() {
+        let v = fixture();
+        let receiver = || {
+            Records::new(
+                v["sid"].as_slice().try_into().unwrap(),
+                Zeroizing::new(v["server_root_0"].as_slice().try_into().unwrap()),
+                Zeroizing::new(v["client_root_0"].as_slice().try_into().unwrap()),
+            )
+        };
+        let mut rx = receiver();
+        for seq in [1024, 1022] {
+            let record = &v[format!("record_{seq}").as_str()];
+            assert_eq!(rx.try_open(record).unwrap().unwrap(), b"QLP3 public vector");
+            assert!(rx.try_open(record).unwrap().is_none());
+        }
+        let mut false_future = v["record_2048"].clone();
+        *false_future.last_mut().unwrap() ^= 1;
+        assert!(rx.try_open(&false_future).unwrap().is_none());
+        assert_eq!((rx.highest, rx.rx.epoch, rx.failures), (Some(1024), 1, 1));
+        assert!(rx.try_open(&v["record_1086"]).unwrap().is_some());
+        assert!(rx.previous.is_some());
+        assert!(rx.try_open(&v["record_1023"]).unwrap().is_some());
+        assert!(rx.try_open(&v["record_1087"]).unwrap().is_some());
+        assert!(rx.previous.is_none());
+        assert!(rx.try_open(&v["record_1023"]).unwrap().is_none());
+        assert_eq!(rx.failures, 1);
+        assert!(rx.try_open(&v["record_2048"]).unwrap().is_some());
+
+        // Here 1023 is unseen when the high-water mark reaches 1087.
+        let mut delayed = receiver();
+        assert!(delayed.try_open(&v["record_1024"]).unwrap().is_some());
+        assert!(delayed.try_open(&false_future).unwrap().is_none());
+        assert!(delayed.try_open(&v["record_1087"]).unwrap().is_some());
+        assert!(delayed.try_open(&v["record_1023"]).unwrap().is_none());
+        assert_eq!(delayed.failures, 1);
+
+        // A real failed tag in any retained epoch charges the same lifetime budget.
+        let mut across = receiver();
+        assert!(across.try_open(&v["record_1024"]).unwrap().is_some());
+        let mut old = v["record_1023"].clone();
+        *old.last_mut().unwrap() ^= 1;
+        let mut current = v["record_1086"].clone();
+        *current.last_mut().unwrap() ^= 1;
+        assert!(across.try_open(&false_future).unwrap().is_none());
+        assert!(across.try_open(&old).unwrap().is_none());
+        for _ in 0..1021 {
+            assert!(across.try_open(&current).unwrap().is_none());
+        }
+        assert!(across.try_open(&v["record_1086"]).unwrap().is_some());
+        assert!(across.try_open(&old).is_err());
+        assert!(across.try_open(&v["record_2048"]).is_err());
     }
 
     #[test]
@@ -685,7 +894,7 @@ mod tests {
         let mut client = ClientOffer::new(sid, &cookie, 1).unwrap();
         assert!(server_hello(&server, &cp, sid, &cookie, 2, &client.hello).is_err());
         let mut bad_key = client.hello.clone();
-        bad_key[73..76].fill(0xff);
+        bad_key[105..108].fill(0xff);
         assert!(server_hello(&server, &cp, sid, &cookie, 1, &bad_key).is_err());
         let (sh, mut owner) = server_hello(&server, &cp, sid, &cookie, 1, &client.hello).unwrap();
         assert!(client.authenticate(&me, &cp, &sh).is_err());
@@ -733,6 +942,58 @@ mod tests {
         assert!(matches!(owner.check(&auth), AuthCheck::Retire));
         assert!(matches!(owner.check(&auth), AuthCheck::Retire));
     }
+    #[test]
+    fn retired_context_cannot_activate_a_previously_checked_auth_proof() {
+        let client = identity(&[1; 32]).unwrap();
+        let server = identity(&[2; 32]).unwrap();
+        let pin = client.verifying_key();
+        let cookie = [0; 40];
+        let sid = [0; 16];
+        for bad_length in [true, false] {
+            let mut offer = ClientOffer::new(sid, &cookie, 1).unwrap();
+            let (response, mut owner) =
+                server_hello(&server, &pin, sid, &cookie, 1, offer.hello()).unwrap();
+            let (mut auth, _) = offer
+                .authenticate(&client, &server.verifying_key(), &response)
+                .unwrap();
+            let AuthCheck::Proof(proof) = owner.check(&auth) else {
+                panic!("expected valid AUTH proof")
+            };
+            if bad_length {
+                auth.pop();
+            } else {
+                *auth.last_mut().unwrap() ^= 1;
+                for _ in 1..AUTH_FAILURE_LIMIT {
+                    assert!(matches!(owner.check(&auth), AuthCheck::Retry));
+                }
+            }
+            assert!(matches!(owner.check(&auth), AuthCheck::Retire));
+            assert!(owner.activate(proof).is_err());
+        }
+    }
+
+    #[test]
+    fn record_fuzz_seed_reaches_both_unseen_replay_window_edges() {
+        // Keep this regression runnable from the packaged crate, which excludes
+        // the nested fuzz package. These are the public rotation seed's commands.
+        let mut commands = vec![0, 0, 0, 0]; // issue and hold 1022 and 1023
+        for _ in 1024..=1086 {
+            commands.extend_from_slice(&[1, 0]); // issue and open each successor
+        }
+        commands.extend_from_slice(&[
+            4, 63, 3, 63, // damaged then authentic 1023
+            4, 64, 3, 64, // damaged then authentic 1022
+            4, 63, 5, 0, 6, 0, 7, 0, // replay, above limit, truncated, distant epoch
+        ]);
+        let (accepted, failures) = run_record_commands(&commands);
+        // High-water 1086: 1023 is unseen and opens at distance 63. Unseen
+        // 1022 is dropped at distance 64, including its corrupted tag.
+        assert_eq!(accepted.last(), Some(&1086));
+        assert!(accepted.contains(&1023));
+        assert!(!accepted.contains(&1022));
+        assert_eq!(failures, 1);
+    }
+
     #[test]
     fn lifetime_forgery_limit_does_not_charge_replay_or_commit_speculation() {
         let mut tx = state();

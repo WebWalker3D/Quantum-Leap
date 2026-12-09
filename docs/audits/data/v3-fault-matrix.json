@@ -1,0 +1,428 @@
+[
+  {
+    "case": "python-to-rust-faults",
+    "scenario": "faults",
+    "bytes": 1128617,
+    "sha256": "cae366af753040311c30bc242dbbf9e593d556ce577178e2fa5ab7dce635e95f",
+    "sender_exit": 0,
+    "receiver_exit": 0,
+    "elapsed_seconds": 4.836,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 2,
+      "s2c-kind-4": 5,
+      "c2s-kind-5": 4,
+      "s2c-kind-6": 1029,
+      "c2s-kind-6": 1030,
+      "intentionally-dropped": 3,
+      "injected-invalid-tag": 1,
+      "injected-exact-duplicate": 1
+    },
+    "unique_data_chunks": 1027,
+    "data_transmissions": 1029,
+    "data_retransmissions": 2,
+    "chunks_by_transmission_count": {
+      "1": 1025,
+      "2": 2
+    },
+    "forwarded_receipts": 1,
+    "forwarded_unique_data_chunks": 1027,
+    "max_relay_flight_estimate": 16
+  },
+  {
+    "case": "python-to-rust-latency",
+    "scenario": "latency",
+    "bytes": 70400,
+    "sha256": "0f3795f2c29d74cd16800cad465fcc9c5d0a9b4978d98b84722eff765c4c5489",
+    "configured_rtt_ms": 100.0,
+    "operation_timeout_seconds": 10.0,
+    "sender_exit": 0,
+    "receiver_exit": 0,
+    "elapsed_seconds": 1.392,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 2,
+      "s2c-kind-4": 5,
+      "c2s-kind-5": 4,
+      "s2c-kind-6": 65,
+      "c2s-kind-6": 65
+    },
+    "unique_data_chunks": 64,
+    "data_transmissions": 64,
+    "data_retransmissions": 0,
+    "chunks_by_transmission_count": {
+      "1": 64
+    },
+    "forwarded_receipts": 1,
+    "forwarded_unique_data_chunks": 64,
+    "max_relay_flight_estimate": 16
+  },
+  {
+    "case": "python-to-rust-wrong-service",
+    "scenario": "wrong-service",
+    "bytes": 4097,
+    "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+    "sender_exit": 1,
+    "receiver_exit": 1,
+    "elapsed_seconds": 2.387,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 4
+    },
+    "unique_data_chunks": 0,
+    "data_transmissions": 0,
+    "data_retransmissions": 0,
+    "chunks_by_transmission_count": {},
+    "forwarded_receipts": 0,
+    "forwarded_unique_data_chunks": 0,
+    "max_relay_flight_estimate": 0
+  },
+  {
+    "case": "python-to-rust-wrong-client-pin",
+    "scenario": "wrong-client-pin",
+    "bytes": 4097,
+    "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+    "sender_exit": 1,
+    "receiver_exit": 1,
+    "elapsed_seconds": 2.43,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 2,
+      "s2c-kind-4": 5,
+      "c2s-kind-5": 8
+    },
+    "unique_data_chunks": 0,
+    "data_transmissions": 0,
+    "data_retransmissions": 0,
+    "chunks_by_transmission_count": {},
+    "forwarded_receipts": 0,
+    "forwarded_unique_data_chunks": 0,
+    "max_relay_flight_estimate": 0
+  },
+  {
+    "case": "python-to-rust-wrong-server-pin",
+    "scenario": "wrong-server-pin",
+    "bytes": 4097,
+    "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+    "sender_exit": 1,
+    "receiver_exit": 1,
+    "elapsed_seconds": 2.384,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 4,
+      "s2c-kind-4": 10
+    },
+    "unique_data_chunks": 0,
+    "data_transmissions": 0,
+    "data_retransmissions": 0,
+    "chunks_by_transmission_count": {},
+    "forwarded_receipts": 0,
+    "forwarded_unique_data_chunks": 0,
+    "max_relay_flight_estimate": 0
+  },
+  {
+    "case": "python-to-rust-publication-conflict",
+    "scenario": "publication-conflict",
+    "bytes": 4097,
+    "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+    "sender_exit": 3,
+    "receiver_exit": 1,
+    "elapsed_seconds": 2.359,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 4,
+      "s2c-kind-4": 9,
+      "c2s-kind-5": 4,
+      "s2c-kind-6": 4,
+      "c2s-kind-6": 6
+    },
+    "unique_data_chunks": 4,
+    "data_transmissions": 6,
+    "data_retransmissions": 2,
+    "chunks_by_transmission_count": {
+      "1": 3,
+      "3": 1
+    },
+    "forwarded_receipts": 0,
+    "forwarded_unique_data_chunks": 4,
+    "max_relay_flight_estimate": 2
+  },
+  {
+    "case": "python-to-rust-receipt-loss",
+    "scenario": "receipt-loss",
+    "bytes": 4097,
+    "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+    "sender_exit": 3,
+    "receiver_exit": 0,
+    "elapsed_seconds": 2.36,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 2,
+      "s2c-kind-4": 5,
+      "c2s-kind-5": 4,
+      "s2c-kind-6": 8,
+      "c2s-kind-6": 7,
+      "intentionally-dropped": 4,
+      "dropped-receipts": 4
+    },
+    "unique_data_chunks": 4,
+    "data_transmissions": 7,
+    "data_retransmissions": 3,
+    "chunks_by_transmission_count": {
+      "1": 3,
+      "4": 1
+    },
+    "forwarded_receipts": 0,
+    "forwarded_unique_data_chunks": 4,
+    "max_relay_flight_estimate": 2
+  },
+  {
+    "case": "python-to-rust-first-data-loss",
+    "scenario": "first-data-loss",
+    "bytes": 4097,
+    "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+    "sender_exit": 3,
+    "receiver_exit": 1,
+    "elapsed_seconds": 2.358,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 2,
+      "s2c-kind-4": 5,
+      "c2s-kind-5": 4,
+      "s2c-kind-6": 1,
+      "c2s-kind-6": 2,
+      "intentionally-dropped": 2,
+      "dropped-first-data": 2
+    },
+    "unique_data_chunks": 1,
+    "data_transmissions": 2,
+    "data_retransmissions": 1,
+    "chunks_by_transmission_count": {
+      "2": 1
+    },
+    "forwarded_receipts": 0,
+    "forwarded_unique_data_chunks": 0,
+    "max_relay_flight_estimate": 1
+  },
+  {
+    "case": "rust-to-python-faults",
+    "scenario": "faults",
+    "bytes": 1128617,
+    "sha256": "cae366af753040311c30bc242dbbf9e593d556ce577178e2fa5ab7dce635e95f",
+    "sender_exit": 0,
+    "receiver_exit": 0,
+    "elapsed_seconds": 8.341,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 2,
+      "s2c-kind-4": 5,
+      "c2s-kind-5": 4,
+      "s2c-kind-6": 1029,
+      "c2s-kind-6": 1030,
+      "intentionally-dropped": 3,
+      "injected-invalid-tag": 1,
+      "injected-exact-duplicate": 1
+    },
+    "unique_data_chunks": 1027,
+    "data_transmissions": 1029,
+    "data_retransmissions": 2,
+    "chunks_by_transmission_count": {
+      "1": 1025,
+      "2": 2
+    },
+    "forwarded_receipts": 1,
+    "forwarded_unique_data_chunks": 1027,
+    "max_relay_flight_estimate": 9
+  },
+  {
+    "case": "rust-to-python-latency",
+    "scenario": "latency",
+    "bytes": 70400,
+    "sha256": "0f3795f2c29d74cd16800cad465fcc9c5d0a9b4978d98b84722eff765c4c5489",
+    "configured_rtt_ms": 100.0,
+    "operation_timeout_seconds": 10.0,
+    "sender_exit": 0,
+    "receiver_exit": 0,
+    "elapsed_seconds": 1.672,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 2,
+      "s2c-kind-4": 5,
+      "c2s-kind-5": 4,
+      "s2c-kind-6": 65,
+      "c2s-kind-6": 65
+    },
+    "unique_data_chunks": 64,
+    "data_transmissions": 64,
+    "data_retransmissions": 0,
+    "chunks_by_transmission_count": {
+      "1": 64
+    },
+    "forwarded_receipts": 1,
+    "forwarded_unique_data_chunks": 64,
+    "max_relay_flight_estimate": 10
+  },
+  {
+    "case": "rust-to-python-wrong-service",
+    "scenario": "wrong-service",
+    "bytes": 4097,
+    "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+    "sender_exit": 1,
+    "receiver_exit": 1,
+    "elapsed_seconds": 2.384,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 4
+    },
+    "unique_data_chunks": 0,
+    "data_transmissions": 0,
+    "data_retransmissions": 0,
+    "chunks_by_transmission_count": {},
+    "forwarded_receipts": 0,
+    "forwarded_unique_data_chunks": 0,
+    "max_relay_flight_estimate": 0
+  },
+  {
+    "case": "rust-to-python-wrong-client-pin",
+    "scenario": "wrong-client-pin",
+    "bytes": 4097,
+    "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+    "sender_exit": 1,
+    "receiver_exit": 1,
+    "elapsed_seconds": 2.382,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 2,
+      "s2c-kind-4": 5,
+      "c2s-kind-5": 8
+    },
+    "unique_data_chunks": 0,
+    "data_transmissions": 0,
+    "data_retransmissions": 0,
+    "chunks_by_transmission_count": {},
+    "forwarded_receipts": 0,
+    "forwarded_unique_data_chunks": 0,
+    "max_relay_flight_estimate": 0
+  },
+  {
+    "case": "rust-to-python-wrong-server-pin",
+    "scenario": "wrong-server-pin",
+    "bytes": 4097,
+    "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+    "sender_exit": 1,
+    "receiver_exit": 1,
+    "elapsed_seconds": 2.39,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 4,
+      "s2c-kind-4": 10
+    },
+    "unique_data_chunks": 0,
+    "data_transmissions": 0,
+    "data_retransmissions": 0,
+    "chunks_by_transmission_count": {},
+    "forwarded_receipts": 0,
+    "forwarded_unique_data_chunks": 0,
+    "max_relay_flight_estimate": 0
+  },
+  {
+    "case": "rust-to-python-publication-conflict",
+    "scenario": "publication-conflict",
+    "bytes": 4097,
+    "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+    "sender_exit": 3,
+    "receiver_exit": 1,
+    "elapsed_seconds": 2.363,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 2,
+      "s2c-kind-4": 5,
+      "c2s-kind-5": 4,
+      "s2c-kind-6": 4,
+      "c2s-kind-6": 7
+    },
+    "unique_data_chunks": 4,
+    "data_transmissions": 7,
+    "data_retransmissions": 3,
+    "chunks_by_transmission_count": {
+      "1": 3,
+      "4": 1
+    },
+    "forwarded_receipts": 0,
+    "forwarded_unique_data_chunks": 4,
+    "max_relay_flight_estimate": 1
+  },
+  {
+    "case": "rust-to-python-receipt-loss",
+    "scenario": "receipt-loss",
+    "bytes": 4097,
+    "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+    "sender_exit": 3,
+    "receiver_exit": 0,
+    "elapsed_seconds": 2.374,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 2,
+      "s2c-kind-4": 5,
+      "c2s-kind-5": 4,
+      "s2c-kind-6": 8,
+      "c2s-kind-6": 7,
+      "intentionally-dropped": 4,
+      "dropped-receipts": 4
+    },
+    "unique_data_chunks": 4,
+    "data_transmissions": 7,
+    "data_retransmissions": 3,
+    "chunks_by_transmission_count": {
+      "1": 3,
+      "4": 1
+    },
+    "forwarded_receipts": 0,
+    "forwarded_unique_data_chunks": 4,
+    "max_relay_flight_estimate": 1
+  },
+  {
+    "case": "rust-to-python-first-data-loss",
+    "scenario": "first-data-loss",
+    "bytes": 4097,
+    "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+    "sender_exit": 3,
+    "receiver_exit": 1,
+    "elapsed_seconds": 2.392,
+    "wire_counts": {
+      "c2s-kind-1": 1,
+      "s2c-kind-2": 1,
+      "c2s-kind-3": 2,
+      "s2c-kind-4": 5,
+      "c2s-kind-5": 4,
+      "s2c-kind-6": 1,
+      "c2s-kind-6": 2,
+      "intentionally-dropped": 2,
+      "dropped-first-data": 2
+    },
+    "unique_data_chunks": 1,
+    "data_transmissions": 2,
+    "data_retransmissions": 1,
+    "chunks_by_transmission_count": {
+      "2": 1
+    },
+    "forwarded_receipts": 0,
+    "forwarded_unique_data_chunks": 0,
+    "max_relay_flight_estimate": 1
+  }
+]

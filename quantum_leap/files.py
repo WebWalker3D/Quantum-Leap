@@ -42,7 +42,7 @@ def _check_platform():
         raise OSError(errno.ENOTSUP, "CLI files require POSIX descriptor-relative filesystem operations")
 
 
-def read_regular(path, max, secret=False):
+def read_regular(path, max, secret=False, *, trusted=False):
     """Read at most max bytes and reject oversized or nonregular input."""
     _check_platform()
     if max < 0:
@@ -57,6 +57,9 @@ def read_regular(path, max, secret=False):
             uid = os.geteuid()
             if info.st_mode & 0o077 or info.st_uid not in (uid, 0):
                 raise PermissionError(errno.EACCES, "private seed requires trusted owner and owner-only access", path)
+        elif trusted:
+            if info.st_mode & 0o022 or info.st_uid not in (os.geteuid(), 0):
+                raise PermissionError(errno.EACCES, "peer pin requires trusted owner and no group/other write access", path)
         if info.st_size > max:
             raise ValueError("input exceeds file size limit")
         data = bytearray()
@@ -69,6 +72,17 @@ def read_regular(path, max, secret=False):
             data.extend(chunk)
     finally:
         os.close(fd)
+
+
+def read_pin(path, max=1952):
+    """Read a public trust anchor without accepting locally writable pin files."""
+    return read_regular(path, max, trusted=True)
+
+
+def validate_output_path(path):
+    """Validate original spelling before Path or application normalization."""
+    if os.path.split(os.fsdecode(path))[1] in ("", ".", ".."):
+        raise ValueError("output must name a file")
 
 
 def _stage_directory(parent, destination):
@@ -132,9 +146,13 @@ def write_new(path, data, mode=0o600):
         raise ValueError("unsupported output mode")
     if type(data) is not bytes:
         raise TypeError("output data must be bytes")
+    validate_output_path(path)
     directory, name = os.path.split(os.fsdecode(path))
-    if name in ("", ".", ".."):
-        raise ValueError("output must name a file")
+    # O_NOFOLLOW applies to the last component passed to open. Trailing dots
+    # would turn a parent symlink into an intermediate component. Preserve ..
+    # because its meaning depends on the filesystem after symlink traversal.
+    while os.path.basename(directory) == ".":
+        directory = os.path.dirname(directory)
     with _open_directory(directory or ".") as parent:
         info = os.fstat(parent)
         wrong_owner = info.st_uid not in (0, os.geteuid())

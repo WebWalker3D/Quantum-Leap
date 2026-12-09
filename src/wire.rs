@@ -22,7 +22,7 @@ use std::io;
 pub const MAX: usize = 1200;
 pub const HEADER: usize = 23;
 pub const PIECE: usize = 1100;
-pub const CLIENT_SIZE: usize = 1257;
+pub const CLIENT_SIZE: usize = 1289;
 pub const AUTH_SIZE: usize = 3373;
 pub const SERVER_SIZE: usize = 4477;
 pub type Sid = [u8; 16];
@@ -35,7 +35,7 @@ pub const RECORD: u8 = 6;
 
 pub(crate) fn header(kind: u8, sid: &Sid) -> [u8; HEADER] {
     let mut h = [0; HEADER];
-    h[..6].copy_from_slice(b"QLP2\x02\x01");
+    h[..6].copy_from_slice(b"QLP3\x03\x01");
     h[6] = kind;
     h[7..].copy_from_slice(sid);
     h
@@ -47,10 +47,10 @@ pub(crate) fn packet(kind: u8, sid: &Sid, body: &[u8]) -> Vec<u8> {
 
 pub fn parse(data: &[u8]) -> io::Result<(u8, Sid, &[u8])> {
     if !(HEADER..=MAX).contains(&data.len())
-        || &data[..6] != b"QLP2\x02\x01"
+        || &data[..6] != b"QLP3\x03\x01"
         || !(PROBE..=RECORD).contains(&data[6])
     {
-        return Err(invalid("unknown or oversized QLP2 packet"));
+        return Err(invalid("unknown or oversized QLP3 packet"));
     }
     Ok((
         data[6],
@@ -130,7 +130,7 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{carrier::decode_ipv4, message::Message};
+    use crate::carrier::decode_ipv4;
     #[test]
     fn canonical_fragments_reordered_and_conflicts_preserve_state() {
         for shape in [Flight::Init, Flight::Server, Flight::Auth] {
@@ -165,7 +165,6 @@ mod tests {
             }
             let _ = parse(&data);
             let _ = decode_ipv4(&data, 253);
-            let _ = Message::default().append(&data);
             let _ = Collector::new(Flight::Init).add(&data);
             if n >= HEADER {
                 data[..HEADER].copy_from_slice(&header(RECORD, &[0; 16]));

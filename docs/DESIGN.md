@@ -1,11 +1,11 @@
-# Quantum Leap v2 design decisions
+# Quantum Leap v3 design decisions
 
-The byte-exact contract is [PROTOCOL_V2.md](PROTOCOL_V2.md). The [audit disposition
-report](audits/V2_REMEDIATION.md) traces v1 weaknesses to changes and limits.
+The byte-exact contract is [PROTOCOL_V3.md](PROTOCOL_V3.md). The [audit disposition
+report](audits/V3_REMEDIATION.md) traces V2 weaknesses to changes and limits.
 
 ## Keep native IP and explicit carriers
 
-Native Linux mode places QLP2 directly in IPv4 protocol 253/254. This preserves
+Native Linux mode places QLP3 directly in IPv4 protocol 253/254. This preserves
 the user's requirement to avoid TCP and UDP on a suitable existing routed path.
 Compatibility mode explicitly uses UDP. No mode silently falls back. IP remains
 necessary across the unchanged Internet; raw Ethernet would be a separate local
@@ -56,18 +56,40 @@ that never starts DATA cannot permanently occupy the receiver; another bounded
 handshake can proceed. Distributed sources and shared NAT create unavoidable
 fairness/availability tradeoffs; they are documented rather than hidden.
 
-## Preserve message semantics while keeping delivery simple
+## Change window, replay, epochs and timers together
 
-Stop-and-wait remains deliberate. Adding a window changes replay, epoch retention,
-ACK trust, receiver credit and congestion control together. Doing only the window
-would create more holes. A future faster profile requires its own analysis and
-network evidence. V2 prioritizes bounded state and explicit commit semantics.
+V2's stop-and-wait design needs 7,627 round trips for an 8 MiB message. At a
+hypothetical 100 ms RTT that is at least 762.7 seconds before handshake overhead.
+V3 permits 16 chunk positions from the earliest unacknowledged chunk, never an
+unbounded gap opened by selective ACKs. Canonical absolute ACK snapshots cannot
+acknowledge unsent data or end the final receipt wait. A 64-record replay bitmap
+and temporary previous AES material allow delayed records across epoch boundaries.
 
-The receiver prepares the receipt before the callback and releases it after
-successful acceptance. After that commit, cleanup/network errors cannot turn
-known acceptance into failure. The sender also preserves success once it verifies
-the receipt. A lost receipt still causes uncertainty across sessions; transport
-replay protection is not an application transaction protocol.
+The first DATA remains gated to select a single admitted context. Subsequent
+sends obey a capped congestion window, Karn RTT sampling, smoothed RTT/variance,
+one retransmission timer and pacing. Timeout repairs only the earliest hole,
+collapses the window and backs off. This intentionally omits fast retransmit,
+ECN and large windows. Actual fairness, PMTU and routed-network behavior need
+separate evidence. RFC timer principles inform this controller; QLP3 is not TCP.
+
+Receipt creation precedes the callback; transmission follows acceptance. The
+exact recent request cache can replay the final receipt for any outstanding chunk,
+including a lower-index chunk that completed reassembly last. Sender success also
+requires every DATA dispatch plus a matching authenticated receipt. No transport
+window solves cross-session transaction uncertainty.
+
+## Bind service and enforce application acceptance
+
+Pinning identifies a key. V3 separately binds a literal service label into CI and
+the signed transcript so reused keys cannot silently select another configured
+service. A context mismatch is rejected before responder KEM/signature work.
+Public pin files also receive descriptor-based integrity checks; readable public
+material is still a trust anchor. Initial provisioning remains external.
+
+The Python synchronous callback must return exactly None. A coroutine object or
+Future is not acceptance, and the API cannot undo a callback's external effects.
+Typed sender outcomes record a conservative potentially-effectful DATA boundary.
+CLI exit3 makes an unconfirmed send distinguishable from usage2 and local error1.
 
 ## File publication is a real commit point
 

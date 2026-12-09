@@ -1,0 +1,111 @@
+{
+  "date": "2026-12-09",
+  "runtime_source_local_commit": "e170e7d4bfeb2e0058c5ea15665665eba621e148",
+  "license_merge_local_commit": "22e2deae7e15c508ec112813250ee72a15064983",
+  "license_merge_executable_bodies": "byte-identical after removal of new leading CPAL comment notice",
+  "rust_tests": {
+    "passed": 57,
+    "failed": 0
+  },
+  "python_installed_tests": {
+    "collected": 137,
+    "passed": 136,
+    "skipped": 1,
+    "skip_reason": "CAP_NET_RAW unavailable"
+  },
+  "python_optimized_tests": {
+    "collected": 137,
+    "passed": 136,
+    "skipped": 1,
+    "skip_reason": "CAP_NET_RAW unavailable"
+  },
+  "strict_matrix_cases": 16,
+  "ordinary_udp_bytes_each_direction": 8388608,
+  "distribution": {
+    "version": "0.3.0",
+    "setuptools": "84.2.1",
+    "wheel_builder": "0.48.0",
+    "artifacts": [
+      {
+        "name": "quantum_leap_transport-0.3.0.tar.gz",
+        "sha256": "945b379f1437701613563dd2d13f769be8b34ee63ecf3b61d44b203d6880821a",
+        "size": 135132
+      },
+      {
+        "name": "quantum_leap_transport-0.3.0-py3-none-any.whl",
+        "sha256": "87c1391929829ea608c216a57c62f6f4579633a0460dac25a55d3cb5882cb9dc",
+        "size": 51958
+      }
+    ],
+    "verified_test_files": [
+      "test_carriers.py",
+      "test_cli.py",
+      "test_crypto.py",
+      "test_fault_matrix.py",
+      "test_files.py",
+      "test_fuzz.py",
+      "test_interop.py",
+      "test_transport.py",
+      "test_v2_state.py",
+      "test_wire.py"
+    ],
+    "dependency_environment": "preinstalled site packages and supplied PYTHONPATH, pip --no-deps"
+  },
+  "fuzz": {
+    "compiler": "nightly-2026-12-08",
+    "cargo_fuzz": "0.13.2",
+    "args": [
+      "-max_total_time=30",
+      "-max_len=16384",
+      "-timeout=5",
+      "-seed=20261209",
+      "-print_final_stats=1"
+    ],
+    "asan_options": "detect_leaks=0",
+    "concurrent_targets": true,
+    "results": {
+      "wire": {
+        "executions": 276423,
+        "elapsed_seconds_reported": 31,
+        "log_sha256": "53f546c470519c938cd813c1d616550087c08529d9e119091d1736f0e371dd5f",
+        "outcome": "completed; no crash or assertion failure observed"
+      },
+      "ipv4": {
+        "executions": 967932,
+        "elapsed_seconds_reported": 31,
+        "log_sha256": "d7430c8f42fe7bb9a4d700df736c558bcc1e42223523d39f98cf85b0927c63dd",
+        "outcome": "completed; no crash or assertion failure observed"
+      },
+      "message": {
+        "executions": 106549,
+        "elapsed_seconds_reported": 31,
+        "log_sha256": "2cf7088e9f7ed9570d04cb5a3309a968c90e43dc19d396cc83c43c4b25ae65bc",
+        "outcome": "completed; no crash or assertion failure observed"
+      },
+      "records": {
+        "executions": 39500,
+        "elapsed_seconds_reported": 31,
+        "log_sha256": "221ad60e164038ed2786363b9616f7c18d22e121290b038abd49e8c07f7c9137",
+        "outcome": "completed; no crash or assertion failure observed"
+      }
+    }
+  },
+  "scope": "Specific local cases; internal project verification, not external audit or WAN/fairness evidence",
+  "final_review_fix_local_commit": "d23d86a24eac1e07e50aecf1e05dca0ffbe5fd89",
+  "final_review_fixes": [
+    "Current stable protocol specification route",
+    "Guarded usage, help, version and receive-readiness output",
+    "Bounded standalone interop tool timeout with retained subprocess grace"
+  ],
+  "whole_branch_review": {
+    "reviewed_local_commit": "7485852af635f7dcd65c7897fce735625b42567e",
+    "fix_commit": "d23d86a24eac1e07e50aecf1e05dca0ffbe5fd89",
+    "findings": {
+      "I1": "addressed",
+      "M1": "addressed",
+      "M2": "addressed"
+    },
+    "rereview_report_sha256": "1f8ce68c5970887c7fec78456480a936e544015b6e2df65abd9955776a843fd9",
+    "status": "ready for publication and hosted verification"
+  }
+}

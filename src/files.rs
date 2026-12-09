@@ -42,6 +42,20 @@ mod posix {
     }
 
     pub fn read_regular(path: &Path, max: usize, secret: bool) -> io::Result<Vec<u8>> {
+        read_with_policy(path, max, secret, false)
+    }
+
+    /// Public pin files are readable, but their integrity is a trust boundary.
+    pub fn read_pin(path: &Path, max: usize) -> io::Result<Vec<u8>> {
+        read_with_policy(path, max, false, true)
+    }
+
+    fn read_with_policy(
+        path: &Path,
+        max: usize,
+        secret: bool,
+        trusted: bool,
+    ) -> io::Result<Vec<u8>> {
         let flags =
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
         let mut file = File::from(open(path, flags, Mode::empty())?);
@@ -57,6 +71,12 @@ mod posix {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "private seed requires trusted owner and owner-only access",
+            ));
+        }
+        if trusted && (info.mode() & 0o022 != 0 || !trusted_owner(info.uid(), uid)) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "peer pin requires trusted owner and no group/other write access",
             ));
         }
         let oversized =
@@ -86,8 +106,7 @@ mod posix {
         fn create(parent: &'a OwnedFd, destination: &OsStr) -> io::Result<Self> {
             for _ in 0..32 {
                 let mut random = [0; 16];
-                getrandom::fill(&mut random)
-                    .map_err(|_| io::Error::other("OS entropy unavailable"))?;
+                getrandom::fill(&mut random).map_err(io::Error::other)?;
                 // A staging name must never be the requested final name.
                 let prefix = if destination.as_bytes().starts_with(b".") {
                     "_qlp-"
@@ -128,17 +147,7 @@ mod posix {
         publish_new(path, mode, |file| file.write_all(bytes))
     }
 
-    fn publish_new(
-        path: &Path,
-        mode: u32,
-        write: impl FnOnce(&mut File) -> io::Result<()>,
-    ) -> io::Result<()> {
-        if !matches!(mode, 0o600 | 0o644) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "unsupported output mode",
-            ));
-        }
+    pub fn validate_output_path(path: &Path) -> io::Result<()> {
         let leaf = path
             .as_os_str()
             .as_bytes()
@@ -151,6 +160,27 @@ mod posix {
                 "output must name a file",
             ));
         }
+        Ok(())
+    }
+
+    fn publish_new(
+        path: &Path,
+        mode: u32,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if !matches!(mode, 0o600 | 0o644) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsupported output mode",
+            ));
+        }
+        validate_output_path(path)?;
+        let leaf = path
+            .as_os_str()
+            .as_bytes()
+            .rsplit(|b| *b == b'/')
+            .next()
+            .unwrap_or_default();
         let leaf = OsStr::from_bytes(leaf);
         let directory = path
             .parent()
@@ -223,6 +253,35 @@ mod posix {
             assert!(trusted_owner(0, 0));
             assert!(!trusted_owner(12345, 12346));
             assert!(!trusted_owner(12345, 0));
+        }
+
+        #[test]
+        fn public_pin_integrity_and_raw_output_spelling() {
+            let dir = Temp::new();
+            let pin = dir.0.join("pin");
+            fs::write(&pin, b"public pin").unwrap();
+            for mode in [0o644, 0o600, 0o444] {
+                fs::set_permissions(&pin, Permissions::from_mode(mode)).unwrap();
+                assert_eq!(read_pin(&pin, 10).unwrap(), b"public pin");
+            }
+            for mode in [0o664, 0o646, 0o622, 0o777] {
+                fs::set_permissions(&pin, Permissions::from_mode(mode)).unwrap();
+                assert_eq!(
+                    read_pin(&pin, 10).unwrap_err().kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+                assert_eq!(read_regular(&pin, 10, false).unwrap(), b"public pin");
+            }
+            for suffix in ["/", "/.", "/.."] {
+                let spelling = format!("{}{suffix}", dir.0.join("absent").display());
+                assert_eq!(
+                    write_new(Path::new(&spelling), b"no", 0o600)
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
+            assert_eq!(dir.entries(), 1);
         }
 
         #[test]
@@ -418,7 +477,20 @@ mod posix {
 }
 
 #[cfg(unix)]
-pub use posix::{read_regular, write_new};
+pub use posix::{read_pin, read_regular, validate_output_path, write_new};
+
+#[cfg(not(unix))]
+pub fn read_pin(path: &std::path::Path, max: usize) -> std::io::Result<Vec<u8>> {
+    read_regular(path, max, false)
+}
+
+#[cfg(not(unix))]
+pub fn validate_output_path(_: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "CLI files require POSIX descriptor-relative filesystem operations",
+    ))
+}
 
 #[cfg(not(unix))]
 pub fn read_regular(_: &std::path::Path, _: usize, _: bool) -> std::io::Result<Vec<u8>> {

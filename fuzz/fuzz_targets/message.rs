@@ -19,28 +19,55 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use quantum_leap::{
-    message::{MAX_MESSAGE, Message},
+    message::{DATA, MAX_MESSAGE, Message},
     wire::PIECE,
 };
+use std::collections::BTreeMap;
 
 fuzz_target!(|data: &[u8]| {
+    // Exercise both canonical one-chunk forms even when the arbitrary frames below
+    // contain no valid records.
+    let nonempty = if data.is_empty() {
+        &[1][..]
+    } else {
+        &data[..data.len().min(PIECE)]
+    };
+    for payload in [&[][..], nonempty] {
+        let mut expected = Message::default();
+        let size = (payload.len() as u32).to_be_bytes();
+        let frame = [&[DATA][..], &[3; 16], &[0; 4], &size, payload].concat();
+        assert!(expected.append(0, &frame).expect("valid one-chunk DATA"));
+        assert_eq!(expected.bytes(), payload);
+    }
+    let mut input = data;
     let mut message = Message::default();
+    let mut saved = BTreeMap::new();
     let mut done = false;
-    for piece in data.chunks(25 + PIECE).take(32) {
+    for _ in 0..32 {
+        let Some((header, rest)) = input.split_at_checked(10) else {
+            break;
+        };
+        let seq = u64::from_be_bytes(header[..8].try_into().unwrap());
+        let length = u16::from_be_bytes(header[8..].try_into().unwrap()) as usize;
+        let (plain, tail) = rest.split_at(length.min(rest.len()));
+        input = tail;
         let before = message.bytes().to_vec();
-        let result = message.append(piece);
-        if done {
-            assert!(result.is_err());
-        }
-        match result {
+        match message.append(seq, plain) {
             Ok(end) => {
-                assert_eq!(&message.bytes()[..before.len()], before);
-                assert_eq!(&message.bytes()[before.len()..], &piece[25..]);
-                assert!(message.bytes().len() <= MAX_MESSAGE);
+                assert!(!done);
+                let offset = u32::from_be_bytes(plain[17..21].try_into().unwrap()) as usize;
+                let total = u32::from_be_bytes(plain[21..25].try_into().unwrap()) as usize;
+                assert_eq!(offset as u64, seq * PIECE as u64);
+                assert!(total <= MAX_MESSAGE);
+                assert!(saved.insert(seq, &plain[25..]).is_none());
+                let prefix: Vec<u8> = (0..)
+                    .map_while(|i| saved.get(&i))
+                    .flat_map(|p| p.iter().copied())
+                    .collect();
+                assert_eq!(message.bytes(), prefix);
+                assert_eq!(end, prefix.len() == total);
+                assert!(message.append(seq, plain).is_err());
                 done = end;
-                if done {
-                    assert!(message.append(piece).is_err());
-                }
             }
             Err(_) => assert_eq!(message.bytes(), before),
         }

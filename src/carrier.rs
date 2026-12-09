@@ -25,7 +25,7 @@ use std::{
 };
 
 fn usable(ip: Ipv4Addr) -> bool {
-    !ip.is_unspecified() && ip.octets()[0] < 224
+    (1..224).contains(&ip.octets()[0])
 }
 
 pub fn decode_ipv4(packet: &[u8], protocol: u8) -> io::Result<(SocketAddrV4, &[u8])> {
@@ -55,6 +55,11 @@ pub fn decode_ipv4(packet: &[u8], protocol: u8) -> io::Result<(SocketAddrV4, &[u
 pub(crate) trait DatagramIo {
     fn send(&self, addr: SocketAddrV4, data: &[u8], end: Instant) -> io::Result<()>;
     fn read(&self, end: Instant) -> io::Result<(SocketAddrV4, Vec<u8>)>;
+    fn read_until(&self, wake: Instant, hard_end: Instant) -> io::Result<(SocketAddrV4, Vec<u8>)> {
+        let datagram = self.read(wake.min(hard_end))?;
+        remaining(hard_end)?;
+        Ok(datagram)
+    }
 }
 
 fn socket_timeout(e: io::Error) -> io::Error {
@@ -85,7 +90,11 @@ pub struct Carrier {
 }
 
 pub(crate) fn remaining(end: Instant) -> io::Result<Duration> {
-    end.checked_duration_since(Instant::now())
+    remaining_at(end, Instant::now())
+}
+
+pub(crate) fn remaining_at(end: Instant, now: Instant) -> io::Result<Duration> {
+    end.checked_duration_since(now)
         .filter(|d| !d.is_zero())
         .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Quantum Leap deadline expired"))
 }
@@ -109,6 +118,12 @@ impl Carrier {
         let socket = match protocol {
             None => UdpSocket::bind(address)?,
             Some(p @ (253 | 254)) if address.port() == 0 => {
+                if !cfg!(target_os = "linux") {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "raw IPv4 requires Linux",
+                    ));
+                }
                 let s = Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::from(i32::from(p))))
                     .map_err(|e| {
                         if e.kind() == io::ErrorKind::PermissionDenied {
@@ -171,25 +186,41 @@ impl DatagramIo for Carrier {
     }
 
     fn read(&self, end: Instant) -> io::Result<(SocketAddrV4, Vec<u8>)> {
-        // An extra byte rejects kernel-truncated oversized datagrams.
-        let mut buf = [0u8; wire::MAX + 60 + 1];
-        loop {
-            self.socket.set_read_timeout(Some(remaining(end)?))?;
-            let (n, addr) = match self.socket.recv_from(&mut buf) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                result => result.map_err(socket_timeout)?,
-            };
-            remaining(end)?;
-            let data = &buf[..n];
-            if let Some(p) = self.protocol {
-                if let Ok((addr, body)) = decode_ipv4(data, p) {
-                    return Ok((addr, body.to_owned()));
-                }
-            } else if let Some(v4) = udp_source(addr)
-                && wire::parse(data).is_ok()
-            {
-                return Ok((v4, data.to_owned()));
+        self.read_until(end, end)
+    }
+
+    fn read_until(&self, wake: Instant, hard_end: Instant) -> io::Result<(SocketAddrV4, Vec<u8>)> {
+        read_datagram(self.protocol, wake, hard_end, Instant::now, |buf, wait| {
+            self.socket.set_read_timeout(Some(wait))?;
+            self.socket.recv_from(buf)
+        })
+    }
+}
+
+fn read_datagram(
+    protocol: Option<u8>,
+    wake: Instant,
+    hard_end: Instant,
+    clock: impl Fn() -> Instant,
+    mut recv: impl FnMut(&mut [u8], Duration) -> io::Result<(usize, SocketAddr)>,
+) -> io::Result<(SocketAddrV4, Vec<u8>)> {
+    // An extra byte rejects kernel-truncated oversized datagrams.
+    let mut buf = [0u8; wire::MAX + 60 + 1];
+    loop {
+        let (n, addr) = match recv(&mut buf, remaining_at(wake.min(hard_end), clock())?) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => result.map_err(socket_timeout)?,
+        };
+        remaining_at(hard_end, clock())?;
+        let data = &buf[..n];
+        if let Some(p) = protocol {
+            if let Ok((addr, body)) = decode_ipv4(data, p) {
+                return Ok((addr, body.to_owned()));
             }
+        } else if let Some(v4) = udp_source(addr)
+            && wire::parse(data).is_ok()
+        {
+            return Ok((v4, data.to_owned()));
         }
     }
 }
@@ -198,7 +229,72 @@ impl DatagramIo for Carrier {
 mod tests {
     use super::*;
     #[test]
+    fn already_read_datagrams_survive_soft_wakes_but_not_hard_expiry() {
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3456);
+        let frame = wire::packet(wire::RECORD, &[3; 16], &[0; 24]);
+        for raw in [false, true] {
+            for (valid, expired) in [(true, false), (false, false), (true, true)] {
+                let mut payload = frame.clone();
+                if !valid {
+                    payload[0] ^= 1;
+                }
+                if raw {
+                    let mut header = vec![0; 20];
+                    header[0] = 0x45;
+                    header[2..4].copy_from_slice(&((20 + payload.len()) as u16).to_be_bytes());
+                    header[9] = 253;
+                    header[12..16].copy_from_slice(&addr.ip().octets());
+                    header.extend_from_slice(&payload);
+                    payload = header;
+                }
+                let now = std::cell::Cell::new(Instant::now());
+                let wake = now.get() + Duration::from_millis(8);
+                let end = if expired {
+                    wake
+                } else {
+                    wake + Duration::from_secs(4)
+                };
+                let mut calls = 0;
+                let result = read_datagram(
+                    raw.then_some(253),
+                    wake,
+                    end,
+                    || now.get(),
+                    |buf, _| {
+                        calls += 1;
+                        now.set(wake + Duration::from_micros(100));
+                        buf[..payload.len()].copy_from_slice(&payload);
+                        Ok((payload.len(), addr.into()))
+                    },
+                );
+                assert_eq!(calls, 1);
+                if valid && !expired {
+                    assert_eq!(result.unwrap().1, frame);
+                } else {
+                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn unusable_udp_source_and_os_write_timeout() {
+        for ip in [
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::new(0, 1, 2, 3),
+            Ipv4Addr::new(224, 0, 0, 1),
+            Ipv4Addr::BROADCAST,
+        ] {
+            assert!(!usable(ip));
+            assert_eq!(udp_source(SocketAddrV4::new(ip, 1234).into()), None);
+        }
+        for ip in [
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::new(10, 1, 2, 3),
+            Ipv4Addr::new(192, 0, 2, 1),
+        ] {
+            assert!(usable(ip));
+        }
         let zero = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
         assert_eq!(udp_source(zero.into()), None);
         let routable = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 44000);

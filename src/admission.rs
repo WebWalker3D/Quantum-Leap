@@ -17,10 +17,13 @@
 // Contributor: none designated in this notice.
 
 use crate::{
-    carrier::{DatagramIo, remaining},
+    carrier::{DatagramIo, remaining, remaining_at},
     crypto::{self, AuthCheck, AuthProof, Identity, PendingAuth, Pin, Records},
     message::{ESTABLISHED, Message},
-    transport::{CachedFlight, Session, asynchronous_route_error, cookie, seconds, valid_cookie},
+    transport::{
+        CachedFlight, Session, asynchronous_route_error, authenticated_sequence, cookie, seconds,
+        valid_cookie,
+    },
     wire::{self, Collector, Flight, Sid},
 };
 use std::{
@@ -30,8 +33,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PARTIAL: Duration = Duration::from_secs(2);
-const PRE_DATA: Duration = Duration::from_secs(6);
+const PARTIAL: Duration = Duration::from_secs(24);
+const PENDING_AUTH: Duration = Duration::from_secs(40);
+const PRE_DATA: Duration = Duration::from_secs(24);
 const RESPONSE: Duration = Duration::from_millis(25);
 const CACHE_IDLE: Duration = Duration::from_secs(60);
 
@@ -159,10 +163,18 @@ struct Listener<'a> {
     me: &'a Identity,
     peer: &'a Pin,
     key: &'a [u8],
+    service: [u8; 32],
     end: Instant,
     contexts: HashMap<(SocketAddrV4, Sid), Context<'a>>,
     budgets: Budgets,
 }
+fn admission_write(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::TimedOut || asynchronous_route_error(&e) => Ok(()),
+        other => other,
+    }
+}
+
 type Accepted = (Session, Vec<u8>, Message, bool);
 impl Listener<'_> {
     fn expire(&mut self, now: Instant) {
@@ -199,21 +211,34 @@ impl Listener<'_> {
                 < 2
     }
     fn packet(&mut self, addr: SocketAddrV4, raw: Vec<u8>) -> io::Result<Option<Accepted>> {
+        self.packet_with_clock(addr, raw, Instant::now)
+    }
+    fn packet_with_clock(
+        &mut self,
+        addr: SocketAddrV4,
+        raw: Vec<u8>,
+        clock: impl Fn() -> Instant,
+    ) -> io::Result<Option<Accepted>> {
         let Ok((kind, sid, body)) = wire::parse(&raw) else {
             return Ok(None);
         };
-        let now = Instant::now();
+        let end = self.end;
+        let checked_now = || {
+            let now = clock();
+            remaining_at(end, now).map(|_| now)
+        };
+        let now = checked_now()?;
         self.expire(now);
         let ip = *addr.ip();
         let id = (addr, sid);
         if kind == wire::PROBE && body == [0; 40] {
             if self.budgets.allow(Work::Retry, ip, now) {
                 let tag = cookie(self.key, self.carrier, &sid, addr, seconds()?);
-                let _ = self.socket.send(
+                admission_write(self.socket.send(
                     addr,
                     &wire::packet(wire::RETRY, &sid, &tag),
                     self.response_end(),
-                );
+                ))?;
             }
             return Ok(None);
         }
@@ -245,18 +270,39 @@ impl Listener<'_> {
         };
         match (&mut ctx.stage, kind) {
             (Stage::Init { proof, parts }, wire::INIT) if body[..40] == *proof => {
-                if let Ok(Some(hello)) = parts.add(&body[40..])
-                    && hello[..40] == *proof
-                    && hello[40] == self.carrier
-                    && self.budgets.allow(Work::Offer, ip, now)
-                {
-                    match crypto::server_hello(self.me, self.peer, sid, proof, self.carrier, hello)
+                if let Ok(Some(hello)) = parts.add(&body[40..]) {
+                    if hello[..40] != *proof
+                        || hello[40] != self.carrier
+                        || hello[41..73] != self.service
                     {
+                        return Ok(None);
+                    }
+                    if !self.budgets.allow(Work::Offer, ip, now) {
+                        self.contexts.insert(id, ctx);
+                        return Ok(None);
+                    }
+                    match crypto::server_hello_for_service(
+                        self.me,
+                        self.peer,
+                        sid,
+                        proof,
+                        self.carrier,
+                        hello,
+                        &self.service,
+                    ) {
                         Ok((server, owner)) => {
-                            ctx.expires = Instant::now() + PRE_DATA;
+                            let created = checked_now()?;
+                            if created >= ctx.expires {
+                                return Ok(None);
+                            }
+                            ctx.expires = created + PENDING_AUTH;
                             let mut reply =
                                 CachedFlight::new(wire::flight(wire::SERVER, &sid, &[], &server));
-                            let _ = reply.transmit(self.socket, addr, self.response_end());
+                            admission_write(reply.transmit(
+                                self.socket,
+                                addr,
+                                self.response_end().min(ctx.expires),
+                            ))?;
                             ctx.stage = Stage::Auth(Box::new(Auth {
                                 hello: hello.to_vec(),
                                 owner,
@@ -273,7 +319,11 @@ impl Listener<'_> {
             (Stage::Auth(a), wire::INIT)
                 if a.hello[..40] == body[..40] && Flight::Init.matches(&a.hello, &body[40..]) =>
             {
-                let _ = a.reply.transmit(self.socket, addr, self.response_end());
+                admission_write(a.reply.transmit(
+                    self.socket,
+                    addr,
+                    self.response_end().min(ctx.expires),
+                ))?;
             }
             (Stage::Auth(a), wire::AUTH) if Flight::Auth.fragment(body).is_ok() => {
                 if let Some(checked) = &a.checked {
@@ -282,13 +332,25 @@ impl Listener<'_> {
                         return Ok(None);
                     }
                 } else {
-                    let (parts, _) = a
-                        .parts
-                        .get_or_insert_with(|| (Collector::new(Flight::Auth), now + PARTIAL));
+                    let (parts, expiry) = a.parts.get_or_insert_with(|| {
+                        (Collector::new(Flight::Auth), ctx.expires.min(now + PARTIAL))
+                    });
                     if let Ok(Some(auth)) = parts.add(body) {
-                        match a.owner.check(auth) {
-                            AuthCheck::Retry => a.parts = None,
+                        let assembled = checked_now()?;
+                        if assembled >= *expiry {
+                            if assembled < ctx.expires {
+                                a.parts = None;
+                                self.contexts.insert(id, ctx);
+                            }
+                            return Ok(None);
+                        }
+                        let verdict = a.owner.check(auth);
+                        if checked_now()? >= ctx.expires {
+                            return Ok(None);
+                        }
+                        match verdict {
                             AuthCheck::Retire => return Ok(None),
+                            AuthCheck::Retry => a.parts = None,
                             AuthCheck::Proof(p) => {
                                 a.parts = None;
                                 a.checked = Some(p);
@@ -300,13 +362,25 @@ impl Listener<'_> {
                     let Stage::Auth(mut a) = ctx.stage else {
                         unreachable!()
                     };
-                    let Ok((mut records, auth)) = a.owner.activate(a.checked.take().unwrap())
-                    else {
-                        return Ok(None);
+                    let (mut records, auth) = match a.owner.activate(a.checked.take().unwrap()) {
+                        Ok(result) => result,
+                        Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(None),
+                        Err(e) => return Err(e),
                     };
+                    let confirmed = checked_now()?;
+                    if confirmed >= ctx.expires {
+                        return Ok(None);
+                    }
                     let mut reply = CachedFlight::new(vec![records.seal(&[ESTABLISHED])?]);
-                    ctx.expires = Instant::now() + PRE_DATA;
-                    let _ = reply.transmit(self.socket, addr, self.response_end());
+                    if checked_now()? >= ctx.expires {
+                        return Ok(None);
+                    }
+                    ctx.expires = confirmed + PRE_DATA;
+                    admission_write(reply.transmit(
+                        self.socket,
+                        addr,
+                        self.response_end().min(ctx.expires),
+                    ))?;
                     ctx.stage = Stage::Confirmed {
                         auth,
                         reply,
@@ -317,7 +391,11 @@ impl Listener<'_> {
             (Stage::Confirmed { auth, reply, .. }, wire::AUTH)
                 if Flight::Auth.matches(auth, body) =>
             {
-                let _ = reply.transmit(self.socket, addr, self.response_end());
+                admission_write(reply.transmit(
+                    self.socket,
+                    addr,
+                    self.response_end().min(ctx.expires),
+                ))?;
             }
             (Stage::Confirmed { records, reply, .. }, wire::RECORD) if !reply.contains(&raw) => {
                 // Authentication-limit exhaustion closes this candidate. The listener
@@ -327,9 +405,12 @@ impl Listener<'_> {
                 };
                 if let Some(plain) = opened {
                     let mut message = Message::default();
-                    let Ok(done) = message.append(&plain) else {
+                    let Ok(done) = message.append(authenticated_sequence(&raw), &plain) else {
                         return Ok(None);
                     };
+                    if checked_now()? >= ctx.expires {
+                        return Ok(None);
+                    }
                     let Stage::Confirmed { records, .. } = ctx.stage else {
                         unreachable!()
                     };
@@ -357,6 +438,7 @@ pub(crate) fn admit(
     me: &Identity,
     peer: &Pin,
     key: &[u8],
+    service: [u8; 32],
     end: Instant,
 ) -> io::Result<Accepted> {
     let mut listener = Listener {
@@ -365,6 +447,7 @@ pub(crate) fn admit(
         me,
         peer,
         key,
+        service,
         end,
         contexts: HashMap::new(),
         budgets: Budgets::new(Instant::now()),
@@ -373,7 +456,7 @@ pub(crate) fn admit(
         remaining(end)?;
         listener.expire(Instant::now());
         let until = listener.next_wake();
-        match socket.read(until) {
+        match socket.read_until(until, end) {
             Ok((addr, raw)) => {
                 if let Some(session) = listener.packet(addr, raw)? {
                     return Ok(session);
@@ -410,6 +493,24 @@ mod tests {
     }
 
     #[test]
+    fn short_response_timeout_drops_only_the_opportunity() {
+        assert!(admission_write(Err(io::ErrorKind::TimedOut.into())).is_ok());
+        for kind in [
+            io::ErrorKind::HostUnreachable,
+            io::ErrorKind::NetworkUnreachable,
+            io::ErrorKind::ConnectionRefused,
+            io::ErrorKind::ConnectionReset,
+        ] {
+            assert!(admission_write(Err(kind.into())).is_ok());
+        }
+        for kind in [io::ErrorKind::NetworkDown, io::ErrorKind::PermissionDenied] {
+            assert_eq!(admission_write(Err(kind.into())).unwrap_err().kind(), kind);
+        }
+        assert_eq!(PARTIAL, Duration::from_secs(24));
+        assert_eq!(PENDING_AUTH, Duration::from_secs(40));
+        assert_eq!(PRE_DATA, Duration::from_secs(24));
+    }
+    #[test]
     fn atomic_work_buckets_global_per_ip_lru_and_expiry() {
         let now = Instant::now();
         let ip = Ipv4Addr::LOCALHOST;
@@ -438,6 +539,155 @@ mod tests {
     }
 
     #[test]
+    fn auth_collection_hands_off_to_pending_deadline_for_immediate_and_deferred_proofs() {
+        let server = crypto::identity(&[21; 32]).unwrap();
+        let client = crypto::identity(&[22; 32]).unwrap();
+        let cp = client.verifying_key();
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5011);
+        let sid = [11; 16];
+        let key = [8; 32];
+        for deferred in [false, true] {
+            for (end_ms, collection_ms, verified_ms, accepted) in [
+                (60_000, 23_990, 24_030, true),
+                (60_000, 24_000, 24_030, false),
+                (60_000, 23_990, 40_000, false),
+                (30_000, 23_990, 30_000, false),
+            ] {
+                let capture = Capture {
+                    sent: Default::default(),
+                    fail: Cell::new(false),
+                };
+                let start = Instant::now();
+                let at = |ms| start + Duration::from_millis(ms);
+                let mut listener = Listener {
+                    socket: &capture,
+                    carrier: 1,
+                    me: &server,
+                    peer: &cp,
+                    key: &key,
+                    service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
+                    end: at(end_ms),
+                    contexts: HashMap::new(),
+                    budgets: Budgets::new(start),
+                };
+                let proof = cookie(&key, 1, &sid, addr, seconds().unwrap());
+                let mut offer = crypto::ClientOffer::new(sid, &proof, 1).unwrap();
+                for packet in wire::flight(wire::INIT, &sid, &proof, offer.hello()) {
+                    listener.packet_with_clock(addr, packet, || start).unwrap();
+                }
+                let sh = capture
+                    .sent
+                    .borrow_mut()
+                    .drain(..)
+                    .flat_map(|p| wire::parse(&p).unwrap().2[1..].to_vec())
+                    .collect::<Vec<_>>();
+                let (auth, _) = offer
+                    .authenticate(&client, &server.verifying_key(), &sh)
+                    .unwrap();
+                let mut packets = wire::flight(wire::AUTH, &sid, &[], &auth);
+                let last = packets.pop().unwrap();
+                let retry = packets[0].clone();
+                for packet in packets {
+                    listener.packet_with_clock(addr, packet, || start).unwrap();
+                }
+                if deferred {
+                    listener.budgets.global[2].rate = 0.;
+                    listener.budgets.global[2].tokens = 0.;
+                }
+                // First read during this event is just before expiry. Fragment copy can
+                // finish on either side. A checked tag can finish after the collector expires.
+                let mut steps = vec![at(23_989), at(collection_ms), at(24_010)];
+                if !deferred {
+                    steps.extend([at(verified_ms), at(verified_ms)]);
+                }
+                let clock = RefCell::new(steps.into_iter());
+                let mut result =
+                    listener.packet_with_clock(addr, last, || clock.borrow_mut().next().unwrap());
+                if deferred && collection_ms < 24_000 {
+                    assert!(result.is_ok() && capture.sent.borrow().is_empty());
+                    assert!(
+                        matches!(&listener.contexts[&(addr,sid)].stage,Stage::Auth(a) if a.checked.is_some() && a.parts.is_none())
+                    );
+                    listener.budgets.global[2].tokens = 1.;
+                    let retry_times =
+                        RefCell::new([at(24_020), at(verified_ms), at(verified_ms)].into_iter());
+                    result = listener.packet_with_clock(addr, retry, || {
+                        retry_times.borrow_mut().next().unwrap()
+                    });
+                }
+                if verified_ms == end_ms {
+                    assert!(result.is_err_and(|e| e.kind() == io::ErrorKind::TimedOut));
+                } else {
+                    assert!(result.is_ok());
+                }
+                assert_eq!(capture.sent.borrow().len(), usize::from(accepted));
+                assert_eq!(
+                    listener
+                        .contexts
+                        .get(&(addr, sid))
+                        .is_some_and(|ctx| matches!(ctx.stage, Stage::Confirmed { .. })),
+                    accepted
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn late_auth_collection_stops_before_checking_the_tag_at_parent_expiry() {
+        let capture = Capture {
+            sent: Default::default(),
+            fail: Cell::new(false),
+        };
+        let server = crypto::identity(&[21; 32]).unwrap();
+        let client = crypto::identity(&[22; 32]).unwrap();
+        let peer = client.verifying_key();
+        let key = [13; 32];
+        let sid = [8; 16];
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5008);
+        let start = Instant::now();
+        let parent_end = start + PENDING_AUTH;
+        let mut listener = Listener {
+            socket: &capture,
+            carrier: 1,
+            me: &server,
+            peer: &peer,
+            key: &key,
+            service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
+            end: start + Duration::from_secs(60),
+            contexts: HashMap::new(),
+            budgets: Budgets::new(start),
+        };
+        let proof = cookie(&key, 1, &sid, addr, seconds().unwrap());
+        let offer = crypto::ClientOffer::new(sid, &proof, 1).unwrap();
+        for p in wire::flight(wire::INIT, &sid, &proof, offer.hello()) {
+            listener.packet_with_clock(addr, p, || start).unwrap();
+        }
+        capture.sent.borrow_mut().clear();
+        let mut auth = wire::flight(wire::AUTH, &sid, &[], &vec![0; wire::AUTH_SIZE]);
+        let last = auth.pop().unwrap();
+        for p in auth {
+            listener
+                .packet_with_clock(addr, p, || start + Duration::from_secs(30))
+                .unwrap();
+        }
+        let Stage::Auth(pending) = &listener.contexts[&(addr, sid)].stage else {
+            panic!("expected pending AUTH")
+        };
+        assert_eq!(pending.parts.as_ref().unwrap().1, parent_end);
+        // The clock just after the tag provider is a third checkpoint. Reaching it
+        // would mean a tag check was dispatched after the two permitted checkpoints.
+        let times = RefCell::new([parent_end - Duration::from_millis(10), parent_end].into_iter());
+        listener
+            .packet_with_clock(addr, last, || {
+                times.borrow_mut().next().expect("tag check after expiry")
+            })
+            .unwrap();
+        assert!(times.borrow_mut().next().is_none());
+        assert!(!listener.contexts.contains_key(&(addr, sid)));
+        assert!(capture.sent.borrow().is_empty());
+    }
+
+    #[test]
     fn throttled_verification_keeps_exact_auth_and_activates_once() {
         let capture = Capture {
             sent: Default::default(),
@@ -454,6 +704,7 @@ mod tests {
             me: &server,
             peer: &cp,
             key: &key,
+            service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
             end: now + Duration::from_secs(20),
             contexts: HashMap::new(),
             budgets: Budgets::new(now),
@@ -526,6 +777,7 @@ mod tests {
             me: &server,
             peer: &cp,
             key: &key,
+            service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
             end: now + Duration::from_secs(120),
             contexts: HashMap::new(),
             budgets: Budgets::new(now),
@@ -605,6 +857,7 @@ mod tests {
             me: &server,
             peer: &cp,
             key: &key,
+            service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
             end: now + Duration::from_secs(20),
             contexts: HashMap::new(),
             budgets: Budgets::new(now),

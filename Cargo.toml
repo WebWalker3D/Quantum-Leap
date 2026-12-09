@@ -18,7 +18,7 @@
 
 [package]
 name = "quantum-leap"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 publish = false
 license = "CPAL-1.0"
@@ -28,7 +28,7 @@ description = "Experimental mutually authenticated post-quantum IPv4 message tra
 fuzzing = []
 
 [dependencies]
-aes-gcm = { version = "0.10.3", features = ["zeroize"] }
+aes-gcm = { version = "0.10.3", features = ["zeroize", "std"] }
 aes = { version = "0.8.4", features = ["zeroize"] }
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.4"

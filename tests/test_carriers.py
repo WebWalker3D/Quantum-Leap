@@ -49,6 +49,20 @@ def ipv4(payload, protocol=253, options=b"", flags_and_offset=0):
 
 
 class CarrierValidationTests(unittest.TestCase):
+    def test_zero_network_addresses_cannot_identify_peers(self):
+        for host in ("0.0.0.0", "0.1.2.3", "0.255.255.255", "224.0.0.1", "255.255.255.255"):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                transport.concrete_ipv4(host)
+            with self.assertRaises(ValueError):
+                carriers._raw_address((host, 0))
+        self.assertEqual(carriers._raw_address(("0.0.0.0", 0), bind=True), ("0.0.0.0", 0))
+        for host in ("127.0.0.1", "10.1.2.3", "192.0.2.1"):
+            self.assertEqual(transport.concrete_ipv4(host), host)
+        raw = bytearray(ipv4(PAYLOAD))
+        raw[12:16] = socket.inet_aton("0.1.2.3")
+        with self.assertRaises(ValueError):
+            carriers._decode_ipv4(bytes(raw), 253)
+
     def test_direct_demo_rejects_invalid_carrier_without_opening_socket(self):
         with (patch.object(carriers.socket, "socket") as create_socket,
               redirect_stdout(io.StringIO()) as output):
@@ -179,6 +193,23 @@ class RawIPUnitTests(unittest.TestCase):
                 self.assertEqual(raw.recvfrom(65535), (PAYLOAD, (SOURCE, 0)))
                 self.assertEqual(self.kernel.recvfrom.call_count, 2)
 
+    def test_raw_dequeued_datagram_survives_soft_wake_until_hard_end(self):
+        for hard, accepted in ((102., True), (101., False)):
+            with self.subTest(hard=hard):
+                now = [100.]
+                self.kernel.gettimeout.return_value = 1.
+                def receive(_):
+                    now[0] = 101.1
+                    return ipv4(PAYLOAD), (SOURCE, 0)
+                self.kernel.recvfrom.side_effect = receive
+                with (patch.object(carriers.time, "monotonic", lambda: now[0]),
+                      carriers.raw_ip(253) as raw):
+                    if accepted:
+                        self.assertEqual(transport.read_packet(raw, 101., hard_end=hard)[-1], PAYLOAD)
+                    else:
+                        with self.assertRaises(TimeoutError):
+                            transport.read_packet(raw, 101., hard_end=hard)
+
     def test_timeout_spans_entire_filtering_loop(self):
         now = 100.
         junk = ipv4(b"junk")
@@ -270,7 +301,8 @@ class CarrierCLITests(unittest.TestCase):
         options = ["--carrier", "raw-ip", "--ip-protocol", "254",
                    "--identity", "identity.key", "--peer", "peer.pub"]
 
-        def receive(_sock, _identity, _peer, deliver, _timeout):
+        def receive(_sock, _identity, _peer, deliver, _timeout, *, service):
+            self.assertEqual(service, cli.crypto.DEFAULT_SERVICE)
             deliver(payload)
             return digest
 
@@ -278,6 +310,7 @@ class CarrierCLITests(unittest.TestCase):
             TemporaryDirectory() as directory,
             patch.object(carriers, "raw_ip") as raw_ip,
             patch.object(cli, "read_regular") as read_limit,
+            patch.object(cli, "read_pin", return_value=peer.public_bytes_raw()),
             patch.object(transport, "send", return_value=digest) as send,
             patch.object(transport, "receive", side_effect=receive) as accept,
             redirect_stdout(io.StringIO()) as stdout,
@@ -285,8 +318,7 @@ class CarrierCLITests(unittest.TestCase):
             sock = raw_ip.return_value
             output = Path(directory, "output")
             read_limit.side_effect = [
-                identity.private_bytes_raw(), peer.public_bytes_raw(), payload,
-                identity.private_bytes_raw(), peer.public_bytes_raw(),
+                identity.private_bytes_raw(), payload, identity.private_bytes_raw(),
             ]
             self.assertEqual(cli.main(["send", "--host", local, "--local-ip", local,
                                        "--input", "input"] + options), 0)

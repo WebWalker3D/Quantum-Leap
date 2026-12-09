@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Socket-like IPv4 carriers for the QLP2 transport."""
+"""Socket-like IPv4 carriers for the QLP3 transport."""
 import errno
 import socket
 import time
@@ -37,10 +37,13 @@ def raw_ip(protocol):
     return RawIPSocket(protocol)
 
 
-def _raw_address(address):
+def _raw_address(address, *, bind=False):
     host, port = address
     if port != 0:
         raise ValueError("raw IPv4 addresses must use port zero")
+    packed = socket.inet_pton(socket.AF_INET, host)
+    if not 1 <= packed[0] < 224 and not (bind and packed == bytes(4)):
+        raise ValueError("unusable IPv4 address")
     return host, 0
 
 
@@ -56,11 +59,13 @@ def _decode_ipv4(packet, protocol):
         raise ValueError("unexpected IPv4 protocol or fragmentation")
     payload = packet[header_length:]
     wire.parse(payload)
+    if not 1 <= packet[12] < 224:
+        raise ValueError("unusable IPv4 source")
     return payload, (socket.inet_ntoa(packet[12:16]), 0)
 
 
 class RawIPSocket:
-    """Linux IPv4 raw socket with QLP2 payloads and port-zero endpoint tuples."""
+    """Linux IPv4 raw socket with QLP3 payloads and port-zero endpoint tuples."""
 
     type = socket.SOCK_RAW
 
@@ -91,7 +96,7 @@ class RawIPSocket:
         self._socket.close()
 
     def bind(self, address):
-        self._socket.bind(_raw_address(address))
+        self._socket.bind(_raw_address(address, bind=True))
 
     def getsockname(self):
         return self._socket.getsockname()[0], 0
@@ -119,13 +124,11 @@ class RawIPSocket:
                     self.settimeout(left)
                 # An extra byte lets length validation detect oversized packets.
                 raw, _ = self._socket.recvfrom(MAX_IP_HEADER + wire.MAX_UDP + 1)
-                if end is not None and time.monotonic() >= end:
-                    raise TimeoutError("raw IPv4 receive timed out")
                 try:
                     payload, address = _decode_ipv4(raw, self._protocol)
                 except ValueError:
                     if timeout == 0:
-                        raise BlockingIOError(errno.EAGAIN, "no QLP2 packet available") from None
+                        raise BlockingIOError(errno.EAGAIN, "no QLP3 packet available") from None
                     continue
                 return payload[:size], address
         finally:

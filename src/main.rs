@@ -18,11 +18,11 @@
 
 #![forbid(unsafe_code)]
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use quantum_leap::{
     carrier::{Carrier, deadline},
     crypto,
-    files::{read_regular, write_new},
+    files::{read_pin, read_regular, validate_output_path, write_new},
     message::MAX_MESSAGE,
     transport,
 };
@@ -61,6 +61,8 @@ enum Command {
     Demo {
         #[command(flatten)]
         medium: Medium,
+        #[arg(long, default_value = crypto::DEFAULT_SERVICE, value_parser = service_label)]
+        service: String,
     },
     Send {
         #[command(flatten)]
@@ -104,41 +106,71 @@ struct Common {
     identity: PathBuf,
     #[arg(long)]
     peer: PathBuf,
-    #[arg(long, default_value_t = 600.0)]
+    #[arg(long, default_value_t = 600.0, value_parser = timeout_seconds)]
     timeout: f64,
+    #[arg(long, default_value = crypto::DEFAULT_SERVICE, value_parser = service_label)]
+    service: String,
 }
 
 fn error(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
 }
 
+// Only command-line grammar and value constraints use clap's usage exit.
+fn usage(message: &'static str) -> ! {
+    Cli::command()
+        .error(clap::error::ErrorKind::ValueValidation, message)
+        .exit()
+}
+
+fn service_label(value: &str) -> io::Result<String> {
+    crypto::service_id(value)?;
+    Ok(value.to_owned())
+}
+
+fn timeout_seconds(value: &str) -> Result<f64, &'static str> {
+    let seconds: f64 = value.parse().map_err(|_| "invalid timeout")?;
+    if !(1e-9..=9_223_372_036.0).contains(&seconds) {
+        return Err("timeout must be between 1 ns and 9223372036 seconds");
+    }
+    Ok(seconds)
+}
+
+fn check_ip(address: Ipv4Addr, allow_unspecified: bool) {
+    if !(1..224).contains(&address.octets()[0]) && !(allow_unspecified && address.is_unspecified())
+    {
+        usage("expected a usable IPv4 address");
+    }
+}
+
 impl Medium {
-    fn protocol(&self) -> io::Result<Option<u8>> {
+    fn protocol(&self) -> Option<u8> {
         match (self.carrier, self.ip_protocol) {
-            (Kind::Udp, None) => Ok(None),
-            (Kind::RawIp, p @ Some(253 | 254)) => Ok(p),
-            (Kind::Udp, Some(_)) => Err(error("--ip-protocol requires --carrier raw-ip")),
-            _ => Err(error("--carrier raw-ip requires --ip-protocol 253 or 254")),
+            (Kind::Udp, None) => None,
+            (Kind::RawIp, p @ Some(253 | 254)) => p,
+            (Kind::Udp, Some(_)) => usage("--ip-protocol requires --carrier raw-ip"),
+            _ => usage("--carrier raw-ip requires --ip-protocol 253 or 254"),
         }
     }
 }
 
 impl Common {
-    fn endpoint(&self, addr: Ipv4Addr, sender: bool) -> io::Result<(SocketAddrV4, Option<u8>)> {
-        let protocol = self.medium.protocol()?;
+    fn endpoint(&self, addr: Ipv4Addr, sender: bool) -> (SocketAddrV4, Option<u8>) {
+        check_ip(addr, false);
+        let protocol = self.medium.protocol();
         let port = match (protocol, self.port) {
             (Some(_), None) => 0,
             (None, Some(p)) if !sender || p > 0 => p,
-            (Some(_), Some(_)) => return Err(error("--port cannot be used with --carrier raw-ip")),
-            _ => return Err(error("UDP requires --port, positive for a destination")),
+            (Some(_), Some(_)) => usage("--port cannot be used with --carrier raw-ip"),
+            _ => usage("UDP requires --port, positive for a destination"),
         };
-        Ok((SocketAddrV4::new(addr, port), protocol))
+        (SocketAddrV4::new(addr, port), protocol)
     }
     fn keys(&self) -> io::Result<(crypto::Identity, crypto::Pin)> {
         let seed = Zeroizing::new(read_regular(&self.identity, 32, true)?);
         Ok((
             crypto::identity(&seed)?,
-            crypto::pin(&read_regular(&self.peer, 1952, false)?)?,
+            crypto::pin(&read_pin(&self.peer, 1952)?)?,
         ))
     }
 }
@@ -147,28 +179,28 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn demo(medium: Medium) -> io::Result<()> {
-    let protocol = medium.protocol()?;
+fn demo(medium: Medium, service: &str) -> io::Result<()> {
+    let protocol = medium.protocol();
     let client = crypto::identity(crypto::generate_seed()?.as_ref())?;
     let server = crypto::identity(crypto::generate_seed()?.as_ref())?;
     let client_pin = crypto::pin(&crypto::public_key(&client))?;
     let server_pin = crypto::pin(&crypto::public_key(&server))?;
     let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
-    let rx = Carrier::bind(local, protocol)?;
+    let mut rx = Carrier::bind(local, protocol)?;
     let sender_ip = if protocol.is_some() {
         Ipv4Addr::new(127, 0, 0, 2)
     } else {
         Ipv4Addr::LOCALHOST
     };
-    let tx = Carrier::bind(SocketAddrV4::new(sender_ip, 0), protocol)?;
+    let mut tx = Carrier::bind(SocketAddrV4::new(sender_ip, 0), protocol)?;
     let dest = rx.local_addr()?;
     let end = deadline(10.)?;
     let mut message = vec![0; 4097];
-    getrandom::fill(&mut message).map_err(|_| io::Error::other("OS entropy unavailable"))?;
+    getrandom::fill(&mut message).map_err(io::Error::other)?;
     std::thread::scope(|scope| -> io::Result<()> {
         let listening = scope.spawn(|| {
-            transport::receive(
-                &rx,
+            transport::receive_for_service(
+                &mut rx,
                 &server,
                 &client_pin,
                 |bytes| {
@@ -178,10 +210,19 @@ fn demo(medium: Medium) -> io::Result<()> {
                         Err(error("loopback payload mismatch"))
                     }
                 },
+                service,
                 end,
             )
         });
-        let receipt = transport::send(&tx, dest, &client, &server_pin, &message, end)?;
+        let receipt = transport::send_for_service(
+            &mut tx,
+            dest,
+            &client,
+            &server_pin,
+            &message,
+            service,
+            end,
+        )?;
         let received = listening
             .join()
             .map_err(|_| io::Error::other("receiver thread failed"))??;
@@ -201,6 +242,8 @@ fn demo(medium: Medium) -> io::Result<()> {
 fn run(command: Command) -> io::Result<()> {
     match command {
         Command::Keygen { private, public } => {
+            validate_output_path(&private)?;
+            validate_output_path(&public)?;
             let seed = crypto::generate_seed()?;
             let bytes = crypto::public_key(&crypto::identity(seed.as_ref())?);
             write_new(&private, seed.as_ref(), 0o600)?;
@@ -215,6 +258,7 @@ fn run(command: Command) -> io::Result<()> {
             }
         }
         Command::ExportPublic { private, public } => {
+            validate_output_path(&public)?;
             let seed = Zeroizing::new(read_regular(&private, 32, true)?);
             write_new(
                 &public,
@@ -222,25 +266,35 @@ fn run(command: Command) -> io::Result<()> {
                 0o644,
             )?;
         }
-        Command::Demo { medium } => return demo(medium),
+        Command::Demo { medium, service } => return demo(medium, &service),
         Command::Send {
             common,
             host,
             local_ip,
             input,
         } => {
-            let (dest, protocol) = common.endpoint(host, true)?;
-            if protocol.is_none() && local_ip.is_some() {
-                return Err(error("--local-ip requires raw-ip"));
+            let (dest, protocol) = common.endpoint(host, true);
+            if let Some(local) = local_ip {
+                if protocol.is_none() {
+                    usage("--local-ip requires raw-ip");
+                }
+                check_ip(local, true);
             }
             let (me, peer) = common.keys()?;
             let data = read_regular(&input, MAX_MESSAGE, false)?;
-            let socket = Carrier::bind(
+            let mut socket = Carrier::bind(
                 SocketAddrV4::new(local_ip.unwrap_or(Ipv4Addr::UNSPECIFIED), 0),
                 protocol,
             )?;
-            let receipt =
-                transport::send(&socket, dest, &me, &peer, &data, deadline(common.timeout)?)?;
+            let receipt = transport::send_for_service(
+                &mut socket,
+                dest,
+                &me,
+                &peer,
+                &data,
+                &common.service,
+                deadline(common.timeout)?,
+            )?;
             let _ = writeln!(
                 io::stdout().lock(),
                 "Received authenticated receipt. SHA-256 {}",
@@ -252,11 +306,9 @@ fn run(command: Command) -> io::Result<()> {
             bind,
             output,
         } => {
-            let (address, protocol) = common.endpoint(bind, false)?;
-            if bind.is_unspecified() {
-                return Err(error("receiver requires a concrete IPv4 bind address"));
-            }
+            let (address, protocol) = common.endpoint(bind, false);
             let (me, peer) = common.keys()?;
+            validate_output_path(&output)?;
             match fs::symlink_metadata(&output) {
                 Ok(_) => {
                     return Err(io::Error::new(
@@ -267,7 +319,7 @@ fn run(command: Command) -> io::Result<()> {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }
-            let socket = Carrier::bind(address, protocol)?;
+            let mut socket = Carrier::bind(address, protocol)?;
             let end = deadline(common.timeout)?;
             let endpoint = match protocol {
                 Some(p) => format!("{bind} (raw IPv4 protocol {p})"),
@@ -275,11 +327,23 @@ fn run(command: Command) -> io::Result<()> {
             };
             writeln!(io::stdout().lock(), "Listening on {endpoint}")?;
             io::stdout().flush()?;
-            let receipt = transport::receive(
-                &socket,
+            let receipt = transport::receive_for_service(
+                &mut socket,
                 &me,
                 &peer,
-                |data| write_new(&output, data, 0o600),
+                |data| {
+                    write_new(&output, data, 0o600).map_err(|e| {
+                        if e.kind() == io::ErrorKind::AlreadyExists {
+                            io::Error::new(
+                                e.kind(),
+                                format!("output publication conflict: {}: {e}", output.display()),
+                            )
+                        } else {
+                            e
+                        }
+                    })
+                },
+                &common.service,
                 end,
             )?;
             let _ = writeln!(
@@ -297,7 +361,14 @@ fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             let _ = writeln!(io::stderr().lock(), "quantum-leap: {e}");
-            std::process::ExitCode::FAILURE
+            if e.get_ref()
+                .and_then(|e| e.downcast_ref::<transport::SendError>())
+                .is_some_and(|e| e.outcome == transport::SendOutcome::Unconfirmed)
+            {
+                std::process::ExitCode::from(3)
+            } else {
+                std::process::ExitCode::FAILURE
+            }
         }
     }
 }

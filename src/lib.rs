@@ -34,6 +34,6 @@ pub(crate) fn invalid(message: &'static str) -> io::Error {
 
 pub(crate) fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut value = [0u8; N];
-    getrandom::fill(&mut value).map_err(|_| io::Error::other("OS entropy unavailable"))?;
+    getrandom::fill(&mut value).map_err(io::Error::other)?;
     Ok(value)
 }
