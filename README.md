@@ -21,11 +21,67 @@ Upgrade both endpoints together. The [exact contract](docs/PROTOCOL_V4.md),
 [security model](SECURITY.md), [V3 gap dispositions](docs/audits/V4_REMEDIATION.md)
 and [validation record](docs/VALIDATION.md) qualify every capability.
 
+**V4 verification:** [all five hosted CI jobs passed](https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48335698025)
+on implementation [`9f5ac02`](https://github.com/WebWalker3D/Quantum-Leap/commit/9f5ac02b89b1532581171f36cf8a7b0fc3689a0c),
+including actual native IPv4/IPv6 transfers between Rust and Python over both
+experimental protocol numbers. The validation record distinguishes privileged
+execution from ordinary test skips and documents the corrected latency fixture.
+
 Existing Internet routers still route IP packets. Quantum Leap replaces transport
 and authentication functions for participating applications; it cannot replace IP
 across unchanged routers or force a NAT/firewall to permit a new protocol. The
 outer IP header, carrier metadata, session IDs, sizes and timing remain visible.
 All application bytes are encrypted and authenticated.
+
+## Shard Rush integration
+
+V4 incorporates mechanisms from [Shard Rush](https://github.com/WebWalker3D/Shard-Rush)
+through independent implementations in Quantum Leap's Rust and Python stacks.
+They run inside Quantum Leap's post-quantum authenticated sessions and are part
+of the implemented V4 profile.
+
+| Adapted mechanism | What Quantum Leap implements |
+|---|---|
+| Bounded pipelining and receiver-granted work | Up to 2048 DATA positions, separate authenticated receiver credit, and one aggregate congestion controller and pacer |
+| Pipeline batching | Two independently encrypted records can share a datagram; failed bundles are repaired using the original ciphertext in standalone datagrams |
+| Verified shard reuse | 64 KiB shards represented as RAW data, ZERO blocks, unchanged same-offset BASIS blocks, or earlier REPEAT blocks |
+| Verified final publication | Basis, shard and final-object checks before publication; file and destination-directory synchronization before successful acceptance |
+
+The `send-object` and `receive-object` commands enable the object recipes; examples
+follow below. A basis must be explicitly supplied at both endpoints when used;
+remote peers cannot select local paths. Shard Rush's TCP/TLS transport, multiple
+TCP lanes, fallback engine and C++ dependencies are not embedded. The
+[integration report](docs/SHARD_RUSH_INTEGRATION.md) records the inspected source
+revision, mechanism mapping, licensing and scope. Partial resume, general
+compression and content-defined delta remain outside V4.
+
+### Measured V4 results
+
+The complete V4 implementation improved fresh-data goodput in a local UDP/IPv4
+experiment using 8 MiB high-entropy messages, 10 Mb/s per direction, 100 ms
+round-trip propagation and 125,000-byte directional queues. Each row has three
+trials per version; all compared transfers verified exact bytes and receipts.
+
+| Direction | V3 median Mb/s | V4 median Mb/s (range) | Ratio of median goodputs |
+|---|---:|---:|---:|
+| Python → Rust | 1.165 | 5.175 (4.924–5.938) | 4.442× |
+| Rust → Python | 0.748 | 5.506 (2.078–6.008) | 7.364× |
+
+These ratios measure all V4 changes together; Shard Rush's individual contribution
+was not isolated. Corrected V4 trials ran after the unchanged V3 baselines, so
+host-load differences can affect the comparison. Separate 1 MiB trials with
+±5 ms jitter reached only 0.767–1.028 Mb/s, an unresolved performance weakness.
+The [performance report and raw trials](docs/PERFORMANCE_V4.md) retain the full
+method, scheduling limits and outliers. Routed WAN speed and TCP/QUIC superiority
+have not been established.
+
+Shard reuse also reduces encoded object bytes when the content permits it. An
+8 MiB object with one changed 64 KiB shard encoded to **69,872 bytes** with a
+matching basis, versus **8,392,944 bytes** for literal encoding. Fresh
+high-entropy data retained that literal size. These are encoded pack sizes before
+transport overhead. See the [encoding measurements](docs/audits/data/v4-object-encoding.json)
+and the object-delivery section below for verification and information-leakage
+boundaries.
 
 ## What V4 implements
 
