@@ -215,18 +215,79 @@ trusted dependencies. Commands and statistics are retained in
 
 ## Hosted CI and publication provenance
 
-The final source tree will be published only after the combined review. This
-section will then record the actual source SHA, exact tree comparison, workflow
-run and job results. At this prepublication checkpoint no V3 hosted result is
-being claimed.
+**All five jobs passed** in [GitHub Actions run 4](https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48305656082)
+for published source
+[`8366a90eb212e52475dc50965959bba8668caca5`](https://github.com/WebWalker3D/Quantum-Leap/commit/8366a90eb212e52475dc50965959bba8668caca5).
+The run's overall conclusion was success. Job logs were inspected for actual
+test results, providers, native invocations, output hashes and fuzz completion.
+The machine-readable record is [v3-hosted-ci.json](audits/data/v3-hosted-ci.json).
 
-The configured workflow has five jobs: Python 3.11/3.12/3.13, Rust and fuzz.
-It repeats the installed-distribution checks, actual Rust/Python CLI checks,
-8 MiB UDP interoperation, all 16 fault cases, both RTT experiments and four
-instrumented fuzz campaigns. Privileged Linux steps execute real protocol 253
-and 254: Python native carrier tests/demos, Rust demos, and two-way raw-IP
-interoperation. A future successful job must be inspected for actual native
-execution; an unprivileged skip cannot substitute for it.
+The published source tree is
+`eabff654d4571712813d8c67faecae3c53cd8bc6`, exactly matching local reviewed-and-documented
+checkpoint `26d662f98710f6d1b486416098a0a6f987118e67`. The GitHub-created tree and
+the subsequently fetched Git tree both matched that value, and their file diff
+was empty. Publication used a non-forced expected-parent update after preserving
+the concurrent CPAL commit. The commit contains no co-author trailer.
+This completed CI record was added afterward as a documentation-only follow-up;
+the tested source SHA above remains the build/test reference. Source, tests,
+fixtures, manifests, locks and workflow are unchanged by that follow-up.
+
+| Hosted job | Completed evidence |
+|---|---|
+| Python 3.11.18 | Installed sdist-built wheel: 137 collected, 135 passed, two explicit skips; 24 optimized transport tests passed |
+| Python 3.12.16 | Same installed/optimized checks; additionally all 19 carrier tests passed with privileges, plus actual raw 253 and 254 demos |
+| Python 3.13.18 | Installed sdist-built wheel: 137 collected, 135 passed, two explicit skips; 24 optimized transport tests passed |
+| Rust 1.100.1 | Formatting, all-target Clippy, all 57 tests, build, all four Python/Rust CLI tests, fixed vectors, UDP demo, two-way 8 MiB transfer, all 16 fault cases, both RTT scenarios, raw demos and two-way native interoperation passed |
+| Fuzz | All four instrumented 30-second campaigns completed under pinned nightly/cargo-fuzz with no crash/assertion |
+
+The unprivileged Python matrix's two skips were the missing raw capability and
+the Rust binary built in the separate Rust job. They were not counted as passes.
+The privileged Python 3.12 carrier job and separate actual Rust/Python CLI job
+exercise those respective cases. All three Python jobs reported cryptography
+51.0.1 with the actual OpenSSL 4.1.1 provider; the 3.13 job's allowed dependency
+range resolved to that same version.
+
+### Real native execution
+
+The privileged Python job verified 4097-byte demos separately over protocol
+253 and protocol 254. The Rust job ran its two explicit raw-carrier demos and
+then both commands below successfully:
+
+```
+sudo "$(command -v python)" tools/interop.py --ip-protocol 253
+sudo "$(command -v python)" tools/interop.py --ip-protocol 254
+```
+
+For **each protocol**, Python-to-Rust and Rust-to-Python verified **1,310,976
+bytes** with SHA-256
+`6e978a8cfd60f5364bed0472421f602193e07bedc7b98fd22c784d2322298b1d`.
+These four actual transfers cross the 1024-record epoch boundary. The selected
+carrier is the Linux raw socket profile, with no TCP/UDP wrapper or fallback.
+This is native Linux loopback evidence, not separate-host/NAT/firewall or public
+Internet reachability evidence.
+
+### Hosted latency and fuzz repetitions
+
+The final source repeated the large and elevated-RTT cases successfully:
+
+| Direction | Payload / injected RTT | Elapsed | DATA retransmissions |
+|---|---|---:|---:|
+| Python to Rust | 8 MiB / 100 ms | 53.634 s | 0 |
+| Rust to Python | 8 MiB / 100 ms | 69.697 s | 0 |
+| Python to Rust | 8800 bytes / 300 ms | 2.410 s | 0 |
+| Rust to Python | 8800 bytes / 300 ms | 2.433 s | 0 |
+
+Every 8 MiB run sent each of its 7627 DATA chunks exactly once and verified the
+complete output and receipt. The same controlled-measurement qualifications
+above apply; differences from local times are not universal performance claims.
+
+Hosted fuzz executions were **555,922 wire**, **3,888,676 IPv4**, **318,604
+message**, and **116,271 records**, totaling **4,879,473**. Each target reported
+31 elapsed seconds for its 30-second configured campaign, with seed 20261209,
+maximum length 16384 and per-input timeout five seconds. The workflow uses the
+cargo-fuzz AddressSanitizer defaults without the local `ASAN_OPTIONS` override.
+No crash or assertion failure was reported. These execution counts still
+include repeated inputs and do not establish exhaustive coverage or leak freedom.
 
 ## Evidence still outstanding
 

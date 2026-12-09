@@ -124,9 +124,11 @@ The final re-review report SHA-256 was
 `1f8ce68c5970887c7fec78456480a936e544015b6e2df65abd9955776a843fd9`.
 
 All actionable findings from the scoped and whole-branch reviews are closed.
-The disposition is ready for publication and hosted verification, not production
-security certification. Exact remote-tree verification and real hosted native
-253/254 execution are recorded separately in VALIDATION.md when completed.
+The review found the source ready for publication and hosted verification; it
+did not provide production security certification. Exact remote-tree verification and real hosted native
+253/254 execution subsequently passed, along with all five hosted jobs on source
+`8366a90eb212e52475dc50965959bba8668caca5`. The completed evidence and its limits
+are recorded in [VALIDATION.md](../VALIDATION.md).
 
 The reviewer explicitly did not establish mathematical security, side-channel
 resistance, exhaustive provider/dependency audit, complete erasure, arbitrary

@@ -1,0 +1,786 @@
+{
+  "date": "2026-12-09",
+  "repository": "WebWalker3D/Quantum-Leap",
+  "source_commit": "8366a90eb212e52475dc50965959bba8668caca5",
+  "source_tree": "eabff654d4571712813d8c67faecae3c53cd8bc6",
+  "reviewed_local_head": "26d662f98710f6d1b486416098a0a6f987118e67",
+  "exact_tree_match": true,
+  "workflow": {
+    "id": 48305656082,
+    "run_number": 4,
+    "url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48305656082",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  "jobs": [
+    {
+      "id": 148309273968,
+      "name": "rust",
+      "conclusion": "success",
+      "url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48305656082/job/148309273968"
+    },
+    {
+      "id": 148309274184,
+      "name": "reference (3.11, ==51.0.1)",
+      "conclusion": "success",
+      "url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48305656082/job/148309274184"
+    },
+    {
+      "id": 148309274194,
+      "name": "reference (3.13, >=51.0.1,<52.0.0)",
+      "conclusion": "success",
+      "url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48305656082/job/148309274194"
+    },
+    {
+      "id": 148309274304,
+      "name": "fuzz",
+      "conclusion": "success",
+      "url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48305656082/job/148309274304"
+    },
+    {
+      "id": 148309274353,
+      "name": "reference (3.12, ==51.0.1)",
+      "conclusion": "success",
+      "url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48305656082/job/148309274353"
+    }
+  ],
+  "python": [
+    {
+      "job_id": 148309274184,
+      "python": "3.11.18",
+      "cryptography": "51.0.1",
+      "provider": "OpenSSL 4.1.1 1 Dec 2026",
+      "installed_suite": {
+        "collected": 137,
+        "passed": 135,
+        "skipped": 2,
+        "skip_reasons": [
+          "CAP_NET_RAW unavailable in unprivileged run",
+          "Rust binary built in separate Rust job"
+        ]
+      },
+      "optimized_transport_tests": 24,
+      "distribution": {
+        "artifacts": [
+          {
+            "name": "quantum_leap_transport-0.3.0.tar.gz",
+            "sha256": "17ff7bcc5c61c3bd5d09974fdb1096e60fcdf27003966f087258bf8fecb7201e",
+            "size": 134778
+          },
+          {
+            "name": "quantum_leap_transport-0.3.0-py3-none-any.whl",
+            "sha256": "9cbf1a6f01f5bfcf98b5c494e4677702931216a894a0473bd42c78f284097154",
+            "size": 51958
+          }
+        ],
+        "dependency_environment": "preinstalled site packages and supplied PYTHONPATH, pip --no-deps",
+        "setuptools": "84.2.1",
+        "verified_test_files": [
+          "test_carriers.py",
+          "test_cli.py",
+          "test_crypto.py",
+          "test_fault_matrix.py",
+          "test_files.py",
+          "test_fuzz.py",
+          "test_interop.py",
+          "test_transport.py",
+          "test_v2_state.py",
+          "test_wire.py"
+        ],
+        "version": "0.3.0",
+        "wheel_builder": "0.48.0"
+      }
+    },
+    {
+      "job_id": 148309274194,
+      "python": "3.13.18",
+      "cryptography": "51.0.1",
+      "provider": "OpenSSL 4.1.1 1 Dec 2026",
+      "installed_suite": {
+        "collected": 137,
+        "passed": 135,
+        "skipped": 2,
+        "skip_reasons": [
+          "CAP_NET_RAW unavailable in unprivileged run",
+          "Rust binary built in separate Rust job"
+        ]
+      },
+      "optimized_transport_tests": 24,
+      "distribution": {
+        "artifacts": [
+          {
+            "name": "quantum_leap_transport-0.3.0.tar.gz",
+            "sha256": "a3e8094d1aab8a002dad8f32fc9b6ccd7827eeecfb5230cf0bc5d5397da7d73a",
+            "size": 134797
+          },
+          {
+            "name": "quantum_leap_transport-0.3.0-py3-none-any.whl",
+            "sha256": "474ad6e78d65084faac2cf52b4a4c7f90299e73f94dd01ee176a4bf3c3cc4fb3",
+            "size": 51958
+          }
+        ],
+        "dependency_environment": "preinstalled site packages and supplied PYTHONPATH, pip --no-deps",
+        "setuptools": "84.2.1",
+        "verified_test_files": [
+          "test_carriers.py",
+          "test_cli.py",
+          "test_crypto.py",
+          "test_fault_matrix.py",
+          "test_files.py",
+          "test_fuzz.py",
+          "test_interop.py",
+          "test_transport.py",
+          "test_v2_state.py",
+          "test_wire.py"
+        ],
+        "version": "0.3.0",
+        "wheel_builder": "0.48.0"
+      }
+    },
+    {
+      "job_id": 148309274353,
+      "python": "3.12.16",
+      "cryptography": "51.0.1",
+      "provider": "OpenSSL 4.1.1 1 Dec 2026",
+      "installed_suite": {
+        "collected": 137,
+        "passed": 135,
+        "skipped": 2,
+        "skip_reasons": [
+          "CAP_NET_RAW unavailable in unprivileged run",
+          "Rust binary built in separate Rust job"
+        ]
+      },
+      "optimized_transport_tests": 24,
+      "distribution": {
+        "artifacts": [
+          {
+            "name": "quantum_leap_transport-0.3.0.tar.gz",
+            "sha256": "157d43a03c682efe2fca4f3b8ae9a97a5d2607d225e1ecfb2b7ea45135440572",
+            "size": 134810
+          },
+          {
+            "name": "quantum_leap_transport-0.3.0-py3-none-any.whl",
+            "sha256": "abe7c40d679e17f4612893dac004d5d74f94ed8b7924b1f53b052ca60f9a47d9",
+            "size": 51958
+          }
+        ],
+        "dependency_environment": "preinstalled site packages and supplied PYTHONPATH, pip --no-deps",
+        "setuptools": "84.2.1",
+        "verified_test_files": [
+          "test_carriers.py",
+          "test_cli.py",
+          "test_crypto.py",
+          "test_fault_matrix.py",
+          "test_files.py",
+          "test_fuzz.py",
+          "test_interop.py",
+          "test_transport.py",
+          "test_v2_state.py",
+          "test_wire.py"
+        ],
+        "version": "0.3.0",
+        "wheel_builder": "0.48.0"
+      }
+    }
+  ],
+  "rust": {
+    "tests_passed": 57,
+    "cli_tests_passed": 4,
+    "format_lint_build": "passed",
+    "ordinary_udp_bytes_each_direction": 8388608
+  },
+  "native": {
+    "protocols": [
+      253,
+      254
+    ],
+    "python_privileged_carrier_tests": 19,
+    "python_demo_bytes_each": 4097,
+    "rust_demo_bytes_each": 4097,
+    "interop_bytes_each_direction_each_protocol": 1310976,
+    "interop_sha256": "6e978a8cfd60f5364bed0472421f602193e07bedc7b98fd22c784d2322298b1d",
+    "scope": "Real Linux raw-socket loopback; not arbitrary routed Internet reachability"
+  },
+  "fault_matrix": [
+    {
+      "bytes": 1128617,
+      "case": "python-to-rust-faults",
+      "chunks_by_transmission_count": {
+        "1": 1025,
+        "2": 2
+      },
+      "data_retransmissions": 2,
+      "data_transmissions": 1029,
+      "elapsed_seconds": 4.49,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 1027,
+      "max_relay_flight_estimate": 15,
+      "receiver_exit": 0,
+      "scenario": "faults",
+      "sender_exit": 0,
+      "sha256": "cae366af753040311c30bc242dbbf9e593d556ce577178e2fa5ab7dce635e95f",
+      "unique_data_chunks": 1027,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 1030,
+        "injected-exact-duplicate": 1,
+        "injected-invalid-tag": 1,
+        "intentionally-dropped": 3,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 1029
+      }
+    },
+    {
+      "bytes": 70400,
+      "case": "python-to-rust-latency",
+      "chunks_by_transmission_count": {
+        "1": 64
+      },
+      "configured_rtt_ms": 100,
+      "data_retransmissions": 0,
+      "data_transmissions": 64,
+      "elapsed_seconds": 1.377,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 64,
+      "max_relay_flight_estimate": 16,
+      "operation_timeout_seconds": 10,
+      "receiver_exit": 0,
+      "scenario": "latency",
+      "sender_exit": 0,
+      "sha256": "0f3795f2c29d74cd16800cad465fcc9c5d0a9b4978d98b84722eff765c4c5489",
+      "unique_data_chunks": 64,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 65,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 65
+      }
+    },
+    {
+      "bytes": 4097,
+      "case": "python-to-rust-wrong-service",
+      "chunks_by_transmission_count": {},
+      "data_retransmissions": 0,
+      "data_transmissions": 0,
+      "elapsed_seconds": 2.352,
+      "forwarded_receipts": 0,
+      "forwarded_unique_data_chunks": 0,
+      "max_relay_flight_estimate": 0,
+      "receiver_exit": 1,
+      "scenario": "wrong-service",
+      "sender_exit": 1,
+      "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+      "unique_data_chunks": 0,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 4,
+        "s2c-kind-2": 1
+      }
+    },
+    {
+      "bytes": 4097,
+      "case": "python-to-rust-wrong-client-pin",
+      "chunks_by_transmission_count": {},
+      "data_retransmissions": 0,
+      "data_transmissions": 0,
+      "elapsed_seconds": 2.358,
+      "forwarded_receipts": 0,
+      "forwarded_unique_data_chunks": 0,
+      "max_relay_flight_estimate": 0,
+      "receiver_exit": 1,
+      "scenario": "wrong-client-pin",
+      "sender_exit": 1,
+      "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+      "unique_data_chunks": 0,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 8,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5
+      }
+    },
+    {
+      "bytes": 4097,
+      "case": "python-to-rust-wrong-server-pin",
+      "chunks_by_transmission_count": {},
+      "data_retransmissions": 0,
+      "data_transmissions": 0,
+      "elapsed_seconds": 2.358,
+      "forwarded_receipts": 0,
+      "forwarded_unique_data_chunks": 0,
+      "max_relay_flight_estimate": 0,
+      "receiver_exit": 1,
+      "scenario": "wrong-server-pin",
+      "sender_exit": 1,
+      "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+      "unique_data_chunks": 0,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 4,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 10
+      }
+    },
+    {
+      "bytes": 4097,
+      "case": "python-to-rust-publication-conflict",
+      "chunks_by_transmission_count": {
+        "1": 3,
+        "4": 1
+      },
+      "data_retransmissions": 3,
+      "data_transmissions": 7,
+      "elapsed_seconds": 2.352,
+      "forwarded_receipts": 0,
+      "forwarded_unique_data_chunks": 4,
+      "max_relay_flight_estimate": 2,
+      "receiver_exit": 1,
+      "scenario": "publication-conflict",
+      "sender_exit": 3,
+      "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+      "unique_data_chunks": 4,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 7,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 4
+      }
+    },
+    {
+      "bytes": 4097,
+      "case": "python-to-rust-receipt-loss",
+      "chunks_by_transmission_count": {
+        "1": 3,
+        "4": 1
+      },
+      "data_retransmissions": 3,
+      "data_transmissions": 7,
+      "elapsed_seconds": 2.347,
+      "forwarded_receipts": 0,
+      "forwarded_unique_data_chunks": 4,
+      "max_relay_flight_estimate": 2,
+      "receiver_exit": 0,
+      "scenario": "receipt-loss",
+      "sender_exit": 3,
+      "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+      "unique_data_chunks": 4,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 7,
+        "dropped-receipts": 4,
+        "intentionally-dropped": 4,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 8
+      }
+    },
+    {
+      "bytes": 4097,
+      "case": "python-to-rust-first-data-loss",
+      "chunks_by_transmission_count": {
+        "2": 1
+      },
+      "data_retransmissions": 1,
+      "data_transmissions": 2,
+      "elapsed_seconds": 2.359,
+      "forwarded_receipts": 0,
+      "forwarded_unique_data_chunks": 0,
+      "max_relay_flight_estimate": 1,
+      "receiver_exit": 1,
+      "scenario": "first-data-loss",
+      "sender_exit": 3,
+      "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+      "unique_data_chunks": 1,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 2,
+        "dropped-first-data": 2,
+        "intentionally-dropped": 2,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 1
+      }
+    },
+    {
+      "bytes": 1128617,
+      "case": "rust-to-python-faults",
+      "chunks_by_transmission_count": {
+        "1": 1025,
+        "2": 2
+      },
+      "data_retransmissions": 2,
+      "data_transmissions": 1029,
+      "elapsed_seconds": 6.183,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 1027,
+      "max_relay_flight_estimate": 10,
+      "receiver_exit": 0,
+      "scenario": "faults",
+      "sender_exit": 0,
+      "sha256": "cae366af753040311c30bc242dbbf9e593d556ce577178e2fa5ab7dce635e95f",
+      "unique_data_chunks": 1027,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 1030,
+        "injected-exact-duplicate": 1,
+        "injected-invalid-tag": 1,
+        "intentionally-dropped": 3,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 1029
+      }
+    },
+    {
+      "bytes": 70400,
+      "case": "rust-to-python-latency",
+      "chunks_by_transmission_count": {
+        "1": 64
+      },
+      "configured_rtt_ms": 100,
+      "data_retransmissions": 0,
+      "data_transmissions": 64,
+      "elapsed_seconds": 1.49,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 64,
+      "max_relay_flight_estimate": 12,
+      "operation_timeout_seconds": 10,
+      "receiver_exit": 0,
+      "scenario": "latency",
+      "sender_exit": 0,
+      "sha256": "0f3795f2c29d74cd16800cad465fcc9c5d0a9b4978d98b84722eff765c4c5489",
+      "unique_data_chunks": 64,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 65,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 65
+      }
+    },
+    {
+      "bytes": 4097,
+      "case": "rust-to-python-wrong-service",
+      "chunks_by_transmission_count": {},
+      "data_retransmissions": 0,
+      "data_transmissions": 0,
+      "elapsed_seconds": 2.377,
+      "forwarded_receipts": 0,
+      "forwarded_unique_data_chunks": 0,
+      "max_relay_flight_estimate": 0,
+      "receiver_exit": 1,
+      "scenario": "wrong-service",
+      "sender_exit": 1,
+      "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+      "unique_data_chunks": 0,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 4,
+        "s2c-kind-2": 1
+      }
+    },
+    {
+      "bytes": 4097,
+      "case": "rust-to-python-wrong-client-pin",
+      "chunks_by_transmission_count": {},
+      "data_retransmissions": 0,
+      "data_transmissions": 0,
+      "elapsed_seconds": 2.37,
+      "forwarded_receipts": 0,
+      "forwarded_unique_data_chunks": 0,
+      "max_relay_flight_estimate": 0,
+      "receiver_exit": 1,
+      "scenario": "wrong-client-pin",
+      "sender_exit": 1,
+      "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+      "unique_data_chunks": 0,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 8,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5
+      }
+    },
+    {
+      "bytes": 4097,
+      "case": "rust-to-python-wrong-server-pin",
+      "chunks_by_transmission_count": {},
+      "data_retransmissions": 0,
+      "data_transmissions": 0,
+      "elapsed_seconds": 2.37,
+      "forwarded_receipts": 0,
+      "forwarded_unique_data_chunks": 0,
+      "max_relay_flight_estimate": 0,
+      "receiver_exit": 1,
+      "scenario": "wrong-server-pin",
+      "sender_exit": 1,
+      "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+      "unique_data_chunks": 0,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 4,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 10
+      }
+    },
+    {
+      "bytes": 4097,
+      "case": "rust-to-python-publication-conflict",
+      "chunks_by_transmission_count": {
+        "1": 3,
+        "4": 1
+      },
+      "data_retransmissions": 3,
+      "data_transmissions": 7,
+      "elapsed_seconds": 2.368,
+      "forwarded_receipts": 0,
+      "forwarded_unique_data_chunks": 4,
+      "max_relay_flight_estimate": 1,
+      "receiver_exit": 1,
+      "scenario": "publication-conflict",
+      "sender_exit": 3,
+      "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+      "unique_data_chunks": 4,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 7,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 4
+      }
+    },
+    {
+      "bytes": 4097,
+      "case": "rust-to-python-receipt-loss",
+      "chunks_by_transmission_count": {
+        "1": 3,
+        "4": 1
+      },
+      "data_retransmissions": 3,
+      "data_transmissions": 7,
+      "elapsed_seconds": 2.369,
+      "forwarded_receipts": 0,
+      "forwarded_unique_data_chunks": 4,
+      "max_relay_flight_estimate": 1,
+      "receiver_exit": 0,
+      "scenario": "receipt-loss",
+      "sender_exit": 3,
+      "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+      "unique_data_chunks": 4,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 7,
+        "dropped-receipts": 4,
+        "intentionally-dropped": 4,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 8
+      }
+    },
+    {
+      "bytes": 4097,
+      "case": "rust-to-python-first-data-loss",
+      "chunks_by_transmission_count": {
+        "2": 1
+      },
+      "data_retransmissions": 1,
+      "data_transmissions": 2,
+      "elapsed_seconds": 2.361,
+      "forwarded_receipts": 0,
+      "forwarded_unique_data_chunks": 0,
+      "max_relay_flight_estimate": 1,
+      "receiver_exit": 1,
+      "scenario": "first-data-loss",
+      "sender_exit": 3,
+      "sha256": "1e973d029df2b2c66cb42a942c5edb45966f02abaff29fe99410e44d271d0efc",
+      "unique_data_chunks": 1,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 2,
+        "dropped-first-data": 2,
+        "intentionally-dropped": 2,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 1
+      }
+    }
+  ],
+  "maximum_latency": [
+    {
+      "bytes": 8388608,
+      "case": "python-to-rust-latency",
+      "chunks_by_transmission_count": {
+        "1": 7627
+      },
+      "configured_rtt_ms": 100,
+      "data_retransmissions": 0,
+      "data_transmissions": 7627,
+      "elapsed_seconds": 53.634,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 7627,
+      "max_relay_flight_estimate": 16,
+      "operation_timeout_seconds": 180,
+      "receiver_exit": 0,
+      "scenario": "latency",
+      "sender_exit": 0,
+      "sha256": "7d212b9c884f5c77896de960ae17cc341cda43b14d6a971f34ca29ebd4badf7f",
+      "unique_data_chunks": 7627,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 7628,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 7628
+      }
+    },
+    {
+      "bytes": 8388608,
+      "case": "rust-to-python-latency",
+      "chunks_by_transmission_count": {
+        "1": 7627
+      },
+      "configured_rtt_ms": 100,
+      "data_retransmissions": 0,
+      "data_transmissions": 7627,
+      "elapsed_seconds": 69.697,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 7627,
+      "max_relay_flight_estimate": 12,
+      "operation_timeout_seconds": 180,
+      "receiver_exit": 0,
+      "scenario": "latency",
+      "sender_exit": 0,
+      "sha256": "7d212b9c884f5c77896de960ae17cc341cda43b14d6a971f34ca29ebd4badf7f",
+      "unique_data_chunks": 7627,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 7628,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 7628
+      }
+    }
+  ],
+  "elevated_latency": [
+    {
+      "bytes": 8800,
+      "case": "python-to-rust-latency",
+      "chunks_by_transmission_count": {
+        "1": 8
+      },
+      "configured_rtt_ms": 300,
+      "data_retransmissions": 0,
+      "data_transmissions": 8,
+      "elapsed_seconds": 2.41,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 8,
+      "max_relay_flight_estimate": 4,
+      "operation_timeout_seconds": 20,
+      "receiver_exit": 0,
+      "scenario": "latency",
+      "sender_exit": 0,
+      "sha256": "5c6996d64dee5b27268adf2d915626586065d80ff0da80459969e7f37c4d4cce",
+      "unique_data_chunks": 8,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 9,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 9
+      }
+    },
+    {
+      "bytes": 8800,
+      "case": "rust-to-python-latency",
+      "chunks_by_transmission_count": {
+        "1": 8
+      },
+      "configured_rtt_ms": 300,
+      "data_retransmissions": 0,
+      "data_transmissions": 8,
+      "elapsed_seconds": 2.433,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 8,
+      "max_relay_flight_estimate": 4,
+      "operation_timeout_seconds": 20,
+      "receiver_exit": 0,
+      "scenario": "latency",
+      "sender_exit": 0,
+      "sha256": "5c6996d64dee5b27268adf2d915626586065d80ff0da80459969e7f37c4d4cce",
+      "unique_data_chunks": 8,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 2,
+        "c2s-kind-5": 4,
+        "c2s-kind-6": 9,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 5,
+        "s2c-kind-6": 9
+      }
+    }
+  ],
+  "fuzz": {
+    "compiler": "nightly-2026-12-08",
+    "cargo_fuzz": "0.13.2",
+    "seed": 20261209,
+    "max_total_time_seconds": 30,
+    "max_len": 16384,
+    "timeout_seconds": 5,
+    "sanitizer": "cargo-fuzz AddressSanitizer defaults; no explicit ASAN_OPTIONS override",
+    "targets": {
+      "wire": {
+        "executions": 555922,
+        "elapsed_seconds_reported": 31,
+        "outcome": "completed"
+      },
+      "ipv4": {
+        "executions": 3888676,
+        "elapsed_seconds_reported": 31,
+        "outcome": "completed"
+      },
+      "message": {
+        "executions": 318604,
+        "elapsed_seconds_reported": 31,
+        "outcome": "completed"
+      },
+      "records": {
+        "executions": 116271,
+        "elapsed_seconds_reported": 31,
+        "outcome": "completed"
+      }
+    },
+    "total_executions": 4879473,
+    "scope": "Executions include repeats; not unique paths or proof of security"
+  }
+}
