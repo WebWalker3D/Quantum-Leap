@@ -5,6 +5,13 @@ Assessment date: **9 December 2026**. Corrected V4 source checkpoint:
 experiments with configured bandwidth, delay and finite queues. They are not
 routed Internet measurements, security evidence or a comparison with TCP/QUIC.
 
+The publicly available runtime at
+[`9f5ac02b89b1532581171f36cf8a7b0fc3689a0c`](https://github.com/WebWalker3D/Quantum-Leap/commit/9f5ac02b89b1532581171f36cf8a7b0fc3689a0c)
+has byte-identical runtime, build inputs and physical benchmark sources to the
+clean local measurement checkpoint. The later CI latency-fixture correction is
+separate from this benchmark; the [provenance record](audits/data/v4-build-provenance.json)
+names the verified path sets.
+
 ## Repeated fresh-data comparison
 
 With the same 8 MiB high-entropy input and configured 10 Mb/s, 100 ms round-trip

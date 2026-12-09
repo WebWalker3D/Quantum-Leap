@@ -1,0 +1,698 @@
+{
+  "assessed_date": "2026-12-09",
+  "source_commit": "9f5ac02b89b1532581171f36cf8a7b0fc3689a0c",
+  "source_tree": "07de9f4026f2cc8e0c954b11d41d0ae2a886de6f",
+  "run_id": 48335698025,
+  "run_url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48335698025",
+  "conclusion": "success",
+  "jobs": [
+    {
+      "id": 148416004355,
+      "name": "fuzz",
+      "conclusion": "success",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install pinned fuzz toolchain",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run bounded parser and record-state fuzz campaigns",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 148416004782,
+      "name": "reference (3.13, >=51.0.1,<52.0.0)",
+      "conclusion": "success",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install reference implementation",
+          "conclusion": "success"
+        },
+        {
+          "name": "Record provider and verify fixed public vectors",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify sdist-built wheel outside the source tree",
+          "conclusion": "success"
+        },
+        {
+          "name": "Preserve optimized security assertions",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run native raw-IP carrier tests with local privileges",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Verify native raw-IP loopback without UDP",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 148416004783,
+      "name": "reference (3.12, ==51.0.1)",
+      "conclusion": "success",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install reference implementation",
+          "conclusion": "success"
+        },
+        {
+          "name": "Record provider and verify fixed public vectors",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify sdist-built wheel outside the source tree",
+          "conclusion": "success"
+        },
+        {
+          "name": "Preserve optimized security assertions",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run native raw-IP carrier tests with local privileges",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify native raw-IP loopback without UDP",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 148416004812,
+      "name": "rust",
+      "conclusion": "success",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install pinned Rust toolchain",
+          "conclusion": "success"
+        },
+        {
+          "name": "Check formatting, lint and test",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install Python reference for interoperability",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify CLI outcomes in both implementations",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify independent fixed transcript and epoch vectors",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify Rust UDP loopback",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify both implementations across automatic key rotation",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify object recipes, metadata and wrong-basis rejection",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify cross-language failures, reordering and acceptance outcomes",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify eight-MiB messages at injected latency",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify native Rust loopback without TCP or UDP",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify native cross-language transfer",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify native socket fragmentation policy",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 148416005809,
+      "name": "reference (3.11, ==51.0.1)",
+      "conclusion": "success",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install reference implementation",
+          "conclusion": "success"
+        },
+        {
+          "name": "Record provider and verify fixed public vectors",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify sdist-built wheel outside the source tree",
+          "conclusion": "success"
+        },
+        {
+          "name": "Preserve optimized security assertions",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run native raw-IP carrier tests with local privileges",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Verify native raw-IP loopback without UDP",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    }
+  ],
+  "source_identity": "The exact source commit was observed in each job's checkout log.",
+  "python_suite_evidence": [
+    {
+      "job_id": 148416004782,
+      "lines": [
+        "2026-12-09T15:23:46.8987711Z cryptography 51.0.1",
+        "2026-12-09T15:23:46.8988101Z OpenSSL 4.1.1 1 Dec 2026",
+        "2026-12-09T15:23:48.2650442Z cryptography 51.0.1 OpenSSL 4.1.1 1 Dec 2026",
+        "2026-12-09T15:24:42.9731064Z Ran 201 tests in 53.120s",
+        "2026-12-09T15:24:42.9731411Z OK (skipped=6)",
+        "2026-12-09T15:25:14.5750811Z Ran 30 tests in 30.066s"
+      ]
+    },
+    {
+      "job_id": 148416004783,
+      "lines": [
+        "2026-12-09T15:23:53.0012591Z cryptography 51.0.1",
+        "2026-12-09T15:23:53.0012916Z OpenSSL 4.1.1 1 Dec 2026",
+        "2026-12-09T15:23:54.3969572Z cryptography 51.0.1 OpenSSL 4.1.1 1 Dec 2026",
+        "2026-12-09T15:24:45.3742179Z Ran 201 tests in 48.957s",
+        "2026-12-09T15:24:45.3742432Z OK (skipped=6)",
+        "2026-12-09T15:25:16.4215527Z Ran 30 tests in 29.824s"
+      ]
+    },
+    {
+      "job_id": 148416005809,
+      "lines": [
+        "2026-12-09T15:23:43.5486449Z cryptography 51.0.1",
+        "2026-12-09T15:23:43.5486660Z OpenSSL 4.1.1 1 Dec 2026",
+        "2026-12-09T15:23:44.4247302Z cryptography 51.0.1 OpenSSL 4.1.1 1 Dec 2026",
+        "2026-12-09T15:24:33.2421903Z Ran 201 tests in 47.177s",
+        "2026-12-09T15:24:33.2422126Z OK (skipped=6)",
+        "2026-12-09T15:25:04.5514293Z Ran 30 tests in 29.534s"
+      ]
+    }
+  ],
+  "python_privileged_evidence": [
+    "2026-12-09T15:25:16.8075834Z Ran 27 tests in 0.199s",
+    "2026-12-09T15:25:16.9247657Z Verified 4097 bytes over raw IPv4 protocol 253 loopback. SHA-256 8fe5b69cf1adad7ed68d08bc9dd5223d3abfc30d2f7825b9e3704ee7102d4822",
+    "2026-12-09T15:25:17.0221033Z Verified 4097 bytes over raw IPv4 protocol 254 loopback. SHA-256 a435fec37ffdd3d14bad3f7482c5404eb4b2c0e15b55bc6570c082f7541cc9ef",
+    "2026-12-09T15:25:17.1195847Z Verified 4097 bytes over raw IPv6 protocol 253 loopback. SHA-256 e19d593937ff79fc4e83e27855f0e74e84e8522e13690fbd35069ce188956996",
+    "2026-12-09T15:25:17.2169117Z Verified 4097 bytes over raw IPv6 protocol 254 loopback. SHA-256 eed0fd8ef29e88f60febb667b05e56cc5a8f5c5f16c5e2a3da1b0d11d71aaf97"
+  ],
+  "rust_native_demo_evidence": [
+    "2026-12-09T15:26:32.3531181Z ##[group]Run sudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 253",
+    "2026-12-09T15:26:32.3531713Z \u001b[36;1msudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 253\u001b[0m",
+    "2026-12-09T15:26:32.3532135Z \u001b[36;1msudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 254\u001b[0m",
+    "2026-12-09T15:26:32.3532554Z \u001b[36;1msudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 253 --ipv6\u001b[0m",
+    "2026-12-09T15:26:32.3533001Z \u001b[36;1msudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 254 --ipv6\u001b[0m",
+    "2026-12-09T15:26:32.4538334Z Verified 4097 bytes over IPv4 loopback. SHA-256 ba685911d3132ce988e3b8c7667f9c19e40ac304e82090c7844f2d7106b1649f",
+    "2026-12-09T15:26:32.5040012Z Verified 4097 bytes over IPv4 loopback. SHA-256 9a5ca61cc2e06a7247bc7d6d17d68e106b8a50fe21d8e63dad7b9f84d1e8e818",
+    "2026-12-09T15:26:32.5615357Z Verified 4097 bytes over IPv6 loopback. SHA-256 5215a854351942f4140ec2cddebe372bdc0a625c7bb15f87a9a61a92a703771e",
+    "2026-12-09T15:26:32.6211213Z Verified 4097 bytes over IPv6 loopback. SHA-256 96f8de8a237320be0a594d4004eb6c05c6ee9fa776aaf1bd2548a69f99159969"
+  ],
+  "native_interoperation_evidence": [
+    "2026-12-09T15:26:32.6259268Z ##[group]Run sudo \"$(command -v python)\" tools/interop.py --ip-protocol 253",
+    "2026-12-09T15:26:32.6259990Z \u001b[36;1msudo \"$(command -v python)\" tools/interop.py --ip-protocol 253\u001b[0m",
+    "2026-12-09T15:26:32.6260609Z \u001b[36;1msudo \"$(command -v python)\" tools/interop.py --ip-protocol 254\u001b[0m",
+    "2026-12-09T15:26:32.6261257Z \u001b[36;1msudo \"$(command -v python)\" tools/interop.py --ip-protocol 253 --ipv6\u001b[0m",
+    "2026-12-09T15:26:32.6261909Z \u001b[36;1msudo \"$(command -v python)\" tools/interop.py --ip-protocol 254 --ipv6\u001b[0m",
+    "2026-12-09T15:26:32.6262672Z \u001b[36;1msudo \"$(command -v python)\" tools/interop.py --ip-protocol 253 --ipv6 --object --size 262161\u001b[0m",
+    "2026-12-09T15:26:33.9483667Z python-to-rust verified 1740800 bytes, SHA-256 4f561a25b7d02e2d32d51b9f0c34cd3c9646c3c24b414f8846b3301cf2573d04",
+    "2026-12-09T15:26:33.9484626Z rust-to-python verified 1740800 bytes, SHA-256 4f561a25b7d02e2d32d51b9f0c34cd3c9646c3c24b414f8846b3301cf2573d04",
+    "2026-12-09T15:26:35.3944023Z python-to-rust verified 1740800 bytes, SHA-256 4f561a25b7d02e2d32d51b9f0c34cd3c9646c3c24b414f8846b3301cf2573d04",
+    "2026-12-09T15:26:35.3945042Z rust-to-python verified 1740800 bytes, SHA-256 4f561a25b7d02e2d32d51b9f0c34cd3c9646c3c24b414f8846b3301cf2573d04",
+    "2026-12-09T15:26:36.6131443Z python-to-rust verified 1740800 bytes, SHA-256 4f561a25b7d02e2d32d51b9f0c34cd3c9646c3c24b414f8846b3301cf2573d04",
+    "2026-12-09T15:26:36.6132411Z rust-to-python verified 1740800 bytes, SHA-256 4f561a25b7d02e2d32d51b9f0c34cd3c9646c3c24b414f8846b3301cf2573d04",
+    "2026-12-09T15:26:37.7790985Z python-to-rust verified 1740800 bytes, SHA-256 4f561a25b7d02e2d32d51b9f0c34cd3c9646c3c24b414f8846b3301cf2573d04",
+    "2026-12-09T15:26:37.7792033Z rust-to-python verified 1740800 bytes, SHA-256 4f561a25b7d02e2d32d51b9f0c34cd3c9646c3c24b414f8846b3301cf2573d04",
+    "2026-12-09T15:26:38.2087479Z python-to-rust verified 262161 bytes, SHA-256 2eadf8d14f7ab6e0a19837a3991d372d8f1a1292edff0f9de5f8896f4823fb61",
+    "2026-12-09T15:26:38.2088479Z rust-to-python verified 262161 bytes, SHA-256 2eadf8d14f7ab6e0a19837a3991d372d8f1a1292edff0f9de5f8896f4823fb61"
+  ],
+  "raw_fragmentation_policy_evidence": [
+    "2026-12-09T15:26:38.2862491Z test carrier::tests::raw_fragmentation_policy ... ok",
+    "2026-12-09T15:26:38.2863183Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.00s"
+  ],
+  "latency": [
+    {
+      "bytes": 25600,
+      "case": "python-to-rust-latency",
+      "chunks_by_transmission_count": {
+        "1": 64
+      },
+      "configured_rtt_ms": 100,
+      "data_retransmissions": 0,
+      "data_transmissions": 64,
+      "elapsed_seconds": 0.876,
+      "forwarded_data_transmissions": 64,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 64,
+      "max_forward_lateness_ms": 1.064,
+      "max_relay_flight_estimate": 38,
+      "operation_timeout_seconds": 10,
+      "receiver_credit_cells": 96,
+      "receiver_exit": 0,
+      "relay_kernel_ingress": [
+        {
+          "direction": "c2s",
+          "flow": 0,
+          "kernel_drop_packets": 0,
+          "observation": "final owned socket inode before close",
+          "receive_buffer_bytes": 1048576,
+          "unread_queue_memory_bytes": 0
+        },
+        {
+          "direction": "s2c",
+          "flow": 0,
+          "kernel_drop_packets": 0,
+          "observation": "final owned socket inode before close",
+          "receive_buffer_bytes": 1048576,
+          "unread_queue_memory_bytes": 0
+        }
+      ],
+      "scenario": "latency",
+      "sender_exit": 0,
+      "sha256": "22c27b021752596140145a93194d9cdf33b0b1b454f50fd1b430491eb3eb3cb9",
+      "unique_data_chunks": 64,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 4,
+        "c2s-kind-5": 9,
+        "c2s-kind-6": 65,
+        "forwarded-outer-bundle-datagrams": 4,
+        "outer-bundle-datagrams": 4,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 12,
+        "s2c-kind-6": 65
+      }
+    },
+    {
+      "bytes": 25600,
+      "case": "rust-to-python-latency",
+      "chunks_by_transmission_count": {
+        "1": 64
+      },
+      "configured_rtt_ms": 100,
+      "data_retransmissions": 0,
+      "data_transmissions": 64,
+      "elapsed_seconds": 0.866,
+      "forwarded_data_transmissions": 64,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 64,
+      "max_forward_lateness_ms": 1.091,
+      "max_relay_flight_estimate": 38,
+      "operation_timeout_seconds": 10,
+      "receiver_credit_cells": 96,
+      "receiver_exit": 0,
+      "relay_kernel_ingress": [
+        {
+          "direction": "c2s",
+          "flow": 0,
+          "kernel_drop_packets": 0,
+          "observation": "final owned socket inode before close",
+          "receive_buffer_bytes": 1048576,
+          "unread_queue_memory_bytes": 0
+        },
+        {
+          "direction": "s2c",
+          "flow": 0,
+          "kernel_drop_packets": 0,
+          "observation": "final owned socket inode before close",
+          "receive_buffer_bytes": 1048576,
+          "unread_queue_memory_bytes": 0
+        }
+      ],
+      "scenario": "latency",
+      "sender_exit": 0,
+      "sha256": "22c27b021752596140145a93194d9cdf33b0b1b454f50fd1b430491eb3eb3cb9",
+      "unique_data_chunks": 64,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 4,
+        "c2s-kind-5": 9,
+        "c2s-kind-6": 65,
+        "forwarded-outer-bundle-datagrams": 4,
+        "outer-bundle-datagrams": 4,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 12,
+        "s2c-kind-6": 65
+      }
+    },
+    {
+      "bytes": 8388608,
+      "case": "python-to-rust-latency",
+      "chunks_by_transmission_count": {
+        "1": 20972
+      },
+      "configured_rtt_ms": 100,
+      "data_retransmissions": 0,
+      "data_transmissions": 20972,
+      "elapsed_seconds": 23.154,
+      "forwarded_data_transmissions": 20972,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 20972,
+      "max_forward_lateness_ms": 2.138,
+      "max_relay_flight_estimate": 96,
+      "operation_timeout_seconds": 180,
+      "receiver_credit_cells": 96,
+      "receiver_exit": 0,
+      "relay_kernel_ingress": [
+        {
+          "direction": "c2s",
+          "flow": 0,
+          "kernel_drop_packets": 0,
+          "observation": "final owned socket inode before close",
+          "receive_buffer_bytes": 1048576,
+          "unread_queue_memory_bytes": 0
+        },
+        {
+          "direction": "s2c",
+          "flow": 0,
+          "kernel_drop_packets": 0,
+          "observation": "final owned socket inode before close",
+          "receive_buffer_bytes": 1048576,
+          "unread_queue_memory_bytes": 0
+        }
+      ],
+      "scenario": "latency",
+      "sender_exit": 0,
+      "sha256": "7d212b9c884f5c77896de960ae17cc341cda43b14d6a971f34ca29ebd4badf7f",
+      "unique_data_chunks": 20972,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 4,
+        "c2s-kind-5": 9,
+        "c2s-kind-6": 20973,
+        "forwarded-outer-bundle-datagrams": 6,
+        "outer-bundle-datagrams": 6,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 12,
+        "s2c-kind-6": 20973
+      }
+    },
+    {
+      "bytes": 8388608,
+      "case": "rust-to-python-latency",
+      "chunks_by_transmission_count": {
+        "1": 20972
+      },
+      "configured_rtt_ms": 100,
+      "data_retransmissions": 0,
+      "data_transmissions": 20972,
+      "elapsed_seconds": 23.128,
+      "forwarded_data_transmissions": 20972,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 20972,
+      "max_forward_lateness_ms": 3.591,
+      "max_relay_flight_estimate": 96,
+      "operation_timeout_seconds": 180,
+      "receiver_credit_cells": 96,
+      "receiver_exit": 0,
+      "relay_kernel_ingress": [
+        {
+          "direction": "c2s",
+          "flow": 0,
+          "kernel_drop_packets": 0,
+          "observation": "final owned socket inode before close",
+          "receive_buffer_bytes": 1048576,
+          "unread_queue_memory_bytes": 0
+        },
+        {
+          "direction": "s2c",
+          "flow": 0,
+          "kernel_drop_packets": 0,
+          "observation": "final owned socket inode before close",
+          "receive_buffer_bytes": 1048576,
+          "unread_queue_memory_bytes": 0
+        }
+      ],
+      "scenario": "latency",
+      "sender_exit": 0,
+      "sha256": "7d212b9c884f5c77896de960ae17cc341cda43b14d6a971f34ca29ebd4badf7f",
+      "unique_data_chunks": 20972,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 4,
+        "c2s-kind-5": 9,
+        "c2s-kind-6": 20973,
+        "forwarded-outer-bundle-datagrams": 23,
+        "outer-bundle-datagrams": 23,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 12,
+        "s2c-kind-6": 20973
+      }
+    },
+    {
+      "bytes": 8800,
+      "case": "python-to-rust-latency",
+      "chunks_by_transmission_count": {
+        "1": 22
+      },
+      "configured_rtt_ms": 300,
+      "data_retransmissions": 0,
+      "data_transmissions": 22,
+      "elapsed_seconds": 1.969,
+      "forwarded_data_transmissions": 22,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 22,
+      "max_forward_lateness_ms": 1.981,
+      "max_relay_flight_estimate": 21,
+      "operation_timeout_seconds": 20,
+      "receiver_credit_cells": 96,
+      "receiver_exit": 0,
+      "relay_kernel_ingress": [
+        {
+          "direction": "c2s",
+          "flow": 0,
+          "kernel_drop_packets": 0,
+          "observation": "final owned socket inode before close",
+          "receive_buffer_bytes": 1048576,
+          "unread_queue_memory_bytes": 0
+        },
+        {
+          "direction": "s2c",
+          "flow": 0,
+          "kernel_drop_packets": 0,
+          "observation": "final owned socket inode before close",
+          "receive_buffer_bytes": 1048576,
+          "unread_queue_memory_bytes": 0
+        }
+      ],
+      "scenario": "latency",
+      "sender_exit": 0,
+      "sha256": "5c6996d64dee5b27268adf2d915626586065d80ff0da80459969e7f37c4d4cce",
+      "unique_data_chunks": 22,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 4,
+        "c2s-kind-5": 9,
+        "c2s-kind-6": 23,
+        "forwarded-outer-bundle-datagrams": 2,
+        "outer-bundle-datagrams": 2,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 12,
+        "s2c-kind-6": 23
+      }
+    },
+    {
+      "bytes": 8800,
+      "case": "rust-to-python-latency",
+      "chunks_by_transmission_count": {
+        "1": 22
+      },
+      "configured_rtt_ms": 300,
+      "data_retransmissions": 0,
+      "data_transmissions": 22,
+      "elapsed_seconds": 1.972,
+      "forwarded_data_transmissions": 22,
+      "forwarded_receipts": 1,
+      "forwarded_unique_data_chunks": 22,
+      "max_forward_lateness_ms": 2.103,
+      "max_relay_flight_estimate": 21,
+      "operation_timeout_seconds": 20,
+      "receiver_credit_cells": 96,
+      "receiver_exit": 0,
+      "relay_kernel_ingress": [
+        {
+          "direction": "c2s",
+          "flow": 0,
+          "kernel_drop_packets": 0,
+          "observation": "final owned socket inode before close",
+          "receive_buffer_bytes": 1048576,
+          "unread_queue_memory_bytes": 0
+        },
+        {
+          "direction": "s2c",
+          "flow": 0,
+          "kernel_drop_packets": 0,
+          "observation": "final owned socket inode before close",
+          "receive_buffer_bytes": 1048576,
+          "unread_queue_memory_bytes": 0
+        }
+      ],
+      "scenario": "latency",
+      "sender_exit": 0,
+      "sha256": "5c6996d64dee5b27268adf2d915626586065d80ff0da80459969e7f37c4d4cce",
+      "unique_data_chunks": 22,
+      "wire_counts": {
+        "c2s-kind-1": 1,
+        "c2s-kind-3": 4,
+        "c2s-kind-5": 9,
+        "c2s-kind-6": 23,
+        "forwarded-outer-bundle-datagrams": 2,
+        "outer-bundle-datagrams": 2,
+        "s2c-kind-2": 1,
+        "s2c-kind-4": 12,
+        "s2c-kind-6": 23
+      }
+    }
+  ],
+  "fuzz_evidence": [
+    "2026-12-09T15:24:58.2128592Z      Running `fuzz/target/x86_64-unknown-linux-gnu/release/wire -artifact_prefix=/home/runner/work/Quantum-Leap/Quantum-Leap/fuzz/artifacts/wire/ -max_total_time=30 -max_len=16384 -timeout=5 -seed=20261209 -print_final_stats=1 fuzz/corpus/wire`",
+    "2026-12-09T15:25:29.2381541Z Done 317646 runs in 31 second(s)",
+    "2026-12-09T15:25:29.2387318Z stat::number_of_executed_units: 317646",
+    "2026-12-09T15:25:29.2388975Z stat::peak_rss_mb:              484",
+    "2026-12-09T15:25:29.8591062Z      Running `fuzz/target/x86_64-unknown-linux-gnu/release/ipv4 -artifact_prefix=/home/runner/work/Quantum-Leap/Quantum-Leap/fuzz/artifacts/ipv4/ -max_total_time=30 -max_len=16384 -timeout=5 -seed=20261209 -print_final_stats=1 fuzz/corpus/ipv4`",
+    "2026-12-09T15:26:00.8796020Z Done 2570619 runs in 31 second(s)",
+    "2026-12-09T15:26:00.8796717Z stat::number_of_executed_units: 2570619",
+    "2026-12-09T15:26:00.8798663Z stat::peak_rss_mb:              503",
+    "2026-12-09T15:26:01.8867219Z      Running `fuzz/target/x86_64-unknown-linux-gnu/release/message -artifact_prefix=/home/runner/work/Quantum-Leap/Quantum-Leap/fuzz/artifacts/message/ -max_total_time=30 -max_len=16384 -timeout=5 -seed=20261209 -print_final_stats=1 fuzz/corpus/message`",
+    "2026-12-09T15:26:33.2635445Z Done 67411 runs in 31 second(s)",
+    "2026-12-09T15:26:33.2635906Z stat::number_of_executed_units: 67411",
+    "2026-12-09T15:26:33.2637641Z stat::peak_rss_mb:              424",
+    "2026-12-09T15:26:33.6486903Z      Running `fuzz/target/x86_64-unknown-linux-gnu/release/records -artifact_prefix=/home/runner/work/Quantum-Leap/Quantum-Leap/fuzz/artifacts/records/ -max_total_time=30 -max_len=16384 -timeout=5 -seed=20261209 -print_final_stats=1 fuzz/corpus/records`",
+    "2026-12-09T15:27:04.7000002Z Done 2123 runs in 31 second(s)",
+    "2026-12-09T15:27:04.7000370Z stat::number_of_executed_units: 2123",
+    "2026-12-09T15:27:04.7001656Z stat::peak_rss_mb:              468"
+  ],
+  "scope": "Actual Linux loopback kernel execution; no router, firewall or interface changes. Demonstrates tested native interoperability and socket policy, not routed reachability, comprehensive security, external audit or WAN performance. Unprivileged reference suites explicitly record six skips; separate privileged native commands ran successfully."
+}

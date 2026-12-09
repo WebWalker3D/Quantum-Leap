@@ -16,7 +16,21 @@
     "binary_sha256": "8e797bebf829fa5381837a3dc327fc6dc94fdc7d665d869d74b23cd9d316cdf8",
     "build_command": "cargo build --release --locked --offline",
     "rust_toolchain": "1.100.1",
-    "source_status_after_build": "clean"
+    "source_status_after_build": "clean",
+    "published_runtime_equivalence": {
+      "commit": "9f5ac02b89b1532581171f36cf8a7b0fc3689a0c",
+      "tree": "07de9f4026f2cc8e0c954b11d41d0ae2a886de6f",
+      "verified_paths": [
+        "src",
+        "quantum_leap",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "pyproject.toml",
+        "tools/network_benchmark.py"
+      ],
+      "result": "Byte-identical tracked runtime, build inputs and physical performance harness compared with the recorded clean local build checkpoint. Later latency-fixture/test and evidence-document changes do not alter those sources."
+    }
   },
   "recorded_matrix_invocations": [
     {

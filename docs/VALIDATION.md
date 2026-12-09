@@ -1,11 +1,11 @@
 # QLP4 validation record
 
 Assessment date: **9 December 2026**. Wire version **4**, software **0.4.0**.
-The corrected local source passed its build, packaging, functional and measured
-transport gates. The first hosted run exposed a latency-fixture failure after
-successful delivery; its native Python checks passed, while native Rust checks
-remain pending the corrected verification run. This record distinguishes
-completed checks from outstanding gates. These tests do not constitute an external audit, formal proof
+The corrected source passed its local build, packaging, functional and measured
+transport gates and all five jobs in the [final hosted run](https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48335698025).
+Actual native Rust/Python IPv4 and IPv6 transfers over protocols 253 and 254 passed.
+The original hosted latency-fixture failure and its correction are retained below.
+This record distinguishes completed checks from remaining external-assurance work. These tests do not constitute an external audit, formal proof
 or exhaustive vulnerability search. Historical V3 evidence is preserved in
 [archive/VALIDATION_V3.md](archive/VALIDATION_V3.md).
 
@@ -188,8 +188,8 @@ The controlled latency witness now preserves bundles and records an explicit
 pipelining and once-observed/forwarded checks. That credit is a test-fixture
 choice, not a universal operating-system buffer guarantee. Default-credit large
 interoperation, controller tests and the 2048-position physical performance trials
-remain separate evidence. Native Rust and cross-language execution still require
-the corrected hosted run; a skipped step is not a native success.
+remain separate evidence. The corrected hosted run below supplies actual native
+Rust and cross-language execution; the earlier skipped steps are not counted as successes.
 
 The corrected debug fixture passed both directions at 8 MiB/100 ms and
 8800 bytes/300 ms, with every expected DATA cell observed and forwarded once.
@@ -201,6 +201,36 @@ Corrected [8 MiB](audits/data/v4-ci-latency-8m-local.json),
 [300 ms](audits/data/v4-ci-latency-300ms-local.json) and
 [fault matrix](audits/data/v4-ci-fault-matrix-local.json) data are retained.
 
-External construction/code audit,
-formal modeling, a third implementation, sustained fuzzing, routed WAN and
-competing TCP/QUIC fairness remain outside this internal validation.
+## Successful hosted verification
+
+Published executable source and verification tree:
+[`9f5ac02b89b1532581171f36cf8a7b0fc3689a0c`](https://github.com/WebWalker3D/Quantum-Leap/commit/9f5ac02b89b1532581171f36cf8a7b0fc3689a0c).
+The exact SHA appears in all five checkout logs. The runtime, build inputs and
+physical performance harness match the measured clean local checkpoint, as
+recorded in [build provenance](audits/data/v4-build-provenance.json).
+[Run 48335698025](https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48335698025)
+completed successfully. [Machine-readable evidence](audits/data/v4-ci-final.json)
+contains job/step status and actual decoded log observations.
+
+| Hosted check | Actual result |
+|---|---|
+| Python 3.11, 3.12 and 3.13 installed-sdist suites | Each ran 201 tests with no failures and six explicit skips for unavailable Rust CLI/native privilege in those package invocations |
+| Optimized Python transport checks | 30 tests per Python job, no failures |
+| Rust source build, lint and ordinary suite | Pass; 78 tests passed, one raw-socket test ignored at this unprivileged stage |
+| Python privileged native suite | 27 tests, OK; actual raw IPv4 and IPv6 exercised |
+| Python and Rust native demos | Each implementation verified 4097 bytes over IPv4/253, IPv4/254, IPv6/253 and IPv6/254 |
+| Native cross-language messages | All eight direction/family/protocol combinations verified 1,740,800 bytes each |
+| Native IPv6/253 objects | Both directions verified 262,161 logical bytes |
+| Rust privileged fragmentation-policy test | Actually executed: one passed, zero ignored; queried all four bound raw socket profiles |
+| Corrected 8 MiB / 100 ms latency fixture | Both directions observed and forwarded all 20,972 cells once with credit 96, exact bytes and receipt; zero reported relay drops/unread bytes |
+| Corrected 8800-byte / 300 ms latency fixture | Both directions observed and forwarded all 22 cells once; same acceptance and relay checks |
+| Cross-language fault matrix | All 16 controlled cases passed |
+| Hosted bounded fuzzing | Four campaigns completed without a finding: wire 317,646; IPv4 2,570,619; message 67,411; records 2,123 inputs, 31 reported seconds each |
+
+The privileged results close the native-loopback gate for the experimental
+release. They establish actual Linux kernel execution and socket-option policy,
+not on-wire fragmentation behavior or reachability across arbitrary routed paths.
+The hosted record does not replace an external construction/code audit, formal
+modeling, a third implementation, sustained fuzzing, routed WAN measurement or
+competing TCP/QUIC fairness evaluation. Evidence-only follow-up commits preserve
+the tested executable sources.

@@ -1,7 +1,9 @@
 # V4 internal review record
 
-**Current source status: all reviewed source findings are resolved.** The final
-implementation freeze is local `42f11836b4cf68800fe84d0ea1b93f7f3af180ea`.
+**Current status: approved for experimental release; all reviewed findings and
+the native-loopback verification gate are closed.** The runtime freeze is local
+`42f11836b4cf68800fe84d0ea1b93f7f3af180ea`; the final tested public verification
+commit is `9f5ac02b89b1532581171f36cf8a7b0fc3689a0c`.
 The source findings below are historical at their named freeze; the correction
 review follows them. Release-evidence review and hosted native results are linked
 from [VALIDATION.md](../VALIDATION.md). This is a separately assigned internal
@@ -127,3 +129,30 @@ The implementer's local debug reproduction and control isolated an endpoint queu
 The corrected latency fixture preserves an intact physical bundle, validates both children before counting either, and counts both children as forwarded after a successful outer write. Intentional per-record faults still split bundles. The 96-cell default is explicit and configurable only for the controlled latency witness. Both per-sequence observed and forwarded counters must exactly equal the expected sequence multiset. Full authenticated output and receipt, positive pipeline exposure, receiver credit upper bound, and visible owned-relay ingress loss are also checked. A failure reports limited per-cell differences and relay scheduling/ingress information. A system without accessible OS counters can report only the relay's own observations. Other default-credit transport and benchmark tests retain their distinct scope.
 
 I independently ran seven optimized focused test cases and checked the final raw debug reports. At 8 MiB and 100 ms both directions observed and forwarded all 20,972 cells exactly once, reaching 96 cells in the flight estimate. At 8,800 bytes and 300 ms both observed all 22 exactly once and reached 21. All four runs had authenticated success and both owned relay sockets reported zero drops and unread bytes. The optimized follow-up report contains all 16 fault cases. The 96-cell choice does not guarantee clean delivery on every host. There are no unresolved findings in the reviewed correction. A capable hosted rerun must supply actual Rust-native and cross-language native execution before release completion.
+
+## Final hosted verification and release verdict
+
+**Verdict: the outstanding native-loopback release gate is satisfied.** I retrieved the run, job statuses and decoded job logs for corrected GitHub Actions run 48335698025. All five jobs concluded successfully. The Rust checkout log shows the exact published commit 9f5ac02b89b1532581171f36cf8a7b0fc3689a0c. The corresponding local reviewed tree is 07de9f4026f2cc8e0c954b11d41d0ae2a886de6f (local commit 39a06be). This approval applies to experimental release of this tree.
+
+### Actual privileged execution
+
+| Evidence | Observed result |
+|---|---|
+| Python 3.12, job 148416004783 | The sudo carrier suite ran 27 tests, including raw IPv4 and raw IPv6 loopback, and returned OK. Four sudo Python demos separately verified 4,097 bytes over IPv4/253, IPv4/254, IPv6/253 and IPv6/254. Privilege skips in the earlier ordinary packaging suite are separate from these successful executions. |
+| Rust demos, job 148416004812 | The log shows four sudo commands explicitly selecting raw-IP and protocols 253/254 for IPv4 and IPv6. The four corresponding completions each verified 4,097 bytes with a digest. |
+| Native interoperability, same Rust job | Four explicit raw family/protocol invocations each completed Python→Rust and Rust→Python. The eight message transfers each verified 1,740,800 bytes, with logical SHA-256 4f561a25b7d02e2d32d51b9f0c34cd3c9646c3c24b414f8846b3301cf2573d04. |
+| Native verified object | The separate IPv6/253 object command completed in both directions, verifying 262,161 bytes and SHA-256 2eadf8d14f7ab6e0a19837a3991d372d8f1a1292edff0f9de5f8896f4823fb61. |
+| Rust raw fragmentation policy | The ordinary Rust suite initially marked this privileged test ignored. The later sudo exact-test command reported “running 1 test”, raw_fragmentation_policy OK, and 1 passed / 0 ignored. Its implementation queries bound IPv4/IPv6 raw sockets for both 253 and 254 and requires the configured Linux MTU-discovery DO value. |
+
+The corrected latency stage completed before the native steps. At 8 MiB/100 ms the two language directions each observed and forwarded exactly 20,972 logical DATA cells, recorded zero retransmissions and reached an observed peak flight of 96. At 8,800 bytes/300 ms the figures were 22, zero and 21 in both directions. The configured credit was 96 in all four rows.
+
+The three Python jobs (3.11, 3.12 and 3.13), the Rust job and fuzz job all succeeded. Fuzz job 148416004355 actually executed wire, ipv4, message and records for 31 seconds each with 317,646, 2,570,619, 67,411 and 2,123 inputs respectively.
+
+### Evidence boundaries
+
+These tests establish privileged Linux loopback execution of the named native modes and independent endpoint interoperation. The fragmentation-policy test reads socket options; it does not capture on-wire fragmentation across a routed network. This run does not establish WAN reachability or speed, competing TCP/QUIC fairness, power-loss durability, formal security, external cryptographic review, or sustained fuzz assurance.
+
+- Workflow: https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48335698025
+- Rust: https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48335698025/job/148416004812
+- Python 3.12: https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48335698025/job/148416004783
+- Fuzz: https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48335698025/job/148416004355

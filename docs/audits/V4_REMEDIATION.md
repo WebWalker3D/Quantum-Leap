@@ -16,7 +16,7 @@ possible vulnerability. Test results belong in [VALIDATION.md](../VALIDATION.md)
 | Burst loss repairs serialize | All independently proven holes queued within one budget; post-timeout rescue growth uses only newly charged bytes | Six-attempt/deadline limits may still terminate difficult paths |
 | Larger window would exceed old replay/key retention | 2048-position replay and 4096-record epochs with bounded previous material | Additional sequence-consuming channels/probes need new analysis |
 | 1200-byte path assumption | 400-byte pieces, 472-byte full DATA, optional 972-byte bundles, smaller exact repair after oversize/RTO | No validated PMTU search; paths below base size still fail |
-| IPv4-only deployment | UDP6 and raw6 253/254, distinct authenticated carrier IDs, canonical cookies/admission | No family migration, unsupported scopes rejected, raw paths need capable-host evidence |
+| IPv4-only deployment | UDP6 and raw6 253/254, distinct authenticated carrier IDs, canonical cookies/admission | No family migration; unsupported scopes rejected; actual Linux native loopback passed, while routed reachability remains path-dependent |
 | Bulk object efficiency absent | Verified 64 KiB RAW/ZERO/BASIS/REPEAT shards, fixed-grid explicit basis, reserved service | No general compression, shifted delta or remote inventory |
 | Only 8 MiB messages | 65 MiB encoded message and separately bounded 64 MiB logical object | Total process memory can exceed either payload bound |
 | Object identification and reconstruction | 16-byte operation ID, exact pack receipt, basis/shard/final validation before acceptance | ID is not persistent deduplication or exactly-once effects |
@@ -73,7 +73,7 @@ relay counters do not measure endpoint socket loss or an actual WAN.
 ## Review status and remaining evidence
 
 Scoped reviews cover Rust core, Python core, objects, carriers/CLI and the
-measurement harness. The whole-branch review and final verification record will
-identify the frozen tested source and any further corrections. Refer to the
+measurement harness. The whole-branch review and final verification record
+identify the frozen tested source, corrections and successful hosted native execution. Refer to the
 current [validation](../VALIDATION.md) and [performance](../PERFORMANCE_V4.md)
 records for completed evidence; design requirements are not test results.
