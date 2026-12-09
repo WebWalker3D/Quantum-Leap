@@ -246,5 +246,10 @@ and [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), with KEM guidance in
 cryptography on ordinary computers, not quantum key distribution or a quantum
 communications channel.
 
-This repository does not currently grant a software license. A license choice
-is separate from making the source publicly readable.
+## License
+
+Quantum Leap is licensed under the [Common Public Attribution License Version 1.0 (CPAL-1.0)](LICENSE).
+
+Copyright (c) 2026 Blaine Bouvier. Attribution information is specified in
+Exhibit B of the license. Third-party components remain subject to their own
+licenses.
