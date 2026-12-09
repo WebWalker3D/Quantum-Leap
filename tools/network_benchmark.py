@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Finite-FIFO UDP experiment for QLP3/QLP4, preserving physical datagrams.
+"""Finite-FIFO UDP experiment for QLP3/QLP4/QLP5, preserving physical datagrams.
 
 This user-space relay is an experiment, not a router or WAN performance claim.
 Queues account for serialization independently of propagation. Multiple flows
@@ -112,11 +112,11 @@ class Link:
 
 
 def records(raw):
-    if len(raw) < 23 or raw[:6] not in (b'QLP3\x03\x01', b'QLP4\x04\x01'):
+    if len(raw) < 23 or raw[:6] not in (b'QLP3\x03\x01', b'QLP4\x04\x01', b'QLP5\x05\x01'):
         return []
     if raw[6] == 6 and len(raw) >= 47:
         return [(raw[7:23], int.from_bytes(raw[23:31], 'big'), raw)]
-    if raw[:7] != b'QLP4\x04\x01\x07' or len(raw) < 24 or raw[23] != 2:
+    if raw[:7] not in (b'QLP4\x04\x01\x07', b'QLP5\x05\x01\x07') or len(raw) < 24 or raw[23] != 2:
         return []
     result, cursor = [], 24
     for _ in range(2):
@@ -126,7 +126,7 @@ def records(raw):
         cursor += 2
         child = raw[cursor:cursor + size]
         cursor += size
-        if not 47 <= size <= 472 or len(child) != size or child[:7] != b'QLP4\x04\x01\x06' or child[7:23] != raw[7:23]:
+        if not 47 <= size <= 472 or len(child) != size or child[:7] != raw[:6] + b'\x06' or child[7:23] != raw[7:23]:
             return []
         result.extend(records(child))
     if cursor != len(raw) or len(result) != 2 or result[0][1] >= result[1][1]:
@@ -225,7 +225,7 @@ class Network:
         self.stats[index][direction + '_qlp_bytes'] += len(raw)
         self.stats[index][direction + '_ip_bytes'] += len(raw) + 28
         prefix = raw[:6]
-        version = {b'QLP3\x03\x01': 'v3', b'QLP4\x04\x01': 'v4'}.get(prefix, 'unknown')
+        version = {b'QLP3\x03\x01': 'v3', b'QLP4\x04\x01': 'v4', b'QLP5\x05\x01': 'v5'}.get(prefix, 'unknown')
         self.protocol[index][direction][version if len(raw) >= 23 else 'unknown'] += 1
         images = records(raw)
         self.stats[index][direction + '_record_ciphertext_tag_bytes'] += sum(len(image) - 31 for _, _, image in images)
@@ -726,7 +726,8 @@ def main():
     parser.add_argument('--binary', type=Path, default=Path('target/release/quantum-leap'))
     parser.add_argument('--baseline-root', type=Path)
     parser.add_argument('--baseline-binary', type=Path)
-    parser.add_argument('--versions', nargs='+', choices=('v3', 'v4'), default=['v4'])
+    parser.add_argument('--baseline-version', choices=('v3', 'v4'), default='v4')
+    parser.add_argument('--versions', nargs='+', choices=('v3', 'v4', 'v5'), default=['v5'])
     parser.add_argument('--directions', nargs='+', choices=('python-to-rust', 'rust-to-python'),
                         default=['python-to-rust', 'rust-to-python'])
     parser.add_argument('--scenarios', nargs='+', choices=('clean', 'loss', 'jitter', 'mtu', 'contention'), default=['clean'])
@@ -739,20 +740,22 @@ def main():
     parser.add_argument('--json', type=Path, required=True)
     args = parser.parse_args()
     if not 1 <= args.repeat <= 20 or not 0 < args.size <= 8388608:
-        parser.error('repeat must be 1..20; size must be 1..8388608 for a comparable V3/V4 run')
+        parser.error('repeat must be 1..20; size must be 1..8388608 for a comparable run')
     if not 0 < args.timeout <= 3600 or not math.isfinite(args.timeout):
         parser.error('timeout must be finite and 0..3600 seconds')
     if not 0 < args.mbps <= 10000 or not math.isfinite(args.mbps) or not 0 <= args.rtt_ms <= 10000 or not math.isfinite(args.rtt_ms):
         parser.error('invalid finite bandwidth or RTT')
     if not 1500 <= args.queue_bytes <= 64 * 1024 * 1024:
         parser.error('queue bytes must be 1500..67108864')
-    if 'v3' in args.versions and (args.baseline_root is None or args.baseline_binary is None):
-        parser.error('v3 requires baseline root and binary')
+    if set(args.versions) - {'v5', args.baseline_version}:
+        parser.error('select only v5 and the selected baseline-version')
+    if args.baseline_version in args.versions and (args.baseline_root is None or args.baseline_binary is None):
+        parser.error('baseline comparison requires baseline root and binary')
     if 'v3' in args.versions and 'mtu' in args.scenarios:
         parser.error('mtu recovery gate is V4-only; run separately')
     root = Path(__file__).resolve().parents[1]
-    roots = {'v4': root, 'v3': args.baseline_root.resolve() if args.baseline_root else None}
-    binaries = {'v4': args.binary.resolve(), 'v3': args.baseline_binary.resolve() if args.baseline_binary else None}
+    roots = {'v5': root, args.baseline_version: args.baseline_root.resolve() if args.baseline_root else None}
+    binaries = {'v5': args.binary.resolve(), args.baseline_version: args.baseline_binary.resolve() if args.baseline_binary else None}
     results = {'schema_version': 2, 'environment': {
         'python': sys.version, 'platform': platform.platform(), 'machine': platform.machine(),
         'cpu_count': os.cpu_count(), 'harness_sha256': file_digest(Path(__file__).resolve()),

@@ -21,7 +21,7 @@
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use quantum_leap::{
     carrier::{Carrier, deadline, usable_ip},
-    crypto,
+    crypto, file_transfer,
     files::{read_pin, read_regular, validate_output_path, write_new},
     message::MAX_MESSAGE,
     object, transport,
@@ -31,6 +31,7 @@ use std::{
     io::{self, Write},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
+    time::Duration,
 };
 use zeroize::Zeroizing;
 
@@ -55,6 +56,10 @@ enum Command {
     ExportPublic {
         #[arg(long, visible_alias = "identity")]
         private: PathBuf,
+        #[arg(long)]
+        public: PathBuf,
+    },
+    Fingerprint {
         #[arg(long)]
         public: PathBuf,
     },
@@ -93,6 +98,31 @@ enum Command {
         args: Receiver,
         #[arg(long)]
         basis: Option<PathBuf>,
+    },
+    SendFile {
+        #[command(flatten)]
+        args: Sender,
+        #[arg(long)]
+        basis: Option<PathBuf>,
+        #[arg(long)]
+        literal: bool,
+        #[arg(long, value_parser = operation_id)]
+        operation_id: Option<[u8; 16]>,
+        #[arg(long, value_parser = timeout_seconds)]
+        transfer_timeout: Option<f64>,
+    },
+    ReceiveFile {
+        #[command(flatten)]
+        args: Receiver,
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        basis: Option<PathBuf>,
+        #[arg(long, default_value_t = file_transfer::DEFAULT_MAX_FILE_SIZE,
+              value_parser = clap::value_parser!(u64).range(..=i64::MAX as u64))]
+        max_file_size: u64,
+        #[arg(long, value_parser = timeout_seconds)]
+        transfer_timeout: Option<f64>,
     },
 }
 
@@ -158,8 +188,8 @@ fn usage(message: &'static str) -> ! {
 }
 
 fn service_label(value: &str) -> io::Result<String> {
-    if value == crypto::OBJECT_SERVICE {
-        return Err(error("reserved object service"));
+    if value == crypto::OBJECT_SERVICE || value == crypto::FILE_SERVICE {
+        return Err(error("reserved object or large-file service"));
     }
     crypto::service_id(value)?;
     Ok(value.to_owned())
@@ -211,10 +241,10 @@ impl Common {
     }
     fn keys(&self) -> io::Result<(crypto::Identity, crypto::Pin)> {
         let seed = Zeroizing::new(read_regular(&self.identity, 32, true)?);
-        Ok((
-            crypto::identity(&seed)?,
-            crypto::pin(&read_pin(&self.peer, 1952)?)?,
-        ))
+        let me = crypto::identity(&seed)?;
+        let peer = crypto::pin(&read_pin(&self.peer, 1952)?)?;
+        crypto::distinct(&me, &peer)?;
+        Ok((me, peer))
     }
 }
 
@@ -380,7 +410,7 @@ fn receive_file(args: Receiver, mode: ReceiveMode) -> io::Result<()> {
     let (me, peer) = args.common.keys()?;
     crypto::distinct(&me, &peer)?;
     let output = args.output;
-    validate_output_path(&output)?;
+    quantum_leap::files::preflight_output(&output)?;
     match fs::symlink_metadata(&output) {
         Ok(_) => {
             return Err(io::Error::new(
@@ -464,6 +494,98 @@ fn receive_file(args: Receiver, mode: ReceiveMode) -> io::Result<()> {
     Ok(())
 }
 
+fn send_large_file(
+    args: Sender,
+    basis: Option<PathBuf>,
+    literal: bool,
+    operation_id: Option<[u8; 16]>,
+    transfer_timeout: Option<f64>,
+) -> io::Result<()> {
+    let (dest, protocol) = args.common.endpoint(args.host, true);
+    let local = if let Some(ip) = args.local_ip {
+        if protocol.is_none() {
+            usage("--local-ip requires raw-ip");
+        }
+        if ip.is_ipv6() != dest.is_ipv6() || !usable_ip(ip, true) {
+            usage("expected a usable local IP in the destination family");
+        }
+        ip
+    } else if dest.is_ipv6() {
+        Ipv6Addr::UNSPECIFIED.into()
+    } else {
+        Ipv4Addr::UNSPECIFIED.into()
+    };
+    let (me, peer) = args.common.keys()?;
+    let mut prepared = file_transfer::prepare_source(
+        &args.input,
+        &me,
+        &peer,
+        file_transfer::SendOptions {
+            basis: basis.as_deref(),
+            operation_id,
+            literal_only: literal,
+            timeout: Duration::from_secs_f64(args.common.timeout),
+            transfer_timeout: transfer_timeout.map(Duration::from_secs_f64),
+        },
+    )?;
+    let mut socket = Carrier::bind(SocketAddr::new(local, 0), protocol)?;
+    let receipt = file_transfer::send_file_on(&mut socket, dest, &me, &peer, &mut prepared)?;
+    let _ = writeln!(
+        io::stdout().lock(),
+        "Received authenticated file receipt. Operation ID {}. Logical bytes {}. Durable bytes {}. Resumed from {}. Encoded bytes {}. SHA-256 {}",
+        hex(&receipt.operation_id),
+        receipt.size,
+        receipt.size,
+        receipt.resumed_from,
+        receipt.encoded_size,
+        hex(&receipt.digest)
+    );
+    Ok(())
+}
+
+fn receive_large_file(
+    args: Receiver,
+    state_dir: PathBuf,
+    basis: Option<PathBuf>,
+    max_file_size: u64,
+    transfer_timeout: Option<f64>,
+) -> io::Result<()> {
+    let (address, protocol) = args.common.endpoint(args.bind, false);
+    let (me, peer) = args.common.keys()?;
+    let mut store = file_transfer::Store::open(
+        &args.output,
+        &state_dir,
+        &me,
+        &peer,
+        file_transfer::StoreOptions {
+            basis: basis.as_deref(),
+            max_file_size,
+            timeout: Duration::from_secs_f64(args.common.timeout),
+            transfer_timeout: transfer_timeout.map(Duration::from_secs_f64),
+        },
+    )?;
+    let mut socket = Carrier::bind(address, protocol)?;
+    let version = if address.is_ipv6() { "IPv6" } else { "IPv4" };
+    let endpoint = match protocol {
+        Some(p) => format!("{} (raw {version} protocol {p})", args.bind),
+        None => socket.local_addr()?.to_string(),
+    };
+    writeln!(io::stdout().lock(), "Listening on {endpoint}")?;
+    io::stdout().flush()?;
+    let receipt = file_transfer::receive_file_on(&mut socket, &me, &peer, &mut store, args.credit)?;
+    let _ = writeln!(
+        io::stdout().lock(),
+        "Accepted file. Operation ID {}. Logical bytes {}. Durable bytes {}. Resumed from {}. Encoded bytes {}. SHA-256 {}",
+        hex(&receipt.operation_id),
+        receipt.size,
+        receipt.size,
+        receipt.resumed_from,
+        receipt.encoded_size,
+        hex(&receipt.digest)
+    );
+    Ok(())
+}
+
 fn run(command: Command) -> io::Result<()> {
     match command {
         Command::Keygen { private, public } => {
@@ -490,6 +612,16 @@ fn run(command: Command) -> io::Result<()> {
                 &crypto::public_key(&crypto::identity(&seed)?),
                 0o644,
             )?;
+        }
+        Command::Fingerprint { public } => {
+            use sha2::{Digest, Sha256};
+            let bytes = read_pin(&public, 1952)?;
+            crypto::pin(&bytes)?;
+            let _ = writeln!(
+                io::stdout().lock(),
+                "SHA-256 {}",
+                hex(&Sha256::digest(bytes))
+            );
         }
         Command::Demo {
             medium,
@@ -523,6 +655,24 @@ fn run(command: Command) -> io::Result<()> {
             }
             return result;
         }
+        Command::SendFile {
+            args,
+            basis,
+            literal,
+            operation_id,
+            transfer_timeout,
+        } => {
+            return send_large_file(args, basis, literal, operation_id, transfer_timeout);
+        }
+        Command::ReceiveFile {
+            args,
+            state_dir,
+            basis,
+            max_file_size,
+            transfer_timeout,
+        } => {
+            return receive_large_file(args, state_dir, basis, max_file_size, transfer_timeout);
+        }
     }
     Ok(())
 }
@@ -535,6 +685,9 @@ fn main() -> std::process::ExitCode {
             if e.get_ref()
                 .and_then(|e| e.downcast_ref::<transport::SendError>())
                 .is_some_and(|e| e.outcome == transport::SendOutcome::Unconfirmed)
+                || e.get_ref()
+                    .and_then(|e| e.downcast_ref::<file_transfer::FileTransferError>())
+                    .is_some_and(|e| e.outcome == transport::SendOutcome::Unconfirmed)
             {
                 std::process::ExitCode::from(3)
             } else {

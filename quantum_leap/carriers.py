@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""IPv4 and IPv6 carriers for QLP4."""
+"""IPv4 and IPv6 carriers for QLP5."""
 import errno
 import ipaddress
 import socket
@@ -126,7 +126,7 @@ def _decode_ipv4(packet, protocol):
 
 
 class RawIPSocket:
-    """Linux IPv4 or IPv6 raw socket with QLP4 payloads and port-zero endpoint tuples."""
+    """Linux IPv4 or IPv6 raw socket with QLP5 payloads and port-zero endpoint tuples."""
 
     type = socket.SOCK_RAW
 
@@ -196,7 +196,7 @@ class RawIPSocket:
                         payload, address = _decode_ipv4(raw, self._protocol)
                 except ValueError:
                     if timeout == 0:
-                        raise BlockingIOError(errno.EAGAIN, "no QLP4 packet available") from None
+                        raise BlockingIOError(errno.EAGAIN, "no QLP5 packet available") from None
                     continue
                 return payload[:size], address
         finally:

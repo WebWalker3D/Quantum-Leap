@@ -21,6 +21,7 @@
 mod admission;
 pub mod carrier;
 pub mod crypto;
+pub mod file_transfer;
 pub mod files;
 pub mod message;
 pub mod object;

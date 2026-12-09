@@ -20,7 +20,10 @@ use crate::{
     carrier::{Carrier, DatagramIo, remaining},
     crypto::{self, Identity, Pin, Records},
     invalid,
-    message::{ACK, CLOSE, DATA, MAX_MESSAGE, Message, RECEIPT, WINDOW, chunks},
+    message::{
+        ACK, CLOSE, DATA, FILE_CLOSE, FILE_RECEIPT, MAX_FILE_REQUEST, MAX_FILE_RESPONSE,
+        MAX_MESSAGE, Message, RECEIPT, WINDOW, chunks,
+    },
     random,
     wire::{self, Collector, Flight, Sid},
 };
@@ -57,7 +60,7 @@ pub(crate) fn seconds() -> io::Result<u64> {
 
 pub(crate) fn cookie(key: &[u8], carrier: u8, sid: &Sid, addr: Address, stamp: u64) -> [u8; 40] {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key");
-    mac.update(b"QLP4/cookie\0");
+    mac.update(b"QLP5/cookie\0");
     mac.update(&[carrier]);
     match addr.ip() {
         IpAddr::V4(ip) => mac.update(&ip.octets()),
@@ -389,6 +392,8 @@ struct Window {
     rescue: Option<usize>,
     rebuilding_after_timeout: bool,
     srtt: Option<f64>,
+    latest_rtt: Option<f64>,
+    min_rtt: Option<f64>,
     variation: f64,
     rto: Duration,
     tokens: f64,
@@ -415,6 +420,8 @@ impl Window {
             rescue: None,
             rebuilding_after_timeout: false,
             srtt: None,
+            latest_rtt: None,
+            min_rtt: None,
             variation: 0.,
             rto: Duration::from_secs(1),
             tokens: SMSS as f64,
@@ -540,19 +547,42 @@ impl Window {
         }
         self.flight = 0;
     }
-    fn fast_loss(&mut self) {
+    fn loss_delay(&self) -> Duration {
+        Duration::from_secs_f64(
+            self.srtt.unwrap_or(0.1).max(self.latest_rtt.unwrap_or(0.))
+                + (self.min_rtt.unwrap_or(0.1) / 4.).max(0.001),
+        )
+    }
+    fn loss_timer(&self) -> Option<Instant> {
+        if self.rescue.is_some() {
+            return None;
+        }
+        let cutoff = *self.evidence.keys().rev().nth(2)?;
+        self.candidates
+            .iter()
+            .take_while(|(serial, _)| *serial < cutoff)
+            .map(|(_, index)| self.cell(*index).last + self.loss_delay())
+            .min()
+    }
+    fn recovery_timer(&self) -> Option<Instant> {
+        self.timer().into_iter().chain(self.loss_timer()).min()
+    }
+    fn fast_loss(&mut self, now: Instant) {
         if self.rescue.is_some() {
             return;
         }
-        // Unambiguous evidence comes from first transmissions, issued in cell order.
-        // A later first-send serial is therefore also a later cell position.
         let Some(&cutoff) = self.evidence.keys().rev().nth(2) else {
             return;
         };
-        while let Some(&(serial, index)) = self.candidates.first() {
-            if serial >= cutoff {
-                break;
-            }
+        let eligible: Vec<_> = self
+            .candidates
+            .iter()
+            .take_while(|(serial, _)| *serial < cutoff)
+            .filter_map(|(_, index)| {
+                (now >= self.cell(*index).last + self.loss_delay()).then_some(*index)
+            })
+            .collect();
+        for index in eligible {
             self.enter_recovery();
             let Slot::Pending(hole) = &mut self.entries[index - self.base] else {
                 unreachable!()
@@ -568,6 +598,8 @@ impl Window {
         self.cwnd = (self.cwnd + avoidance).min(MAX_CWND);
     }
     fn sample(&mut self, seconds: f64) {
+        self.latest_rtt = Some(seconds);
+        self.min_rtt = Some(self.min_rtt.map_or(seconds, |old| old.min(seconds)));
         if let Some(old) = self.srtt {
             self.variation = 0.75 * self.variation + 0.25 * (old - seconds).abs();
             self.srtt = Some(0.875 * old + 0.125 * seconds);
@@ -693,7 +725,7 @@ impl Window {
                 }
             }
         }
-        self.fast_loss();
+        self.fast_loss(now);
         Ok(())
     }
 }
@@ -726,8 +758,8 @@ pub fn send_for_service(
     service: &str,
     end: Instant,
 ) -> Result<MessageDigest, SendError> {
-    if service == crypto::OBJECT_SERVICE {
-        return Err(invalid("reserved object service").into());
+    if service == crypto::OBJECT_SERVICE || service == crypto::FILE_SERVICE {
+        return Err(invalid("reserved object or large-file service").into());
     }
     let addr = addr.into();
     socket.check_peer(addr)?;
@@ -842,18 +874,34 @@ pub(crate) fn authenticated_sequence(raw: &[u8]) -> u64 {
 
 fn send_message(
     socket: &dyn DatagramIo,
-    mut session: Session,
+    session: Session,
     id: &[u8; 16],
     digest: &MessageDigest,
     message: &[u8],
     outcome: &mut SendOutcome,
     end: Instant,
 ) -> io::Result<()> {
+    send_message_mode(socket, session, id, digest, message, outcome, end, false).map(|_| ())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_message_mode(
+    socket: &dyn DatagramIo,
+    mut session: Session,
+    id: &[u8; 16],
+    digest: &MessageDigest,
+    message: &[u8],
+    outcome: &mut SendOutcome,
+    end: Instant,
+    file_response: bool,
+) -> io::Result<Option<Vec<u8>>> {
     let mut window = Window::new(chunks(message.len()), Instant::now());
     let total = (message.len() as u32).to_be_bytes();
     let receipt = [&[RECEIPT], id.as_slice(), &total, digest].concat();
     let mut outgoing = Recent::default();
     let mut writes = 0;
+    let mut due_polls = 2;
+    let mut passive = false;
     let wire_size = |index: usize| {
         (message.len() - index * wire::PIECE).min(wire::PIECE) + wire::MAX_CHILD - wire::PIECE
     };
@@ -861,19 +909,40 @@ fn send_message(
         remaining(end)?;
         let now = Instant::now();
         window.refill(now);
-        if window.timer().is_some_and(|due| due <= now) {
-            window.on_timeout();
+        let due = !passive && window.recovery_timer().is_some_and(|due| due <= now);
+        if !due {
+            due_polls = 2;
         }
-        let polled = if writes == 2 {
-            writes = 0;
-            socket.poll_read(end)?
+        let mut polled = if due && due_polls > 0 {
+            due_polls -= 1;
+            let packet = socket.poll_read(end)?;
+            remaining(end)?;
+            if packet.is_none() {
+                due_polls = 0;
+            }
+            packet
         } else {
             None
         };
+        if polled.is_none() && !passive {
+            if window.timer().is_some_and(|due| due <= now) {
+                window.on_timeout();
+            } else {
+                window.fast_loss(now);
+            }
+        }
+        if polled.is_none() && writes == 2 {
+            writes = 0;
+            polled = socket.poll_read(end)?;
+        }
         let (addr, raw) = if let Some(packet) = polled {
             packet
         } else {
-            let mut wake = end.min(window.timer().unwrap_or(end));
+            let mut wake = if passive {
+                end
+            } else {
+                end.min(window.recovery_timer().unwrap_or(end))
+            };
             let repair = window
                 .repairs
                 .first()
@@ -884,7 +953,14 @@ fn send_message(
                 && window.repairs.is_empty()
                 && window.rescue.is_none()
                 && window.available() > 0;
-            if repair.is_some() || new {
+            if file_response
+                && window.next() == window.count
+                && repair.is_some_and(|i| window.cell(i).attempts >= 6)
+            {
+                passive = true;
+                wake = end;
+            }
+            if !passive && (repair.is_some() || new) {
                 let single = if new {
                     wire_size(index)
                 } else {
@@ -975,7 +1051,33 @@ fn send_message(
         };
         remaining(end)?;
         let sequence = authenticated_sequence(&raw);
-        if crypto::equal(&receipt, &plain) {
+        if file_response && plain.first() == Some(&FILE_RECEIPT) {
+            if plain.len() < 55
+                || plain[1..17] != *id
+                || plain[17..21] != total
+                || plain[21..53] != *digest
+            {
+                return Err(invalid("invalid FILE_RECEIPT binding"));
+            }
+            let size = u16::from_be_bytes(plain[53..55].try_into().unwrap()) as usize;
+            if size > MAX_FILE_RESPONSE
+                || plain.len() != 55 + size
+                || sequence != window.count as u64
+                || window.next() != window.count
+            {
+                return Err(invalid("invalid FILE_RECEIPT length or sequence"));
+            }
+            let response = plain[55..].to_vec();
+            let response_hash: MessageDigest = Sha256::digest(&response).into();
+            if let Ok(close) = session
+                .records
+                .seal(&[&[FILE_CLOSE], id.as_slice(), digest, &response_hash].concat())
+            {
+                let _ = socket.send(addr, &close, end);
+            }
+            return Ok(Some(response));
+        }
+        if !file_response && crypto::equal(&receipt, &plain) {
             if sequence != window.count as u64 || window.next() != window.count {
                 return Err(invalid("premature receipt or invalid receipt sequence"));
             }
@@ -985,7 +1087,7 @@ fn send_message(
             {
                 let _ = socket.send(addr, &close, end);
             }
-            return Ok(());
+            return Ok(None);
         }
         if plain.len() < 25 || plain[0] != ACK || plain[1..17] != *id {
             return Err(invalid("authenticated invalid acknowledgment"));
@@ -1129,8 +1231,8 @@ pub fn receive_for_service_with_credit(
     credit: usize,
     end: Instant,
 ) -> io::Result<MessageDigest> {
-    if service == crypto::OBJECT_SERVICE {
-        return Err(invalid("reserved object service"));
+    if service == crypto::OBJECT_SERVICE || service == crypto::FILE_SERVICE {
+        return Err(invalid("reserved object or large-file service"));
     }
     receive_bound(socket, me, peer, deliver, service, credit, end)
 }
@@ -1273,6 +1375,315 @@ fn receive_selected(
     }
 }
 
+/// A response is sealed and validated before the one durability action runs.
+pub struct PreparedReply<P> {
+    pub response: Vec<u8>,
+    pub commit: P,
+}
+
+pub fn send_file_request(
+    socket: &mut Carrier,
+    addr: Address,
+    me: &Identity,
+    peer: &Pin,
+    message: &[u8],
+    end: Instant,
+) -> Result<Vec<u8>, SendError> {
+    if message.len() > MAX_FILE_REQUEST {
+        return Err(invalid("file request exceeds bounded envelope").into());
+    }
+    socket.check_peer(addr)?;
+    crypto::distinct(me, peer)?;
+    let service = crypto::service_id(crypto::FILE_SERVICE)?;
+    let id = random::<16>()?;
+    let digest: MessageDigest = Sha256::digest(message).into();
+    let mut outcome = SendOutcome::NotSent;
+    let mut operation = || -> io::Result<Vec<u8>> {
+        let mut budget = ProofBudget::default();
+        let mut attempts = 0;
+        let (sid, records) = loop {
+            remaining(end)?;
+            attempts += 1;
+            match handshake(
+                socket,
+                socket.id(),
+                addr,
+                me,
+                peer,
+                &service,
+                &mut budget,
+                end,
+            ) {
+                Err(e)
+                    if e.kind() == io::ErrorKind::TimedOut && attempts < 3 && budget.spent < 16 =>
+                {
+                    continue;
+                }
+                result => break result?,
+            }
+        };
+        send_message_mode(
+            socket,
+            Session { addr, sid, records },
+            &id,
+            &digest,
+            message,
+            &mut outcome,
+            end,
+            true,
+        )?
+        .ok_or_else(|| invalid("missing file response"))
+    };
+    operation().map_err(|cause| SendError {
+        outcome,
+        message_id: Some(id),
+        digest: Some(digest),
+        cause,
+    })
+}
+
+struct FileRetired {
+    session: Session,
+    requests: Recent,
+    cached: CachedFlight,
+    close: Vec<u8>,
+    count: u64,
+    expires: Instant,
+    next_retry: Instant,
+}
+impl FileRetired {
+    fn transmit(&mut self, socket: &dyn DatagramIo, end: Instant) -> io::Result<()> {
+        if Instant::now() >= self.expires {
+            return Ok(());
+        }
+        let result = respond_to_data(
+            socket,
+            &mut self.cached,
+            self.session.addr,
+            end.min(self.expires),
+        );
+        self.next_retry = if self.cached.sent < WAITS.len() {
+            Instant::now() + Duration::from_millis(WAITS[self.cached.sent.saturating_sub(1)])
+        } else {
+            self.expires
+        };
+        result
+    }
+    fn packet(
+        &mut self,
+        socket: &dyn DatagramIo,
+        addr: Address,
+        raw: &[u8],
+        end: Instant,
+    ) -> io::Result<(bool, bool)> {
+        let Ok((kind, sid, _)) = wire::parse(raw) else {
+            return Ok((false, false));
+        };
+        if addr != self.session.addr || sid != self.session.sid {
+            return Ok((false, false));
+        }
+        if kind != wire::RECORD {
+            return Ok((true, false));
+        }
+        if self.requests.contains(raw) {
+            self.transmit(socket, end)?;
+            return Ok((true, false));
+        }
+        if self.cached.contains(raw) {
+            return Ok((true, false));
+        }
+        match self.session.records.try_open(raw) {
+            Ok(Some(plain)) => Ok((
+                true,
+                authenticated_sequence(raw) == self.count && crypto::equal(&plain, &self.close),
+            )),
+            Ok(None) => Ok((true, false)),
+            Err(_) => Ok((true, true)),
+        }
+    }
+}
+
+/// A serialized file listener keeps admission budgets and one retired receipt.
+pub struct FileReceiver<'a> {
+    socket: &'a dyn DatagramIo,
+    listener: crate::admission::Listener<'a>,
+    credit: usize,
+    retired: Option<FileRetired>,
+}
+impl<'a> FileReceiver<'a> {
+    pub fn new(
+        socket: &'a mut Carrier,
+        me: &'a Identity,
+        peer: &'a Pin,
+        credit: usize,
+    ) -> io::Result<Self> {
+        if !(1..=WINDOW).contains(&credit) {
+            return Err(invalid("receiver credit outside 1..2048"));
+        }
+        if socket.local_addr()?.ip().is_unspecified() {
+            return Err(invalid("receiver requires a concrete IP bind address"));
+        }
+        crypto::distinct(me, peer)?;
+        let service = crypto::service_id(crypto::FILE_SERVICE)?;
+        let listener = crate::admission::Listener::new(
+            socket,
+            socket.id(),
+            me,
+            peer,
+            random::<32>()?.to_vec(),
+            service,
+            Instant::now(),
+            MAX_FILE_REQUEST,
+        );
+        Ok(Self {
+            socket,
+            listener,
+            credit,
+            retired: None,
+        })
+    }
+    /// Admission has its own idle horizon. Authenticated DATA0 starts a fresh
+    /// bounded request phase, always capped by the caller's overall deadline.
+    pub fn receive_request<P>(
+        &mut self,
+        prepare: impl FnOnce(&[u8]) -> io::Result<PreparedReply<P>>,
+        phase_timeout: Duration,
+        admission_end: Instant,
+        hard_end: Option<Instant>,
+        stop_on_close: bool,
+    ) -> io::Result<Option<MessageDigest>>
+    where
+        P: FnOnce() -> io::Result<()>,
+    {
+        let admission_end = hard_end.map_or(admission_end, |e| e.min(admission_end));
+        self.listener.end = admission_end;
+        let selected = loop {
+            let now = Instant::now();
+            if self.retired.as_ref().is_some_and(|r| now >= r.expires) {
+                self.retired = None;
+                if stop_on_close {
+                    return Ok(None);
+                }
+            }
+            if now >= admission_end {
+                return if stop_on_close {
+                    Ok(None)
+                } else {
+                    Err(timeout())
+                };
+            }
+            if let Some(retired) = &mut self.retired
+                && now >= retired.next_retry
+                && retired.cached.sent < WAITS.len()
+            {
+                retired.transmit(self.socket, admission_end)?;
+            }
+            self.listener.expire(now);
+            let mut wake = self.listener.next_wake();
+            if let Some(retired) = &self.retired {
+                wake = wake.min(retired.expires).min(retired.next_retry);
+            }
+            let (addr, raw) = match self.socket.read_until(wake, admission_end) {
+                Err(e) if e.kind() == io::ErrorKind::TimedOut || asynchronous_route_error(&e) => {
+                    continue;
+                }
+                result => result?,
+            };
+            remaining(admission_end)?;
+            if let Some(retired) = &mut self.retired {
+                let (matched, closed) = retired.packet(self.socket, addr, &raw, admission_end)?;
+                if closed {
+                    self.retired = None;
+                    if stop_on_close {
+                        return Ok(None);
+                    }
+                }
+                if matched {
+                    continue;
+                }
+            }
+            if let Some(selected) = self.listener.packet(addr, raw)? {
+                // An unauthenticated new SID never evicts a durable receipt.
+                self.retired = None;
+                break selected;
+            }
+        };
+        let phase_end = Instant::now()
+            .checked_add(phase_timeout)
+            .ok_or_else(|| invalid("file timeout overflow"))?;
+        let end = hard_end.map_or(phase_end, |e| e.min(phase_end));
+        let (mut session, mut request, mut message, mut complete) = selected;
+        message.set_credit(self.credit)?;
+        let mut requests = Recent::default();
+        let mut reader = Reader { pending: None };
+        let mut echoes = Recent::default();
+        loop {
+            requests.keep(request);
+            if complete {
+                break;
+            }
+            let idle = end.min(Instant::now() + Duration::from_secs(32));
+            let reply = session.records.seal(&message.ack())?;
+            echoes.keep(reply.clone());
+            let mut cached = CachedFlight::new(vec![reply]);
+            respond_to_data(self.socket, &mut cached, session.addr, idle)?;
+            let (raw, plain) = reader.next(
+                self.socket,
+                &mut session,
+                &requests,
+                &echoes,
+                &mut cached,
+                Some(&message),
+                idle,
+            )?;
+            complete = message.append(authenticated_sequence(&raw), &plain)?;
+            request = raw;
+        }
+        let value = message.bytes();
+        let digest: MessageDigest = Sha256::digest(value).into();
+        let plan = prepare(value)?;
+        if plan.response.len() > MAX_FILE_RESPONSE {
+            return Err(invalid("file response exceeds 256 bytes"));
+        }
+        remaining(end)?;
+        let plain = [
+            &[FILE_RECEIPT],
+            message.id().as_slice(),
+            &(value.len() as u32).to_be_bytes(),
+            &digest,
+            &(plan.response.len() as u16).to_be_bytes(),
+            &plan.response,
+        ]
+        .concat();
+        let receipt = session.records.seal(&plain)?;
+        remaining(end)?;
+        (plan.commit)()?;
+        let response_hash: MessageDigest = Sha256::digest(&plan.response).into();
+        let close = [
+            &[FILE_CLOSE],
+            message.id().as_slice(),
+            &digest,
+            &response_hash,
+        ]
+        .concat();
+        let count = chunks(value.len()) as u64;
+        let expires = Instant::now() + HORIZON;
+        let expires = hard_end.map_or(expires, |e| e.min(expires));
+        let mut retired = FileRetired {
+            session,
+            requests,
+            cached: CachedFlight::new(vec![receipt]),
+            close,
+            count,
+            expires,
+            next_retry: Instant::now(),
+        };
+        let _ = retired.transmit(self.socket, end);
+        self.retired = Some(retired);
+        Ok(Some(digest))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1313,26 +1724,29 @@ mod tests {
         assert_eq!(w.flight, 972 + 472);
         // Cell 7 is a third later physical write.
         w.acknowledge(6, 1, 30, &[0b1111100], ms(160)).unwrap();
-        // Both holes have three later physical witnesses, so both charges expire immediately.
+        // Three witnesses alone do not prove loss before the reordering guard.
+        assert!(w.repairs.is_empty());
+        assert!(w.loss_timer().is_some());
+        w.fast_loss(ms(250));
         assert_eq!(w.repairs, BTreeSet::from([1, 2]));
         assert_eq!(w.flight, 0);
         let threshold = w.threshold;
         let srtt = w.srtt;
-        w.refill(ms(170));
-        w.dispatch(&[1], ms(170)).unwrap();
+        w.refill(ms(270));
+        w.dispatch(&[1], ms(270)).unwrap();
         assert_eq!(w.flight, 472);
         assert_eq!(w.repairs.first(), Some(&2));
         assert!(w.fits(472) && w.tokens >= 472.);
-        w.dispatch(&[2], ms(170)).unwrap();
+        w.dispatch(&[2], ms(270)).unwrap();
         assert!(w.repairs.is_empty());
         let due = w.timer();
-        w.acknowledge(6, 1, 20, &[0b1111100], ms(180)).unwrap();
+        w.acknowledge(6, 1, 20, &[0b1111100], ms(280)).unwrap();
         assert_eq!(
             (w.flight, w.threshold, w.timer(), w.grant),
             (944, threshold, due, 30)
         );
         assert!(w.repairs.is_empty());
-        w.acknowledge(7, 2, 30, &[0b111110], ms(200)).unwrap();
+        w.acknowledge(7, 2, 30, &[0b111110], ms(300)).unwrap();
         assert_eq!(w.srtt, srtt); // Karn excludes repaired cell 1.
         assert_eq!(w.threshold, threshold); // same recovery episode for cell 2
         w.refill(ms(3000));
@@ -2817,6 +3231,132 @@ mod tests {
             assert_eq!(digest, receiver.join().unwrap().unwrap());
             proxy.join().unwrap();
         });
+    }
+
+    #[test]
+    fn file_requests_keep_admission_and_commit_once_each() {
+        let local = Address::new(Ipv4Addr::LOCALHOST.into(), 0);
+        let mut rx = Carrier::bind(local, None).unwrap();
+        let mut tx = Carrier::bind(local, None).unwrap();
+        let addr = rx.local_addr().unwrap();
+        let client = crypto::identity(&[61; 32]).unwrap();
+        let server = crypto::identity(&[62; 32]).unwrap();
+        let cp = client.verifying_key();
+        let sp = server.verifying_key();
+        let end = deadline(5.).unwrap();
+        let requests = [vec![7; 4097], b"next".to_vec()];
+        std::thread::scope(|scope| {
+            let receive = scope.spawn(|| {
+                let mut receiver = FileReceiver::new(&mut rx, &server, &cp, WINDOW).unwrap();
+                let mut commits = 0;
+                for expected in &requests {
+                    let digest = receiver
+                        .receive_request(
+                            |bytes| {
+                                assert_eq!(bytes, expected);
+                                Ok(PreparedReply {
+                                    response: b"durable".to_vec(),
+                                    commit: || {
+                                        commits += 1;
+                                        Ok(())
+                                    },
+                                })
+                            },
+                            Duration::from_secs(5),
+                            end,
+                            Some(end),
+                            false,
+                        )
+                        .unwrap();
+                    assert_eq!(digest, Some(Sha256::digest(expected).into()));
+                }
+                type EmptyPlan = PreparedReply<fn() -> io::Result<()>>;
+                let result = receiver
+                    .receive_request(
+                        |_| -> io::Result<EmptyPlan> { panic!("unexpected request") },
+                        Duration::from_secs(1),
+                        end,
+                        Some(end),
+                        true,
+                    )
+                    .unwrap();
+                assert_eq!(result, None);
+                assert_eq!(commits, 2);
+            });
+            for request in &requests {
+                assert_eq!(
+                    send_file_request(&mut tx, addr, &client, &sp, request, end).unwrap(),
+                    b"durable"
+                );
+            }
+            receive.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn file_reply_validation_precedes_durable_callback() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let committed = AtomicBool::new(false);
+        let local = Address::new(Ipv4Addr::LOCALHOST.into(), 0);
+        let mut rx = Carrier::bind(local, None).unwrap();
+        let mut tx = Carrier::bind(local, None).unwrap();
+        let addr = rx.local_addr().unwrap();
+        let client = crypto::identity(&[63; 32]).unwrap();
+        let server = crypto::identity(&[64; 32]).unwrap();
+        let cp = client.verifying_key();
+        let sp = server.verifying_key();
+        let end = deadline(0.5).unwrap();
+        std::thread::scope(|scope| {
+            let receive = scope.spawn(|| {
+                let mut receiver = FileReceiver::new(&mut rx, &server, &cp, WINDOW).unwrap();
+                let result = receiver.receive_request(
+                    |_| {
+                        Ok(PreparedReply {
+                            response: vec![0; MAX_FILE_RESPONSE + 1],
+                            commit: || {
+                                committed.store(true, Ordering::SeqCst);
+                                Ok(())
+                            },
+                        })
+                    },
+                    Duration::from_secs(1),
+                    end,
+                    Some(end),
+                    false,
+                );
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            });
+            assert_eq!(
+                send_file_request(&mut tx, addr, &client, &sp, b"request", end)
+                    .unwrap_err()
+                    .outcome,
+                SendOutcome::Unconfirmed
+            );
+            receive.join().unwrap();
+        });
+        assert!(!committed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn reordered_hole_before_guard_does_not_reduce_congestion_window() {
+        let now = Instant::now();
+        let ms = |n| now + Duration::from_millis(n);
+        let mut window = Window::new(20, now);
+        issue(&mut window, 1, now);
+        window.acknowledge(1, 1, 20, &[], ms(100)).unwrap();
+        window.refill(ms(200));
+        for _ in 1..5 {
+            issue(&mut window, 1, ms(200));
+        }
+        window.acknowledge(4, 1, 20, &[0b1110], ms(250)).unwrap();
+        let cwnd = window.cwnd;
+        assert!(window.loss_timer().unwrap() > ms(250));
+        assert!(window.repairs.is_empty());
+        window.acknowledge(5, 5, 20, &[], ms(280)).unwrap();
+        assert!(window.loss_timer().is_none());
+        assert!(window.repairs.is_empty());
+        assert!(window.cwnd >= cwnd);
+        assert!(window.recovery.is_none());
     }
 
     #[test]

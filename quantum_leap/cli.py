@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Command-line interface for the experimental QLP4 file and object profiles."""
+"""Command-line interface for the experimental QLP5 file and object profiles."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -28,8 +28,8 @@ import sys
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey, MLDSA65PublicKey
 
-from . import carriers, crypto, objects, transport as t
-from .files import read_pin, read_regular, validate_output_path, write_new
+from . import carriers, crypto, file_transfer as ft, objects, transport as t
+from .files import preflight_output, read_pin, read_regular, validate_output_path, write_new
 
 
 def keygen(private, public):
@@ -48,6 +48,12 @@ def export_public(private, public):
     validate_output_path(public)
     key = MLDSA65PrivateKey.from_seed_bytes(read_regular(private, 32, secret=True))
     write_new(public, key.public_key().public_bytes_raw(), 0o644)
+
+
+def fingerprint(public):
+    raw = read_pin(public)
+    MLDSA65PublicKey.from_public_bytes(raw)
+    _report_success(f"SHA-256 {hashlib.sha256(raw).hexdigest()}")
 
 
 def open_carrier(carrier, protocol, family=socket.AF_INET):
@@ -135,7 +141,7 @@ def _transfer(args, key, peer, port):
     if sending:
         payload = read_regular(args.input, objects.MAX_OBJECT if object_mode else t.MAX_MESSAGE)
     else:
-        validate_output_path(args.output)
+        preflight_output(args.output)
         if os.path.lexists(args.output):
             raise FileExistsError(f"output exists: {args.output}")
     sock = open_carrier(args.carrier, args.ip_protocol, family)
@@ -183,6 +189,41 @@ def _transfer(args, key, peer, port):
         op, logical, encoded = details
         status += f". Operation ID {op.hex()}. Logical bytes {logical}. Encoded bytes {encoded}"
     _report_success(f"{status}. SHA-256 {digest.hex()}")
+
+
+def _large_transfer(args, key, peer, port):
+    crypto.distinct_pins(key, peer)
+    sending = args.command == "send-file"
+    host = args.host if sending else args.bind
+    family = carriers.family_for(host)
+    if sending:
+        with ft.prepare_source(args.input, key, peer, timeout=args.timeout,
+                               basis=args.basis, operation_id=args.operation_id,
+                               literal_only=args.literal,
+                               transfer_timeout=args.transfer_timeout) as prepared:
+            with open_carrier(args.carrier, args.ip_protocol, family) as sock:
+                if args.local_ip is not None:
+                    sock.bind((args.local_ip, 0))
+                receipt = ft.send_file_on(sock, (host, port), key, peer, prepared)
+        status = "Received authenticated file receipt"
+    else:
+        with ft.Store(args.output, args.state_dir, key, peer, basis=args.basis,
+                      maximum=args.max_file_size, timeout=args.timeout,
+                      transfer_timeout=args.transfer_timeout) as store:
+            with open_carrier(args.carrier, args.ip_protocol, family) as sock:
+                sock.bind((host, port))
+                display_host = f"[{host}]" if family == socket.AF_INET6 else host
+                version = "IPv6" if family == socket.AF_INET6 else "IPv4"
+                endpoint = (f"{display_host}:{sock.getsockname()[1]}" if args.carrier == "udp"
+                            else f"{host} (raw {version} protocol {args.ip_protocol})")
+                _write_output(f"Listening on {endpoint}\n", sys.stdout, readiness=True)
+                receipt = ft.receive_file_on(sock, key, peer, store, args.timeout,
+                                            credit=args.credit)
+        status = "Accepted file"
+    _report_success(f"{status}. Operation ID {receipt.operation_id.hex()}. "
+                    f"Logical bytes {receipt.size}. Durable bytes {receipt.size}. "
+                    f"Resumed from {receipt.resumed_from}. Encoded bytes {receipt.encoded_size}. "
+                    f"SHA-256 {receipt.digest.hex()}")
 
 
 def _unsigned_decimal(value):
@@ -233,6 +274,11 @@ def validate_options(parser, args):
             parser.error("invalid UDP port")
         if not 1e-9 <= args.timeout <= 9_223_372_036:
             parser.error("timeout must be between 1 ns and 9223372036 seconds")
+        if (getattr(args, "transfer_timeout", None) is not None
+                and not 1e-9 <= args.transfer_timeout <= 9_223_372_036):
+            parser.error("transfer-timeout must be between 1 ns and 9223372036 seconds")
+        if hasattr(args, "max_file_size") and not 0 <= args.max_file_size <= (1 << 63) - 1:
+            parser.error("max-file-size must be between 0 and 9223372036854775807 bytes")
         if sending and not raw and args.local_ip is not None:
             parser.error("--local-ip requires --carrier raw-ip")
         try:
@@ -247,7 +293,7 @@ def validate_options(parser, args):
 
 def main(argv=None):
     parser = _ArgumentParser(prog="quantum-leap")
-    parser.add_argument("--version", action="version", version="%(prog)s 0.4.0")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.5.0")
     commands = parser.add_subparsers(dest="command", required=True)
     gen = commands.add_parser("keygen", help="create a private identity and public pin")
     gen.add_argument("--private", required=True)
@@ -255,37 +301,50 @@ def main(argv=None):
     export = commands.add_parser("export-public", help="publish the public pin of an existing private seed")
     export.add_argument("--identity", "--private", dest="private", required=True)
     export.add_argument("--public", required=True)
+    finger = commands.add_parser("fingerprint", help="display a public pin's SHA-256 fingerprint")
+    finger.add_argument("--public", required=True)
     check = commands.add_parser("demo", help="verify a live loopback transfer")
     check.add_argument("--ipv6", action="store_true", help="use IPv6 loopback")
     tx = commands.add_parser("send", help="send one file and wait for its receipt")
     rx = commands.add_parser("receive", help="accept one message into a new file")
     tx_obj = commands.add_parser("send-object", help="send a verified shard pack")
     rx_obj = commands.add_parser("receive-object", help="reconstruct and publish a verified object")
-    for command in (tx, tx_obj):
+    tx_file = commands.add_parser("send-file", help="send a large file with verified durable resume")
+    rx_file = commands.add_parser("receive-file", help="receive a large file into a durable checkpoint")
+    for command in (tx, tx_obj, tx_file):
         command.add_argument("--host", required=True, help="destination IP address")
         command.add_argument("--local-ip", help="local IP address to bind in raw-ip mode")
         command.add_argument("--input", required=True)
-    for command in (rx, rx_obj):
+    for command in (rx, rx_obj, rx_file):
         command.add_argument("--bind", default="127.0.0.1", help="local IP address (default 127.0.0.1)")
         command.add_argument("--output", required=True)
         command.add_argument("--credit", type=_unsigned_decimal, default=t.WINDOW,
                              help="receiver credit in cells (1 through 2048)")
-    for command in (tx_obj, rx_obj):
+    for command in (tx_obj, rx_obj, tx_file, rx_file):
         command.add_argument("--basis", help="local basis snapshot")
     tx_obj.add_argument("--literal", action="store_true", help="encode every shard literally")
     tx_obj.add_argument("--operation-id", type=_operation_id, help="32 hexadecimal digits (random by default)")
-    for command in (tx, rx, tx_obj, rx_obj):
+    tx_file.add_argument("--literal", action="store_true", help="encode every shard literally")
+    tx_file.add_argument("--operation-id", type=_operation_id,
+                         help="32 hexadecimal digits (manifest and peer derived by default)")
+    rx_file.add_argument("--state-dir", required=True, help="private durable checkpoint directory")
+    rx_file.add_argument("--max-file-size", type=_unsigned_decimal,
+                         default=ft.DEFAULT_MAX_FILE_SIZE, help="receiver quota in bytes (default 1 TiB)")
+    for command in (tx_file, rx_file):
+        command.add_argument("--transfer-timeout", type=_seconds,
+                             help="optional overall deadline, including local file hashing")
+    for command in (tx, rx, tx_obj, rx_obj, tx_file, rx_file):
         command.add_argument("--port", type=_unsigned_decimal, help="UDP port (required for udp)")
         command.add_argument("--identity", required=True)
         command.add_argument("--peer", required=True)
         command.add_argument("--timeout", type=_seconds, default=600)
-    for command in (check, tx, rx, tx_obj, rx_obj):
+    for command in (check, tx, rx, tx_obj, rx_obj, tx_file, rx_file):
         add_carrier_options(command)
     for command in (check, tx, rx):
         command.add_argument("--service", default=crypto.DEFAULT_SERVICE,
                              help="authenticated service label (same at both endpoints)")
     args = parser.parse_args(argv)
-    if args.command not in ("keygen", "export-public"):
+    if args.command not in ("keygen", "export-public", "fingerprint"):
         validate_options(parser, args)
     operation = ""
     try:
@@ -297,13 +356,18 @@ def main(argv=None):
             keygen(args.private, args.public)
         elif args.command == "export-public":
             export_public(args.private, args.public)
+        elif args.command == "fingerprint":
+            fingerprint(args.public)
         elif args.command == "demo":
             demo(args.carrier, args.ip_protocol, args.service, args.ipv6)
         else:
             key = MLDSA65PrivateKey.from_seed_bytes(read_regular(args.identity, 32, secret=True))
             peer = MLDSA65PublicKey.from_public_bytes(read_pin(args.peer))
-            _transfer(args, key, peer, args.port or 0)
-    except t.SendError as exc:
+            if args.command in ("send-file", "receive-file"):
+                _large_transfer(args, key, peer, args.port or 0)
+            else:
+                _transfer(args, key, peer, args.port or 0)
+    except (t.SendError, ft.FileTransferError) as exc:
         _write_output(f"quantum-leap: {operation}{exc}\n", sys.stderr)
         return 3 if exc.outcome == "unconfirmed" else 1
     except (OSError, ValueError, OverflowError, UnsupportedAlgorithm,

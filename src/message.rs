@@ -25,6 +25,10 @@ pub const DATA: u8 = 2;
 pub const ACK: u8 = 3;
 pub const RECEIPT: u8 = 4;
 pub const CLOSE: u8 = 5;
+pub const FILE_RECEIPT: u8 = 6;
+pub const FILE_CLOSE: u8 = 7;
+pub const MAX_FILE_REQUEST: usize = 8_393_096;
+pub const MAX_FILE_RESPONSE: usize = 256;
 
 pub(crate) const WINDOW: usize = 2048;
 
@@ -44,6 +48,7 @@ pub struct Message {
     base: usize,
     present: [u64; WINDOW / 64],
     credit: usize,
+    maximum: usize,
     last_present: usize,
 }
 
@@ -55,12 +60,19 @@ impl Default for Message {
             base: 0,
             present: [0; WINDOW / 64],
             credit: WINDOW,
+            maximum: MAX_MESSAGE,
             last_present: 0,
         }
     }
 }
 
 impl Message {
+    pub(crate) fn bounded(maximum: usize) -> Self {
+        Self {
+            maximum,
+            ..Self::default()
+        }
+    }
     pub(crate) fn set_credit(&mut self, credit: usize) -> io::Result<()> {
         if !(1..=WINDOW).contains(&credit) {
             return Err(invalid("receiver credit outside 1..2048"));
@@ -80,7 +92,7 @@ impl Message {
         let total = u32::from_be_bytes(plain[21..25].try_into().unwrap()) as usize;
         let part = &plain[25..];
         let index = start / PIECE;
-        if total > MAX_MESSAGE
+        if total > self.maximum
             || !start.is_multiple_of(PIECE)
             || index >= chunks(total)
             || sequence != index as u64
@@ -153,6 +165,22 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_request_limit_precedes_allocation() {
+        let mut m = Message::bounded(MAX_FILE_REQUEST);
+        let plain = [
+            &[DATA],
+            [0; 16].as_slice(),
+            &0u32.to_be_bytes(),
+            &((MAX_FILE_REQUEST + 1) as u32).to_be_bytes(),
+            &[0; PIECE],
+        ]
+        .concat();
+        assert!(m.append(0, &plain).is_err());
+        assert!(m.bytes.is_empty());
+        assert!(m.id.is_none());
+    }
+
     #[test]
     fn first_chunk_and_position_span_bound_reordering_at_maximum_size() {
         let data = |index: usize| {

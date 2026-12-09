@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Local cross-language QLP4 tests under controlled UDP delay and packet faults.
+"""Local cross-language QLP5 tests under controlled UDP delay and packet faults.
 
 No external hosts, firewall changes or elevated privileges are used. Checks use
 explicit exceptions so Python -O cannot remove evidence. This is a test relay,
@@ -108,7 +108,7 @@ class Relay:
 
     @staticmethod
     def envelope(raw):
-        if len(raw) < 23 or raw[:6] != b"QLP4\x04\x01":
+        if len(raw) < 23 or raw[:6] != b"QLP5\x05\x01":
             return None, None
         kind = raw[6]
         sequence = int.from_bytes(raw[23:31], "big") if kind == 6 and len(raw) >= 47 else None
@@ -337,10 +337,10 @@ def run_case(receiver, sender, keys, directory, label, scenario, *,
     source, output = directory / f"{label}.in", directory / f"{label}.out"
     source.write_bytes(payload)
     timeout = 30. if scenario == "faults" else latency_timeout if scenario == "latency" else 2.25
-    service = "quantum-leap/test/v4"
+    service = "quantum-leap/test/v5"
     receiver_pin = stranger[1] if scenario == "wrong-client-pin" else client[1]
     sender_pin = stranger[1] if scenario == "wrong-server-pin" else server[1]
-    sender_service = "quantum-leap/different/v4" if scenario == "wrong-service" else service
+    sender_service = "quantum-leap/different/v5" if scenario == "wrong-service" else service
     rx_cmd = [*receiver, "receive", "--port", "0", "--identity", str(server[0]),
               "--peer", str(receiver_pin), "--output", str(output), "--timeout", str(timeout), "--service", service]
     if scenario == "latency":

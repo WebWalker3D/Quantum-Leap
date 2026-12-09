@@ -44,7 +44,7 @@ class ParserFuzzTests(unittest.TestCase):
                     elif case % 3 == 1:
                         raw[rng.randrange(len(raw))] ^= 1 << rng.randrange(8)
                     raw = bytes(raw)
-                    valid = (23 <= len(raw) <= 1200 and raw[:6] == b'QLP4\x04\x01'
+                    valid = (23 <= len(raw) <= 1200 and raw[:6] == b'QLP5\x05\x01'
                              and 1 <= raw[6] <= 7)
                     if valid:
                         self.assertEqual(w.packet(*w.parse(raw)), raw)

@@ -38,6 +38,8 @@ from cryptography.exceptions import InvalidSignature, InvalidTag
 from . import carriers, crypto, wire as w
 
 MAX_MESSAGE = 65 * 1024 * 1024
+MAX_FILE_REQUEST = 8_393_096
+MAX_FILE_RESPONSE = 256
 CHUNK = w.PIECE
 DATA_FIELDS = struct.Struct("!16sII")
 ACK_FIELDS = struct.Struct("!16sII")
@@ -50,7 +52,7 @@ HANDSHAKE_SPACING = .001
 RESPACING = .1
 HORIZON = 26.
 COOKIE_AGE = 30
-ESTABLISHED, DATA, ACK, RECEIPT, CLOSE = [bytes([i]) for i in range(1, 6)]
+ESTABLISHED, DATA, ACK, RECEIPT, CLOSE, FILE_RECEIPT, FILE_CLOSE = [bytes([i]) for i in range(1, 8)]
 INVALID = (ValueError, InvalidSignature, InvalidTag)
 ASYNC_ROUTE_ERRORS = {errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ECONNREFUSED, errno.ECONNRESET}
 
@@ -119,7 +121,7 @@ def cookie(key, sid, addr, now, carrier):
     stamp = int(now).to_bytes(8, "big")
     family = socket.AF_INET6 if carrier >= 4 else socket.AF_INET
     path = bytes([carrier]) + socket.inet_pton(family, addr[0]) + struct.pack("!H", addr[1])
-    mac = hmac.digest(key, b"QLP4/cookie\0" + path + sid + stamp, "sha256")
+    mac = hmac.digest(key, b"QLP5/cookie\0" + path + sid + stamp, "sha256")
     return stamp + mac
 
 
@@ -412,6 +414,8 @@ class _Window:
         self.highest_saved = -1
         self.check_losses = False
         self.srtt = None
+        self.latest_rtt = None
+        self.min_rtt = None
         self.rttvar = 0.
         self.rto = 1.
         self.tokens = float(SMSS)
@@ -435,6 +439,8 @@ class _Window:
         return chunk.deadline if chunk is not None else math.inf
 
     def sample(self, rtt):
+        self.latest_rtt = rtt
+        self.min_rtt = rtt if self.min_rtt is None else min(self.min_rtt, rtt)
         if self.srtt is None:
             self.srtt, self.rttvar = rtt, rtt / 2
         else:
@@ -468,8 +474,27 @@ class _Window:
         self.rescue = self.base
         self.after_timeout = True
 
-    def fast_loss(self):
-        if not self.check_losses or self.rescue is not None:
+    @property
+    def loss_delay(self):
+        return max(self.srtt or .1, self.latest_rtt or 0.) + max(.001, (self.min_rtt or .1) / 4)
+
+    @property
+    def loss_timer(self):
+        if self.rescue is not None or self.base >= self.highest_saved or len(self.evidence) < 3:
+            return math.inf
+        return min((chunk.last_sent + self.loss_delay for index, chunk in self.pending.items()
+                    if index < self.highest_saved and chunk.charge and chunk.transmission < self.evidence[0]
+                    and not (self.base <= self.recover_through and chunk.fast_episode == self.recover_through)),
+                   default=math.inf)
+
+    @property
+    def recovery_timer(self):
+        return min(self.timer, self.loss_timer)
+
+    def fast_loss(self, now=None):
+        if now is None:
+            now = time.monotonic()
+        if self.rescue is not None:
             return
         self.check_losses = False
         if self.base >= self.highest_saved or len(self.evidence) < 3:
@@ -481,7 +506,8 @@ class _Window:
         for index, chunk in self.pending.items():
             if index >= self.highest_saved:
                 break
-            if not chunk.charge or chunk.transmission >= threshold:
+            if (not chunk.charge or chunk.transmission >= threshold
+                    or now < chunk.last_sent + self.loss_delay):
                 continue
             if self.base <= self.recover_through and chunk.fast_episode == self.recover_through:
                 continue
@@ -569,11 +595,11 @@ class _Window:
         if now >= self.timer:
             self.timeout()
         else:
-            self.fast_loss()
+            self.fast_loss(now)
         if self.repairs:
             index = next(iter(self.repairs))
             if self.rescue is not None and index != self.rescue:
-                return (), self.timer
+                return (), self.recovery_timer
             chunk = self.pending[index]
             if chunk.attempts >= 6:
                 raise TimeoutError("DATA transmission attempts exhausted")
@@ -581,10 +607,10 @@ class _Window:
             cost = len(chunk.record)
         else:
             if self.rescue is not None:
-                return (), self.timer
+                return (), self.recovery_timer
             available = min(self.count, self.limit, self.base + WINDOW) - self.sent
             if available <= 0:
-                return (), self.timer
+                return (), self.recovery_timer
             index = self.sent
             cost = CELL_OVERHEAD + min(CHUNK, size - index * CHUNK)
             indices = (index,)
@@ -594,56 +620,81 @@ class _Window:
                     cost = pair
                     indices = (index, index + 1)
         if cost > self.cwnd - self.flight:
-            return (), self.timer
+            return (), self.recovery_timer
         if cost > self.tokens:
-            return (), min(self.timer, now + (cost - self.tokens) / self.rate)
+            return (), min(self.recovery_timer, now + (cost - self.tokens) / self.rate)
         return indices, now
 
 
-def _send_message(sock, addr, sid, records, message, mid, digest, end, mark_dispatched):
+def _send_message(sock, addr, sid, records, message, mid, digest, end, mark_dispatched, *, file_response=False):
     size = len(message)
     state = _Window(_chunks(size))
     receipt = RECEIPT + mid + size.to_bytes(4, "big") + digest
+    file_prefix = FILE_RECEIPT + mid + size.to_bytes(4, "big") + digest
     echoes = _Images()
-    writes = 0
+    writes, due_polls = 0, 2
+    passive = False
     while True:
         remaining(end)
-        indices, wake = state.choose(size, time.monotonic())
-        poll = bool(indices) and writes >= 2
-        if indices and not poll:
-            for index in indices:
-                if index == state.sent:
-                    start = index * CHUNK
-                    plain = DATA + DATA_FIELDS.pack(mid, start, size) + message[start:start + CHUNK]
-                    state.pending[index] = _Chunk(records.seal(plain))
-                    state.sent += 1
-            cells = [state.pending[i].record for i in indices]
-            raw = w.bundle(sid, *cells) if len(cells) == 2 else cells[0]
-            sock.settimeout(remaining(end))
-            write = sock.sendto
-            state.dispatch(indices, time.monotonic())
-            mark_dispatched()
+        now = time.monotonic()
+        packet = None
+        due = not passive and now >= state.recovery_timer
+        if not due:
+            due_polls = 2
+        if due and due_polls:
+            due_polls -= 1
             try:
-                if write(raw, addr) != len(raw):
-                    raise OSError("short datagram send")
-            except OSError as exc:
-                if exc.errno != errno.EMSGSIZE or len(cells) != 2:
-                    raise
-                state.bundling = False
+                packet = read_packet(sock, end, hard_end=end, poll=True)
+            except TimeoutError:
+                due_polls = 0
+        if packet is None:
+            if passive:
+                indices, wake = (), end
+            else:
+                try:
+                    indices, wake = state.choose(size, now)
+                except TimeoutError:
+                    if not file_response or state.sent != state.count:
+                        raise
+                    # A bounded file callback may still be verifying durable data.
+                    # No additional DATA is dispatched after its six-attempt cap.
+                    passive = True
+                    indices, wake = (), end
+            poll = bool(indices) and writes >= 2
+            if indices and not poll:
                 for index in indices:
-                    chunk = state.pending[index]
-                    state.release(chunk)
-                    chunk.deadline = math.inf
-                    state.repairs[index] = None
-            echoes.extend(cells)
-            writes += 1
-            continue
-
-        writes = 0
-        try:
-            src, kind, cid, _, raw = read_packet(sock, min(end, wake), hard_end=end, poll=poll)
-        except TimeoutError:
-            continue
+                    if index == state.sent:
+                        start = index * CHUNK
+                        plain = DATA + DATA_FIELDS.pack(mid, start, size) + message[start:start + CHUNK]
+                        state.pending[index] = _Chunk(records.seal(plain))
+                        state.sent += 1
+                cells = [state.pending[i].record for i in indices]
+                raw = w.bundle(sid, *cells) if len(cells) == 2 else cells[0]
+                sock.settimeout(remaining(end))
+                write = sock.sendto
+                state.dispatch(indices, time.monotonic())
+                mark_dispatched()
+                try:
+                    if write(raw, addr) != len(raw):
+                        raise OSError("short datagram send")
+                except OSError as exc:
+                    if exc.errno != errno.EMSGSIZE or len(cells) != 2:
+                        raise
+                    state.bundling = False
+                    for index in indices:
+                        chunk = state.pending[index]
+                        state.release(chunk)
+                        chunk.deadline = math.inf
+                        state.repairs[index] = None
+                echoes.extend(cells)
+                writes += 1
+                continue
+            writes = 0
+            try:
+                packet = read_packet(sock, min(end, wake), hard_end=end, poll=poll)
+            except TimeoutError:
+                continue
+        src, kind, cid, _, raw = packet
         if (src, cid, kind) != (addr, sid, w.RECORD) or raw in echoes:
             continue
         try:
@@ -652,10 +703,18 @@ def _send_message(sock, addr, sid, records, message, mid, digest, end, mark_disp
             continue
         remaining(end)
         seq = _sequence(raw)
-        if clear == receipt:
+        if file_response and clear[:1] == FILE_RECEIPT:
+            if (len(clear) < 55 or clear[:53] != file_prefix
+                    or len(clear) != 55 + int.from_bytes(clear[53:55], "big")
+                    or len(clear) > 55 + MAX_FILE_RESPONSE):
+                raise crypto.ProtocolError("invalid FILE_RECEIPT binding or length")
+            if seq != state.count or state.sent != state.count:
+                raise crypto.ProtocolError("premature or missequenced FILE_RECEIPT")
+            return clear[55:]
+        if not file_response and clear == receipt:
             if seq != state.count or state.sent != state.count:
                 raise crypto.ProtocolError("premature or missequenced RECEIPT")
-            return
+            return None
         base, limit, mask = _decode_ack(clear, mid)
         state.acknowledge(seq, base, limit, mask, time.monotonic())
 
@@ -672,8 +731,8 @@ def _decode_ack(clear, mid):
 
 
 def _ordinary_service(service):
-    if type(service) is str and service == crypto.OBJECT_SERVICE:
-        raise ValueError("reserved object service")
+    if type(service) is str and service in (crypto.OBJECT_SERVICE, crypto.FILE_SERVICE):
+        raise ValueError("reserved object or large-file service")
     return service
 
 
@@ -798,10 +857,11 @@ def _reply(cached, sock, addr, end):
 
 
 class _Admission:
-    def __init__(self, identity, peer, cookie_key, carrier, now, service=None):
+    def __init__(self, identity, peer, cookie_key, carrier, now, service=None, maximum=MAX_MESSAGE):
         self.service = crypto.service_id(crypto.DEFAULT_SERVICE) if service is None else service
         self.identity, self.peer, self.key, self.carrier = identity, peer, cookie_key, carrier
         self.contexts = {}
+        self.maximum = maximum
         self.budgets = _Budgets(now)
 
     def expire(self, now, end):
@@ -935,7 +995,7 @@ class _Admission:
                     return
                 except (InvalidTag, ValueError):
                     return
-                message = Message()
+                message = Message(maximum=self.maximum)
                 try:
                     complete = message.append(plaintext, _sequence(raw))
                 except ValueError:
@@ -945,6 +1005,7 @@ class _Admission:
                     del self.contexts[addr, sid]
                     return
                 message.echoes.extend(ctx.established.packets)
+                del self.contexts[addr, sid]
                 return addr, sid, ctx.records, raw, message, complete
 
 
@@ -974,8 +1035,9 @@ def _admit(sock, identity, peer, carrier, service, end):
 class Message:
     """Contiguous message prefix plus at most one window of out-of-order chunks."""
 
-    def __init__(self, credit=WINDOW):
+    def __init__(self, credit=WINDOW, maximum=MAX_MESSAGE):
         self.credit = credit
+        self.maximum = maximum
         self.mask = 0
         self.mid = self.total = None
         self.payload = bytearray()
@@ -988,7 +1050,7 @@ class Message:
         if self.complete or len(plaintext) < 1 + DATA_FIELDS.size or plaintext[:1] != DATA:
             raise ValueError("unexpected DATA")
         mid, start, total = DATA_FIELDS.unpack_from(plaintext, 1)
-        if total > MAX_MESSAGE or seq >= _chunks(total) or start != seq * CHUNK:
+        if total > self.maximum or seq >= _chunks(total) or start != seq * CHUNK:
             raise ValueError("invalid DATA extent or sequence")
         if len(plaintext) != 1 + DATA_FIELDS.size + min(CHUNK, total - start):
             raise ValueError("invalid DATA chunk length")
@@ -1135,5 +1197,243 @@ def _receive(sock, identity, peer, deliver, timeout, service, credit):
                 raise crypto.ProtocolError("unexpected authenticated CLOSE")
         except Exception:
             # The successful callback committed acceptance before any receipt write.
+            pass
+        return digest
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedReply:
+    """A bounded authenticated reply and its one synchronous durability action."""
+    response: bytes
+    commit: object
+
+
+class FileSender(crypto._Owned):
+    """One owner leases the carrier for an entire multi-request file transfer."""
+
+    def __init__(self, sock, identity, peer):
+        super().__init__()
+        self.sock, self.identity, self.peer = sock, identity, peer
+        self._stack = None
+        self.carrier = None
+
+    @crypto._exclusive
+    def __enter__(self):
+        if self._stack is not None:
+            raise RuntimeError("file sender is already entered")
+        stack = ExitStack()
+        try:
+            self.carrier = stack.enter_context(_lease(self.sock, lambda: crypto.distinct_pins(self.identity, self.peer)))
+            carriers.endpoint(self.sock.getsockname(), _socket_family(self.sock), raw=self.carrier not in (1, 4), bind=True)
+        except Exception:
+            stack.close()
+            raise
+        self._stack = stack
+        return self
+
+    @crypto._exclusive
+    def __exit__(self, *args):
+        if self._stack is not None:
+            stack, self._stack = self._stack, None
+            stack.close()
+        return False
+
+    @crypto._exclusive
+    def send_request(self, addr, message, *, end):
+        if self._stack is None:
+            raise RuntimeError("file sender must be entered")
+        if type(message) is not bytes or len(message) > MAX_FILE_REQUEST:
+            raise ValueError("file request exceeds bounded immutable envelope")
+        addr = carriers.endpoint(addr, _socket_family(self.sock), raw=self.carrier not in (1, 4))
+        outcome, mid, digest = "not-sent", None, None
+        def dispatched():
+            nonlocal outcome
+            outcome = "unconfirmed"
+        try:
+            remaining(end)
+            mid, digest = os.urandom(16), hashlib.sha256(message).digest()
+            budget = _ProofBudget()
+            service = crypto.service_id(crypto.FILE_SERVICE)
+            for attempt in range(3):
+                try:
+                    sid, records = _handshake(self.sock, addr, self.identity, self.peer, self.carrier, service, budget, end)
+                    break
+                except _FlightTimeout:
+                    if attempt == 2 or budget.used >= 16 or time.monotonic() >= end:
+                        raise
+            response = _send_message(self.sock, addr, sid, records, message, mid, digest, end, dispatched, file_response=True)
+            try:
+                close = FILE_CLOSE + mid + digest + hashlib.sha256(response).digest()
+                _write(self.sock, addr, records.seal(close), end)
+            except Exception:
+                pass
+            return response
+        except Exception as exc:
+            raise SendError(outcome, mid, digest, exc) from exc
+
+
+def send_file_request(sock, addr, identity, peer, message, *, end):
+    with FileSender(sock, identity, peer) as sender:
+        return sender.send_request(addr, message, end=end)
+
+
+class _FileRetired:
+    def __init__(self, addr, sid, records, requests, receipt, close, count, end):
+        self.addr, self.sid, self.records = addr, sid, records
+        self.requests, self.close, self.count = requests, close, count
+        self.cached = CachedFlight([receipt], established=True)
+        self.end = min(end, time.monotonic() + HORIZON)
+        self.next_retry = time.monotonic()
+
+    def send(self, sock, hard_end):
+        if time.monotonic() >= self.end:
+            return
+        try:
+            _reply(self.cached, sock, self.addr, min(self.end, hard_end))
+        finally:
+            if self.cached.sent < 6:
+                self.next_retry = time.monotonic() + WAITS[max(0, self.cached.sent - 1)]
+            else:
+                self.next_retry = math.inf
+
+    def packet(self, sock, packet, end):
+        addr, kind, sid, _, raw = packet
+        if (addr, sid) != (self.addr, self.sid):
+            return False, False
+        if kind != w.RECORD:
+            return True, False
+        if raw in self.requests:
+            self.send(sock, end)
+            return True, False
+        if raw in self.cached.packets:
+            return True, False
+        try:
+            clear = self.records.open(raw)
+        except INVALID:
+            return True, False
+        except crypto.SecurityLimitError:
+            return True, True
+        return True, _sequence(raw) == self.count and hmac.compare_digest(clear, self.close)
+
+
+class FileReceiver(crypto._Owned):
+    """Persistent admission state, one live request, and one bounded receipt cache."""
+
+    def __init__(self, sock, identity, peer, credit=WINDOW):
+        super().__init__()
+        if type(credit) is not int or not 1 <= credit <= WINDOW:
+            raise ValueError("receiver credit must be an integer in 1..2048")
+        self.sock, self.identity, self.peer, self.credit = sock, identity, peer, credit
+        self._stack = None
+        self.table = self.retired = None
+
+    @crypto._exclusive
+    def __enter__(self):
+        if self._stack is not None:
+            raise RuntimeError("file receiver is already entered")
+        stack = ExitStack()
+        try:
+            carrier = stack.enter_context(_lease(self.sock, lambda: crypto.distinct_pins(self.identity, self.peer)))
+            carriers.endpoint(self.sock.getsockname(), _socket_family(self.sock), raw=carrier not in (1, 4))
+            self.table = _Admission(self.identity, self.peer, os.urandom(32), carrier, time.monotonic(),
+                                    crypto.service_id(crypto.FILE_SERVICE), maximum=MAX_FILE_REQUEST)
+        except Exception:
+            stack.close()
+            raise
+        self._stack = stack
+        return self
+
+    @crypto._exclusive
+    def __exit__(self, *args):
+        self.table = self.retired = None
+        if self._stack is not None:
+            stack, self._stack = self._stack, None
+            stack.close()
+        return False
+
+    @crypto._exclusive
+    def receive_request(self, prepare, timeout=600, *, admission_end=None, end=None, stop_on_close=False):
+        if self._stack is None:
+            raise RuntimeError("file receiver must be entered")
+        _check_callback(prepare)
+        default_end = deadline(timeout)
+        hard_end = math.inf if end is None else end
+        admission_end = min(default_end if admission_end is None else admission_end, hard_end)
+        while True:
+            now = time.monotonic()
+            if self.retired is not None and now >= self.retired.end:
+                self.retired = None
+                if stop_on_close:
+                    return None
+            if now >= admission_end:
+                if stop_on_close:
+                    return None
+                raise TimeoutError("file admission deadline expired")
+            if self.retired is not None and now >= self.retired.next_retry:
+                try:
+                    self.retired.send(self.sock, admission_end)
+                except OSError as exc:
+                    if exc.errno not in ASYNC_ROUTE_ERRORS:
+                        raise
+            wake = self.table.expire(now, admission_end)
+            if self.retired is not None:
+                wake = min(wake, self.retired.end, self.retired.next_retry)
+            try:
+                packet = read_packet(self.sock, wake, hard_end=admission_end)
+            except TimeoutError:
+                continue
+            except OSError as exc:
+                if exc.errno not in ASYNC_ROUTE_ERRORS:
+                    raise
+                continue
+            if self.retired is not None:
+                matched, closed = self.retired.packet(self.sock, packet, admission_end)
+                if closed:
+                    self.retired = None
+                    if stop_on_close:
+                        return None
+                if matched:
+                    continue
+            now = time.monotonic()
+            remaining(admission_end)
+            selected = self.table.packet(self.sock, packet, now, admission_end)
+            if selected is not None:
+                # Only authenticated, valid DATA0 can retire the old receipt.
+                self.retired = None
+                break
+        selected_end = min(deadline(timeout), hard_end)
+        addr, sid, records, raw, message, complete = selected
+        message.credit = self.credit
+        requests, siblings = _Images(), deque()
+        requests.append(raw)
+        while not message.complete:
+            idle = min(selected_end, time.monotonic() + 32.)
+            reply = records.seal(message.ack())
+            raw, _ = incoming_record(self.sock, addr, sid, records, requests, reply, message.echoes, idle,
+                                     siblings=siblings, message=message)
+            requests.append(raw)
+        value = bytes(message.payload)
+        message.payload.clear()
+        digest = hashlib.sha256(value).digest()
+        plan = prepare(value)
+        if type(plan) is not PreparedReply or type(plan.response) is not bytes or len(plan.response) > MAX_FILE_RESPONSE:
+            raise TypeError("file preparation must return a bounded PreparedReply")
+        _check_callback(plan.commit)
+        remaining(selected_end)
+        plain = FILE_RECEIPT + message.mid + len(value).to_bytes(4, "big") + digest + len(plan.response).to_bytes(2, "big") + plan.response
+        receipt = records.seal(plain)
+        remaining(selected_end)
+        result = plan.commit()
+        if result is not None:
+            if inspect.iscoroutine(result) or inspect.isgenerator(result):
+                result.close()
+            raise TypeError("file commit must return None")
+        close = FILE_CLOSE + message.mid + digest + hashlib.sha256(plan.response).digest()
+        # Acceptance is durable before any reply write. Preserve that fact even
+        # when the first write fails; the next call services the cached receipt.
+        self.retired = _FileRetired(addr, sid, records, requests, receipt, close, _chunks(len(value)), hard_end)
+        try:
+            self.retired.send(self.sock, min(selected_end, hard_end))
+        except Exception:
             pass
         return digest

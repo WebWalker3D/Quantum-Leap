@@ -53,9 +53,9 @@ class CLIOutcomes(unittest.TestCase):
             send = ["send", "--host", "127.0.0.1", "--input", "absent", *keys]
             receive = ["receive", "--output", "out", *keys]
             raw = ["--carrier", "raw-ip", "--ip-protocol", "253"]
-            for args in (["demo", "--service", "quantum-leap/object/v4"],
-                         send + ["--port", "9", "--service", "quantum-leap/object/v4"],
-                         receive + ["--port", "0", "--service", "quantum-leap/object/v4"],
+            for args in (["demo", "--service", "quantum-leap/object/v5"],
+                         send + ["--port", "9", "--service", "quantum-leap/object/v5"],
+                         receive + ["--port", "0", "--service", "quantum-leap/object/v5"],
                          ["send-object", *send[1:], "--port", "9", "--operation-id", "ab" * 15],
                          ["send-object", *send[1:], "--port", "9", "--operation-id", "x" * 32],
                          ["send-object", *send[1:], "--port", "9", "--service", "example/other"],

@@ -25,7 +25,7 @@ use quantum_leap::wire::{
 fuzz_target!(|data: &[u8]| {
     if let Ok((kind, sid, body)) = parse(data) {
         assert!((HEADER..=MAX).contains(&data.len()));
-        assert_eq!(&data[..6], b"QLP4\x04\x01");
+        assert_eq!(&data[..6], b"QLP5\x05\x01");
         assert_eq!(data[6], kind);
         assert_eq!(data[7..HEADER], sid);
         assert_eq!(body, &data[HEADER..]);

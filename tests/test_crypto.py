@@ -184,12 +184,12 @@ class CryptoTests(unittest.TestCase):
 
     def test_service_binding_grammar_and_mismatch_before_provider(self):
         for valid in ("9", "a._/-", "0" * 64):
-            expected = hashlib.sha256(b"QLP4/service\0" + valid.encode()).digest()
+            expected = hashlib.sha256(b"QLP5/service\0" + valid.encode()).digest()
             self.assertEqual(c.service_id(valid), expected)
         for bad in ("", ".a", "A", "a" * 65, "a\n", "a\0", "é", b"abc", None):
             with self.subTest(label=bad), self.assertRaises(ValueError):
                 c.service_id(bad)
-        service = c.service_id("example/v4")
+        service = c.service_id("example/v5")
         offer = c._ClientOffer(self.a, self.b.public_key(), self.sid, self.cookie, 1, service)
         self.assertEqual(offer.hello[41:73], service)
         with patch.object(c, "MLKEM768PublicKey") as provider:
@@ -343,7 +343,7 @@ class RotationTests(unittest.TestCase):
         self.tx, self.rx = c._Records(self.sid, root, rev), c._Records(self.sid, rev, root)
 
     def test_fixed_agreement_and_epoch_vectors(self):
-        path = Path(__file__).resolve().parents[1] / "docs/vectors/qlp4.txt"
+        path = Path(__file__).resolve().parents[1] / "docs/vectors/qlp5.txt"
         v = {k: bytes.fromhex(value) for line in path.read_text().splitlines() if not line.startswith('#')
              for k, value in [line.split('=', 1)]}
         client = MLDSA65PrivateKey.from_seed_bytes(v['client_seed'])
@@ -363,10 +363,10 @@ class RotationTests(unittest.TestCase):
         rx = c._Records(v['sid'], v['server_root_0'], v['client_root_0'])
         tx = waiting.confirm(rx.seal(t.ESTABLISHED))
         for seq in range(8193):
-            record = tx.seal(b'QLP4 public vector')
+            record = tx.seal(b'QLP5 public vector')
             if seq in (0, 4094, 4095, 4096, 6142, 6143, 8192):
                 self.assertEqual(record, v[f'record_{seq}'])
-                self.assertEqual(rx.open(record), b'QLP4 public vector')
+                self.assertEqual(rx.open(record), b'QLP5 public vector')
 
     def test_previous_material_and_exact_replay_window_edge(self):
         packets = {}

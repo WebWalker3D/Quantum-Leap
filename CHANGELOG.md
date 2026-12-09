@@ -1,5 +1,33 @@
 # Quantum Leap changes
 
+## 0.5.0 / QLP5 — 9 December 2026
+
+- Added a dedicated large-file service with 64-bit sizes/offsets, bounded 8 MiB
+  segments, a configurable 1 TiB receiver quota and streaming whole-file hashes.
+- Applied Shard Rush-inspired RAW/ZERO/REPEAT/BASIS recipes independently to each
+  segment without loading the complete model file into memory.
+- Added durable, portable checkpoints and verified resume across process restart
+  and Rust/Python implementation changes, with role-bound operation identifiers.
+- Added no-replace final publication, staged-inode crash reconciliation, strict
+  source/basis checks and precise uncertain-outcome reporting.
+- Bound file responses to their requests and separated response preparation,
+  sealing, durable application and transmission. Slow final hashing can use the
+  phase deadline without exceeding packet retry caps.
+- Added a persistent file listener, bounded delayed-receipt recovery, whole-file
+  Python socket ownership and a separate selected-request deadline.
+- Added an RTT time guard to fast loss and bounded handling of queued feedback
+  before timeout recovery. Existing aggregate congestion and pacing limits remain.
+- Updated command lines, protocol/security documentation, independent fixtures,
+  installed-distribution verification and native cross-language file checks.
+- Kept fuzz campaigns available as an explicit optional workflow; no Daybreak scan
+  or new local fuzz/stress campaign was used to complete this revision.
+
+QLP5 deliberately rejects older wire profiles. Upgrade both peers together.
+The default services now end in `/v5`. Ordinary `send` remains bounded at 65 MiB;
+standalone `send-object` remains bounded at 64 MiB; use `send-file` for larger data.
+See [the V5 contract](docs/PROTOCOL_V5.md), [fixes](docs/audits/V5_REMEDIATION.md)
+and [actual validation](docs/VALIDATION.md). This is experimental software.
+
 ## 0.4.0 / QLP4 — 9 December 2026
 
 - Independently adapted Shard Rush's bounded pipeline and verified object recipes
@@ -27,7 +55,7 @@ and the same explicit carrier and service. There is no silent fallback, partial
 resume, durable cross-session deduplication or automatic identity lifecycle.
 See [the disposition](docs/audits/V4_REMEDIATION.md),
 [protocol](docs/PROTOCOL_V4.md), [performance](docs/PERFORMANCE_V4.md) and
-[validation](docs/VALIDATION.md). This remains experimental software.
+[validation](docs/archive/VALIDATION_V4.md). This remains experimental software.
 
 ## 0.3.0 / QLP3 — 9 December 2026
 

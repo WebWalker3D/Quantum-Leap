@@ -59,7 +59,7 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     expected_version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
-    with tempfile.TemporaryDirectory(prefix="qlp4-distribution-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="qlp5-distribution-") as tmp:
         base = Path(tmp)
         source, artifacts, unpacked, installed, outside = (base / name for name in
             ("source", "artifacts", "unpacked", "installed", "outside"))
@@ -76,7 +76,8 @@ def main():
         suite = compare_test_inventory(root, distribution)
         for required in ("tools/check_vectors.py", "tools/fault_matrix.py", "tools/interop.py",
                          "tools/network_benchmark.py", "docs/PROTOCOL_V3.md", "docs/PROTOCOL_V4.md",
-                         "docs/vectors/qlp4.txt", "docs/vectors/object4.bin"):
+                         "docs/vectors/qlp5.txt", "docs/vectors/object5.bin", "docs/vectors/file5.txt",
+                         "tools/check_file_vectors.py", "tools/file_interop.py", "docs/PROTOCOL_V5.md"):
             if not (distribution / required).is_file():
                 raise RuntimeError(f"sdist omitted required verification artifact: {required}")
         build_wheel = "import setuptools.build_meta as b,sys; b.build_wheel(sys.argv[1])"
@@ -103,6 +104,7 @@ def main():
                 raise RuntimeError(f"installed entry point version mismatch: {version}")
         run([sys.executable, str(distribution / "tools" / "check_vectors.py")], cwd=outside, env=env)
         run([sys.executable, "-O", str(distribution / "tools" / "check_vectors.py")], cwd=outside, env=env)
+        run([sys.executable, "-O", str(distribution / "tools" / "check_file_vectors.py")], cwd=outside, env=env)
         run([sys.executable, "-m", "unittest", "discover", "-s", str(distribution / "tests"), "-v"],
             cwd=outside, env=env)
         run([str(installed / "bin" / "quantum-leap"), "demo"], cwd=outside, env=env, timeout=20)

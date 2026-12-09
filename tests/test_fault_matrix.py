@@ -73,7 +73,7 @@ class RelayEvidence(unittest.TestCase):
         for kind in range(1, last + 1):
             direction, prefix, lengths = relay_tool.FLIGHTS[kind]
             for index, length in enumerate(lengths):
-                header = b"QLP4\x04\x01" + bytes([kind]) + bytes(16)
+                header = b"QLP5\x05\x01" + bytes([kind]) + bytes(16)
                 body = bytes(prefix) + (bytes([index]) if kind >= 3 else b"") + bytes(length)
                 self.relay.record_forwarded(direction, header + body, False)
 
@@ -81,7 +81,7 @@ class RelayEvidence(unittest.TestCase):
         relay_tool.check_wire_evidence(self.relay, scenario, "fixture", stderr)
 
     def test_latency_forwards_the_original_bundle_and_counts_its_two_records(self):
-        prefix, sid = b"QLP4\x04\x01", bytes(16)
+        prefix, sid = b"QLP5\x05\x01", bytes(16)
         children = [prefix + b"\x06" + sid + seq.to_bytes(8, "big") + bytes(16) for seq in (1, 2)]
         bundle = prefix + b"\x07" + sid + b"\x02" + b"".join(len(child).to_bytes(2, "big") + child for child in children)
         with self.assertRaisesRegex(RuntimeError, "invalid bundle extent"):

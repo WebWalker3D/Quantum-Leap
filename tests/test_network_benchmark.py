@@ -80,9 +80,9 @@ class LinkTests(unittest.TestCase):
 
     def test_bundle_observer_requires_complete_matching_ordered_children(self):
         def record(seq, sid=bytes(16)):
-            return b'QLP4\x04\x01\x06' + sid + seq.to_bytes(8, 'big') + bytes(441)
+            return b'QLP5\x05\x01\x06' + sid + seq.to_bytes(8, 'big') + bytes(441)
         def bundle(first, second):
-            return b'QLP4\x04\x01\x07' + bytes(16) + b'\x02' + len(first).to_bytes(2, 'big') + first + len(second).to_bytes(2, 'big') + second
+            return b'QLP5\x05\x01\x07' + bytes(16) + b'\x02' + len(first).to_bytes(2, 'big') + first + len(second).to_bytes(2, 'big') + second
         valid = bundle(record(5), record(6))
         self.assertEqual(len(valid), 972)
         self.assertEqual([item[1] for item in network.records(valid)], [5, 6])
@@ -92,11 +92,11 @@ class LinkTests(unittest.TestCase):
 
 
 def record(seq):
-    return b'QLP4\x04\x01\x06' + bytes(16) + seq.to_bytes(8, 'big') + bytes(441)
+    return b'QLP5\x05\x01\x06' + bytes(16) + seq.to_bytes(8, 'big') + bytes(441)
 
 
 def bundle(a, b):
-    return (b'QLP4\x04\x01\x07' + bytes(16) + b'\x02'
+    return (b'QLP5\x05\x01\x07' + bytes(16) + b'\x02'
             + b''.join(len(child).to_bytes(2, 'big') + child for child in (record(a), record(b))))
 
 

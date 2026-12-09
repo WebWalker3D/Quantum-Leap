@@ -32,7 +32,7 @@ from unittest.mock import Mock, patch
 from quantum_leap import objects as o
 
 
-GOLDEN = (Path(__file__).resolve().parents[1] / "docs/vectors/object4.bin").read_bytes()
+GOLDEN = (Path(__file__).resolve().parents[1] / "docs/vectors/object5.bin").read_bytes()
 OP = bytes(range(16))
 GRID = 65536
 A = b"A" * GRID
@@ -43,7 +43,7 @@ DATA = A * 2 + bytes(GRID) + b"end!\n"
 class ObjectPacks(TestCase):
     def test_four_kind_golden(self):
         self.assertEqual(len(GOLDEN), 253)
-        self.assertEqual(sha256(GOLDEN).hexdigest(), "11b8c76049c31ea33978ba11da581c1198b04244ffdcd7bba6aa849aab0d7c38")
+        self.assertEqual(sha256(GOLDEN).hexdigest(), "d2a8c8dc57a6af34abf287f55db43c21a04c2b264ba24448dc69878c25e7a44f")
         self.assertEqual(o.encode(DATA, BASIS, OP, False), GOLDEN)
         self.assertEqual(o.decode(GOLDEN, BASIS), o.DecodedObject(OP, DATA, sha256(DATA).digest(), len(GOLDEN)))
 

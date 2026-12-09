@@ -1,0 +1,2 @@
+    Checking quantum-leap v0.5.0 (/workspace/scratch/5c60cda70b33/Quantum-Leap)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.87s

@@ -16,9 +16,11 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-include README.md SECURITY.md
-include docs/PROTOCOL_V3.md docs/PROTOCOL_V4.md
-include docs/vectors/qlp4.txt
-recursive-include docs/vectors object4*
-include tools/check_vectors.py tools/fault_matrix.py tools/interop.py tools/network_benchmark.py
+include README.md SECURITY.md ATTRIBUTION.md
+include docs/PROTOCOL_V3.md docs/PROTOCOL_V4.md docs/PROTOCOL_V5.md
+include docs/vectors/qlp5.txt docs/vectors/file5.txt
+recursive-include docs/vectors object5*
+include tools/check_vectors.py tools/check_file_vectors.py tools/fault_matrix.py tools/interop.py tools/file_interop.py tools/network_benchmark.py
 recursive-include tests *.py
+
+recursive-include docs *.md *.json *.txt *.bin *.py

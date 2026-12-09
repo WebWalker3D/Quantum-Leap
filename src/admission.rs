@@ -19,7 +19,7 @@
 use crate::{
     carrier::{DatagramIo, remaining, remaining_at},
     crypto::{self, AuthCheck, AuthProof, Identity, PendingAuth, Pin, Records},
-    message::{ESTABLISHED, Message},
+    message::{ESTABLISHED, MAX_MESSAGE, Message},
     transport::{
         CachedFlight, Session, asynchronous_route_error, authenticated_sequence, cookie, seconds,
         valid_cookie,
@@ -32,6 +32,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     time::{Duration, Instant},
 };
+use zeroize::Zeroizing;
 
 const PARTIAL: Duration = Duration::from_secs(24);
 const PENDING_AUTH: Duration = Duration::from_secs(40);
@@ -157,14 +158,15 @@ impl Context<'_> {
     }
 }
 
-struct Listener<'a> {
+pub(crate) struct Listener<'a> {
     socket: &'a dyn DatagramIo,
     carrier: u8,
     me: &'a Identity,
     peer: &'a Pin,
-    key: &'a [u8],
+    key: Zeroizing<Vec<u8>>,
+    maximum: usize,
     service: [u8; 32],
-    end: Instant,
+    pub(crate) end: Instant,
     contexts: HashMap<(SocketAddr, Sid), Context<'a>>,
     budgets: Budgets,
 }
@@ -175,16 +177,40 @@ fn admission_write(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-type Accepted = (Session, Vec<u8>, Message, bool);
-impl Listener<'_> {
-    fn expire(&mut self, now: Instant) {
+pub(crate) type Accepted = (Session, Vec<u8>, Message, bool);
+impl<'a> Listener<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        socket: &'a dyn DatagramIo,
+        carrier: u8,
+        me: &'a Identity,
+        peer: &'a Pin,
+        key: Vec<u8>,
+        service: [u8; 32],
+        end: Instant,
+        maximum: usize,
+    ) -> Self {
+        Self {
+            socket,
+            carrier,
+            me,
+            peer,
+            key: Zeroizing::new(key),
+            service,
+            end,
+            maximum,
+            contexts: HashMap::new(),
+            budgets: Budgets::new(Instant::now()),
+        }
+    }
+    pub(crate) fn expire(&mut self, now: Instant) {
         self.contexts.retain(|_, c| {
             c.expire_partial(now);
             c.expires > now
         });
         self.budgets.expire(now);
     }
-    fn next_wake(&self) -> Instant {
+    pub(crate) fn next_wake(&self) -> Instant {
         // The LRU front has the earliest idle expiry, including when no session is pending.
         let idle = self
             .budgets
@@ -210,7 +236,11 @@ impl Listener<'_> {
                 .count()
                 < 2
     }
-    fn packet(&mut self, addr: SocketAddr, raw: Vec<u8>) -> io::Result<Option<Accepted>> {
+    pub(crate) fn packet(
+        &mut self,
+        addr: SocketAddr,
+        raw: Vec<u8>,
+    ) -> io::Result<Option<Accepted>> {
         self.packet_with_clock(addr, raw, Instant::now)
     }
     fn packet_with_clock(
@@ -233,7 +263,7 @@ impl Listener<'_> {
         let id = (addr, sid);
         if kind == wire::PROBE && body == [0; 40] {
             if self.budgets.allow(Work::Retry, ip, now) {
-                let tag = cookie(self.key, self.carrier, &sid, addr, seconds()?);
+                let tag = cookie(&self.key, self.carrier, &sid, addr, seconds()?);
                 admission_write(self.socket.send(
                     addr,
                     &wire::packet(wire::RETRY, &sid, &tag),
@@ -248,7 +278,7 @@ impl Listener<'_> {
             };
             let proof: &[u8; 40] = proof.try_into().unwrap();
             if Flight::Init.fragment(frag).is_err()
-                || !valid_cookie(self.key, self.carrier, &sid, addr, proof, seconds()?)
+                || !valid_cookie(&self.key, self.carrier, &sid, addr, proof, seconds()?)
             {
                 return Ok(None);
             }
@@ -404,7 +434,7 @@ impl Listener<'_> {
                     return Ok(None);
                 };
                 if let Some(plain) = opened {
-                    let mut message = Message::default();
+                    let mut message = Message::bounded(self.maximum);
                     let Ok(done) = message.append(authenticated_sequence(&raw), &plain) else {
                         return Ok(None);
                     };
@@ -446,7 +476,8 @@ pub(crate) fn admit(
         carrier,
         me,
         peer,
-        key,
+        key: Zeroizing::new(key.to_vec()),
+        maximum: MAX_MESSAGE,
         service,
         end,
         contexts: HashMap::new(),
@@ -565,7 +596,8 @@ mod tests {
                     carrier: 1,
                     me: &server,
                     peer: &cp,
-                    key: &key,
+                    key: Zeroizing::new(key.to_vec()),
+                    maximum: MAX_MESSAGE,
                     service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
                     end: at(end_ms),
                     contexts: HashMap::new(),
@@ -652,7 +684,8 @@ mod tests {
             carrier: 1,
             me: &server,
             peer: &peer,
-            key: &key,
+            key: Zeroizing::new(key.to_vec()),
+            maximum: MAX_MESSAGE,
             service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
             end: start + Duration::from_secs(60),
             contexts: HashMap::new(),
@@ -704,7 +737,8 @@ mod tests {
             carrier: 1,
             me: &server,
             peer: &cp,
-            key: &key,
+            key: Zeroizing::new(key.to_vec()),
+            maximum: MAX_MESSAGE,
             service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
             end: now + Duration::from_secs(20),
             contexts: HashMap::new(),
@@ -777,7 +811,8 @@ mod tests {
             carrier: 1,
             me: &server,
             peer: &cp,
-            key: &key,
+            key: Zeroizing::new(key.to_vec()),
+            maximum: MAX_MESSAGE,
             service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
             end: now + Duration::from_secs(120),
             contexts: HashMap::new(),
@@ -857,7 +892,8 @@ mod tests {
             carrier: 1,
             me: &server,
             peer: &cp,
-            key: &key,
+            key: Zeroizing::new(key.to_vec()),
+            maximum: MAX_MESSAGE,
             service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
             end: now + Duration::from_secs(20),
             contexts: HashMap::new(),

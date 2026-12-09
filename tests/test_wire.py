@@ -25,7 +25,7 @@ class WireTests(unittest.TestCase):
     def test_header_and_bounds(self):
         sid = bytes(range(16))
         packet = w.packet(w.PROBE, sid, bytes(40))
-        self.assertEqual(packet[:7], b"QLP4\x04\x01\x01")
+        self.assertEqual(packet[:7], b"QLP5\x05\x01\x01")
         self.assertEqual(w.parse(packet), (w.PROBE, sid, bytes(40)))
         for bad in (packet[:22], b"QLP3\x03" + packet[5:], b"QLP1" + packet[4:], b"QLP2\x02" + packet[5:], packet[:4] + b"\x01" + packet[5:],
                     packet[:5] + b"\x02" + packet[6:], packet[:6] + b"\xff" + packet[7:],

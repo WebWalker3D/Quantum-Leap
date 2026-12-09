@@ -16,7 +16,7 @@
 // written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 // Contributor: none designated in this notice.
 
-//! QLO4 fixed-grid recipes inspired by Shard Rush by Blaine Bouvier.
+//! QLO5 fixed-grid recipes inspired by Shard Rush by Blaine Bouvier.
 //!
 //! Logical data and the optional basis are bounded local snapshots. Only the
 //! caller selects the basis. The operation ID identifies a submission.
@@ -118,7 +118,7 @@ pub fn encode(
     }
     let mut pack = Vec::new();
     pack.try_reserve_exact(encoded_len)?;
-    pack.extend_from_slice(b"QLO4");
+    pack.extend_from_slice(b"QLO5");
     pack.extend_from_slice(&[1, u8::from(uses_basis), 0, 0]);
     pack.extend_from_slice(&operation_id);
     pack.extend_from_slice(&(data.len() as u64).to_be_bytes());
@@ -162,7 +162,7 @@ pub fn decode(pack: &[u8], basis: Option<&[u8]>) -> io::Result<DecodedObject> {
     check_basis(basis)?;
     let mut input = pack;
     let header = take(&mut input, HEADER)?;
-    if &header[..5] != b"QLO4\x01" || header[5] > 1 || header[6..8] != [0; 2] {
+    if &header[..5] != b"QLO5\x01" || header[5] > 1 || header[6..8] != [0; 2] {
         return Err(invalid("invalid object header"));
     }
     let size64 = u64::from_be_bytes(header[24..32].try_into().unwrap());
@@ -317,7 +317,7 @@ pub fn receive_object(
 mod tests {
     use super::*;
 
-    const GOLDEN: &[u8] = include_bytes!("../docs/vectors/object4.bin");
+    const GOLDEN: &[u8] = include_bytes!("../docs/vectors/object5.bin");
     const OP: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
     fn example() -> (Vec<u8>, Vec<u8>) {

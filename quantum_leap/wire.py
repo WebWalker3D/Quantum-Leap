@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Fixed QLP4 encodings. Integers are unsigned and in network byte order."""
+"""Fixed QLP5 encodings. Integers are unsigned and in network byte order."""
 import struct
 
 MAX_UDP = 1200
@@ -33,7 +33,7 @@ BUNDLE_OVERHEAD = HEADER.size + 5
 def header(kind, sid):
     if not PROBE <= kind <= BUNDLE or type(sid) is not bytes or len(sid) != 16:
         raise ValueError("invalid packet type or session ID")
-    return HEADER.pack(b"QLP4", 4, 1, kind, sid)
+    return HEADER.pack(b"QLP5", 5, 1, kind, sid)
 
 
 def packet(kind, sid, body):
@@ -46,7 +46,7 @@ def parse(data):
     if not HEADER.size <= len(data) <= MAX_UDP:
         raise ValueError("invalid datagram length")
     magic, version, suite, kind, sid = HEADER.unpack_from(data)
-    if (magic, version, suite) != (b"QLP4", 4, 1) or not PROBE <= kind <= BUNDLE:
+    if (magic, version, suite) != (b"QLP5", 5, 1) or not PROBE <= kind <= BUNDLE:
         raise ValueError("unknown wire format")
     return kind, sid, data[HEADER.size:]
 

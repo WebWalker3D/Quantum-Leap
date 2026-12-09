@@ -44,9 +44,10 @@ pub(crate) type Finished = [u8; 48];
 const LIMIT: u64 = 1 << 20;
 const EPOCH: u64 = 4096;
 const REPLAY: u64 = 2048;
-pub const OBJECT_SERVICE: &str = "quantum-leap/object/v4";
+pub const OBJECT_SERVICE: &str = "quantum-leap/object/v5";
+pub const FILE_SERVICE: &str = "quantum-leap/large-file/v5";
 
-pub const DEFAULT_SERVICE: &str = "quantum-leap/file/v4";
+pub const DEFAULT_SERVICE: &str = "quantum-leap/file/v5";
 
 pub fn service_id(label: &str) -> io::Result<[u8; 32]> {
     let alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
@@ -62,7 +63,7 @@ pub fn service_id(label: &str) -> io::Result<[u8; 32]> {
         ));
     }
     Ok(Sha256::new()
-        .chain_update(b"QLP4/service\0")
+        .chain_update(b"QLP5/service\0")
         .chain_update(bytes)
         .finalize()
         .into())
@@ -131,7 +132,7 @@ fn transcript(sid: &Sid, hello: &[u8], server_core: &[u8]) -> Finished {
 }
 
 type Root = Zeroizing<[u8; 48]>;
-const AUTH_SIGN: &[u8] = b"QLP4/client signature\0";
+const AUTH_SIGN: &[u8] = b"QLP5/client signature\0";
 
 /// Check that the configured peer pin belongs to a different identity.
 pub fn distinct(me: &Identity, peer: &Pin) -> io::Result<()> {
@@ -152,8 +153,8 @@ impl Handshake {
     fn new(sid: Sid, secret: &[u8], t0: &Finished, sig: &[u8]) -> Self {
         let th = digest(&[t0, sig]);
         let sf = mac(
-            derive::<48>(secret, &th, b"QLP4/server finished").as_ref(),
-            &[b"QLP4/SF\0", &th],
+            derive::<48>(secret, &th, b"QLP5/server finished").as_ref(),
+            &[b"QLP5/SF\0", &th],
         );
         Self {
             sid,
@@ -164,8 +165,8 @@ impl Handshake {
     }
     fn client_finished(&self, sig: &[u8]) -> Finished {
         mac(
-            derive::<48>(self.secret.as_ref(), &self.th, b"QLP4/client finished").as_ref(),
-            &[b"QLP4/CF\0", &self.th, sig],
+            derive::<48>(self.secret.as_ref(), &self.th, b"QLP5/client finished").as_ref(),
+            &[b"QLP5/CF\0", &self.th, sig],
         )
     }
     fn auth_key(&self) -> Aes256Gcm {
@@ -173,7 +174,7 @@ impl Handshake {
             derive::<32>(
                 self.secret.as_ref(),
                 &self.th,
-                b"QLP4/client authentication",
+                b"QLP5/client authentication",
             )
             .as_ref(),
         )
@@ -187,12 +188,12 @@ impl Handshake {
         let c = derive(
             self.secret.as_ref(),
             &final_hash,
-            b"QLP4/client traffic secret",
+            b"QLP5/client traffic secret",
         );
         let s = derive(
             self.secret.as_ref(),
             &final_hash,
-            b"QLP4/server traffic secret",
+            b"QLP5/server traffic secret",
         );
         let (tx, rx) = if server { (s, c) } else { (c, s) };
         Records::new(self.sid, tx, rx)
@@ -201,7 +202,7 @@ impl Handshake {
 
 fn server_signed(t0: &Finished, server: &[u8]) -> Vec<u8> {
     [
-        b"QLP4/server signature\0".as_slice(),
+        b"QLP5/server signature\0".as_slice(),
         t0,
         &digest(&[server]),
     ]
@@ -455,7 +456,7 @@ struct Direction {
 
 impl Direction {
     fn new(root: Root, epoch: u64) -> Self {
-        let material = derive(root.as_ref(), &epoch.to_be_bytes(), b"QLP4/aead key and iv");
+        let material = derive(root.as_ref(), &epoch.to_be_bytes(), b"QLP5/aead key and iv");
         Self {
             epoch,
             root,
@@ -467,7 +468,7 @@ impl Direction {
         let root = derive(
             self.root.as_ref(),
             &epoch.to_be_bytes(),
-            b"QLP4/traffic update",
+            b"QLP5/traffic update",
         );
         Self::new(root, epoch)
     }
@@ -725,7 +726,7 @@ mod tests {
     };
 
     fn fixture() -> HashMap<&'static str, Vec<u8>> {
-        include_str!("../docs/vectors/qlp4.txt")
+        include_str!("../docs/vectors/qlp5.txt")
             .lines()
             .filter_map(|l| {
                 let (name, hex) = l.split_once('=')?;
@@ -812,11 +813,11 @@ mod tests {
         let mut client = Records::new(sid, record.rx.root.clone(), record.tx.root.clone());
         for n in [0, 4094, 4095, 4096, 6142, 6143, 8192] {
             client.next = n;
-            let sealed = client.seal(b"QLP4 public vector").unwrap();
+            let sealed = client.seal(b"QLP5 public vector").unwrap();
             assert_eq!(sealed, v[format!("record_{n}").as_str()]);
             assert_eq!(
                 record.try_open(&sealed).unwrap().unwrap(),
-                b"QLP4 public vector"
+                b"QLP5 public vector"
             );
         }
     }
@@ -834,7 +835,7 @@ mod tests {
         let client = identity(&[1; 32]).unwrap();
         let server = identity(&[2; 32]).unwrap();
         let pin = client.verifying_key();
-        let label = service_id("example/v4").unwrap();
+        let label = service_id("example/v5").unwrap();
         let mut offer = ClientOffer::new_for_service(sid, &cookie, 1, &label).unwrap();
         assert_eq!(&offer.hello[41..73], label.as_slice());
         assert!(server_hello(&server, &pin, sid, &cookie, 1, offer.hello()).is_err());
@@ -869,7 +870,7 @@ mod tests {
         let mut rx = receiver();
         for seq in [4096, 4094] {
             let record = &v[format!("record_{seq}").as_str()];
-            assert_eq!(rx.try_open(record).unwrap().unwrap(), b"QLP4 public vector");
+            assert_eq!(rx.try_open(record).unwrap().unwrap(), b"QLP5 public vector");
             assert!(rx.try_open(record).unwrap().is_none());
         }
         let mut false_future = v["record_8192"].clone();

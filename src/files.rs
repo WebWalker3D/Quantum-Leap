@@ -163,6 +163,28 @@ mod posix {
         Ok(())
     }
 
+    /// Check the output parent trust policy before binding a receiving socket.
+    /// This deliberately permits an existing leaf; the operation owns its own
+    /// no-replace or resumable publication policy.
+    pub fn preflight_output(path: &Path) -> io::Result<()> {
+        validate_output_path(path)?;
+        let directory = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let parent = open(directory, DIR, Mode::empty())?;
+        let info = fstat(&parent)?;
+        if !trusted_owner(info.st_uid, geteuid().as_raw())
+            || (info.st_mode & 0o022 != 0 && info.st_mode & 0o1000 == 0)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "output parent requires trusted ownership and protected entries",
+            ));
+        }
+        Ok(())
+    }
+
     fn publish_new(
         path: &Path,
         mode: u32,
@@ -518,7 +540,7 @@ mod posix {
 }
 
 #[cfg(unix)]
-pub use posix::{read_pin, read_regular, validate_output_path, write_new};
+pub use posix::{preflight_output, read_pin, read_regular, validate_output_path, write_new};
 
 #[cfg(not(unix))]
 pub fn read_pin(path: &std::path::Path, max: usize) -> std::io::Result<Vec<u8>> {
@@ -547,4 +569,9 @@ pub fn write_new(_: &std::path::Path, _: &[u8], _: u32) -> std::io::Result<()> {
         std::io::ErrorKind::Unsupported,
         "CLI files require POSIX descriptor-relative filesystem operations",
     ))
+}
+
+#[cfg(not(unix))]
+pub fn preflight_output(path: &std::path::Path) -> std::io::Result<()> {
+    validate_output_path(path)
 }

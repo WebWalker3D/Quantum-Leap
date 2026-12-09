@@ -17,7 +17,7 @@
 # Contributor: none designated in this notice.
 
 
-"""QLO4 fixed-grid recipes inspired by Shard Rush by Blaine Bouvier.
+"""QLO5 fixed-grid recipes inspired by Shard Rush by Blaine Bouvier.
 
 The caller supplies bounded, immutable local snapshots. A remote pack cannot
 select a basis path. Each operation ID identifies a submission for reconciliation.
@@ -67,7 +67,7 @@ def _check_basis(basis):
 
 
 def encode(data, basis, operation_id, literal_only=False):
-    """Encode a canonical QLO4 pack with a caller-supplied 16-byte operation ID."""
+    """Encode a canonical QLO5 pack with a caller-supplied 16-byte operation ID."""
     _snapshot(data, "data", MAX_OBJECT)
     _check_basis(basis)
     _snapshot(operation_id, "operation ID", 16)
@@ -97,7 +97,7 @@ def encode(data, basis, operation_id, literal_only=False):
         parts.extend((_DESCRIPTOR.pack(kind, sha256(shard).digest()), extra))
     count = (len(data) + SHARD_SIZE - 1) // SHARD_SIZE
     parts[0] = _HEADER.pack(
-        b"QLO4", 1, int(uses_basis), 0, operation_id, len(data), SHARD_SIZE, count,
+        b"QLO5", 1, int(uses_basis), 0, operation_id, len(data), SHARD_SIZE, count,
         sha256(data).digest(), len(basis) if uses_basis else 0,
         sha256(basis).digest() if uses_basis else bytes(32),
     )
@@ -113,7 +113,7 @@ def decode(pack, basis=None):
     magic, version, flags, reserved, op, size, grid, count, digest, basis_size, basis_digest = (
         _HEADER.unpack_from(pack)
     )
-    if (magic != b"QLO4" or version != 1 or flags not in (0, 1) or reserved
+    if (magic != b"QLO5" or version != 1 or flags not in (0, 1) or reserved
             or size > MAX_OBJECT or grid != SHARD_SIZE
             or count != (size + SHARD_SIZE - 1) // SHARD_SIZE):
         raise ValueError("invalid object header or geometry")

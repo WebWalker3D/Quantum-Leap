@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""QLP4 admission and application-state regressions with synthetic time."""
+"""QLP5 admission and application-state regressions with synthetic time."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
@@ -853,8 +853,9 @@ class WindowTests(unittest.TestCase):
 
     def test_six_writes_of_identical_oldest_hole_then_stop(self):
         now, writes = [0.], []
-        def read(_sock, until, **_):
-            now[0] = until
+        def read(_sock, until, **options):
+            if not options.get("poll"):
+                now[0] = until
             raise TimeoutError
         sock, records = Mock(), Mock()
         records.seal.return_value = b'sealed-zero'

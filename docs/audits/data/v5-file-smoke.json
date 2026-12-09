@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "scope": "local correctness and resource observations; no WAN speed claim",
+  "provenance": {
+    "source_commit": "c9ee2e5ff80274a836c53bcf282c7c0a7e99de0c",
+    "source_tree": "0fcc2338d277127843d3d1a9f2f0087af8982849",
+    "dirty_source": true,
+    "git_unavailable_reason": null,
+    "binary_sha256": "79e33b0996ee6253ba20836c24aaf7aad7f81eb391693652517aae54bb2b2ad0",
+    "source_files_sha256": {
+      "Cargo.lock": "31d3c0d63c8340d4a80b2a880a6e3dfbfa46f76e9b5ec5acf450ec06c79ada17",
+      "Cargo.toml": "1935bbf878504ceb08e5f80da2b0ef35b54de5f9c8ae84da275cc2a7ca4aa1c3",
+      "pyproject.toml": "354257423e7ed79b618a7627566ebc8118774a388b3c75c0a16f09e68fd26d87",
+      "quantum_leap/__init__.py": "6ee66f2918760584d5b5a6cfd125746b9b0bf9983015ab35de0dd01eb880a37b",
+      "quantum_leap/__main__.py": "b563bc026c80fbf4f88bae958a68377bd57bae7b4f197c5e374cc243e5c788c5",
+      "quantum_leap/carriers.py": "9503e57b1ba160938e2637635cdbcde7ee4ae7da72471da1e29782dc02880aad",
+      "quantum_leap/cli.py": "3dab45d299241fa8c7c7ab1243a965254f34c16fde35116447e39c6d353e6b4c",
+      "quantum_leap/crypto.py": "d8db38cdf2080dfbc4fd37c32af5c8109599382c8d35112d2f7fbc6f719a549a",
+      "quantum_leap/file_transfer.py": "ee543793c788457631ef241b23b207c824e983951bca09107d9ebad555af7fbd",
+      "quantum_leap/files.py": "174e03b3621a2dba49463ada1d46fa0b9817db6069117c60843b9606a9379038",
+      "quantum_leap/objects.py": "ac1b4b56be454ea968c6512fbac9c57500a7ca2e0ef25ef570e20b7a6b476e6e",
+      "quantum_leap/transport.py": "a96ec3d42a36086543f9d6ae14878b320104edaca3f7faf45faf715a80ee5158",
+      "quantum_leap/wire.py": "8276d8d8949668322eb43f89af68094c374c1cd6d2c895b07347f33080185fad",
+      "rust-toolchain.toml": "f7163a5a739e325f2717901d851f6008bfcedfbe14236fbbc0f03f9f573be11b",
+      "src/admission.rs": "65dd6350b2db7b999ce8718bbeb4116b1780653da0637acab934923b8132e737",
+      "src/carrier.rs": "33490a319dce557a5e65e7702ac6c352c5684d810a4b963654ab9c3c83f0f9b5",
+      "src/crypto.rs": "1d934217c2aeecb13d573da328748b5c7c1b69a8e9c3d29ffd71bad2a9eb2cc0",
+      "src/file_transfer.rs": "0d7154dbfd60bdc207c8c6482161bb7f63fd7424913e7a7d316c30a8ca972a43",
+      "src/files.rs": "57b0de4bbc547374eb73b689907400120eb23cf932e3ec664858c277da0f6ecc",
+      "src/lib.rs": "4426ffecb2d29bf744baa1ceddc4129db049190d0e5262fbc4b389de1b98ed76",
+      "src/main.rs": "bf4524850c671f046913d96d2b09527c5f869484e72924c84ebda8495e0264b3",
+      "src/message.rs": "48b7a3da3c653ad32ee21ebf545a1c7b643f777ecc31ad0b34f701d60f8e889a",
+      "src/object.rs": "657d5e48fb3837cfd6467276193f84af4ab75d63b539b5c2783bd4276c0da2a2",
+      "src/transport.rs": "883a300dcfa44f2caf18c8997aee37fbb44e205603e73a2e7887e0412344653f",
+      "src/wire.rs": "ce4462aedaa4663ff66c6b08fd6b01b3338f4256d39d3f032158e1e0e69508e2"
+    },
+    "binary_build_source": "unverified; executable and current source hashed independently"
+  },
+  "trials": [
+    {
+      "direction": "python-to-rust",
+      "passed": true,
+      "mode": "mixed",
+      "size": 17,
+      "ipv6": false,
+      "ip_protocol": null,
+      "basis": false,
+      "attempts": [
+        {
+          "interrupted": false,
+          "sender": {
+            "exit": 0,
+            "monitor_exit": 0,
+            "elapsed_seconds": 2.394590974000039,
+            "stdout": "Received authenticated file receipt. Operation ID b0d4442a74841264e86c91704447aca2. Logical bytes 17. Durable bytes 17. Resumed from 0. Encoded bytes 162. SHA-256 f076ccb8fe64a4c14d9690f3d0a7e9db041aaaf5dbef2be1f995e7a21daa967a\n",
+            "stderr": "",
+            "termination_reason": null,
+            "user_cpu_seconds": 0.129166,
+            "system_cpu_seconds": 0.011528,
+            "peak_rss_kib": 26784,
+            "endpoint_elapsed_seconds": 2.3085234960001344
+          },
+          "receiver": {
+            "exit": 0,
+            "monitor_exit": 0,
+            "elapsed_seconds": 2.4797758679999333,
+            "stdout": "Listening on 127.0.0.1:34860\nAccepted file. Operation ID b0d4442a74841264e86c91704447aca2. Logical bytes 17. Durable bytes 17. Resumed from 0. SHA-256 f076ccb8fe64a4c14d9690f3d0a7e9db041aaaf5dbef2be1f995e7a21daa967a\n",
+            "stderr": "",
+            "termination_reason": null,
+            "user_cpu_seconds": 0.087131,
+            "system_cpu_seconds": 0.004491,
+            "peak_rss_kib": 16128,
+            "endpoint_elapsed_seconds": 2.3630719420000332
+          }
+        }
+      ],
+      "errors": [],
+      "fixture": {
+        "size": 17,
+        "sha256": "f076ccb8fe64a4c14d9690f3d0a7e9db041aaaf5dbef2be1f995e7a21daa967a",
+        "logical_bytes_by_recipe": {
+          "raw": 17,
+          "zero": 0,
+          "repeat": 0,
+          "basis": 0
+        }
+      },
+      "final_checkpoint": {
+        "phase": 2,
+        "offset": 17,
+        "operation_id": "b0d4442a74841264e86c91704447aca2",
+        "sha256": "f076ccb8fe64a4c14d9690f3d0a7e9db041aaaf5dbef2be1f995e7a21daa967a"
+      }
+    },
+    {
+      "direction": "rust-to-python",
+      "passed": true,
+      "mode": "mixed",
+      "size": 17,
+      "ipv6": false,
+      "ip_protocol": null,
+      "basis": false,
+      "attempts": [
+        {
+          "interrupted": false,
+          "sender": {
+            "exit": 0,
+            "monitor_exit": 0,
+            "elapsed_seconds": 2.2802898360000654,
+            "stdout": "Received authenticated file receipt. Operation ID 883d53178d9c508392c0d7c57db163cc. Logical bytes 17. Durable bytes 17. Resumed from 0. Encoded bytes 162. SHA-256 f076ccb8fe64a4c14d9690f3d0a7e9db041aaaf5dbef2be1f995e7a21daa967a\n",
+            "stderr": "",
+            "termination_reason": null,
+            "user_cpu_seconds": 0.04459,
+            "system_cpu_seconds": 0.003805,
+            "peak_rss_kib": 16128,
+            "endpoint_elapsed_seconds": 2.199227612999948
+          },
+          "receiver": {
+            "exit": 0,
+            "monitor_exit": 0,
+            "elapsed_seconds": 2.428093651000154,
+            "stdout": "Listening on 127.0.0.1:34724\nAccepted file. Operation ID 883d53178d9c508392c0d7c57db163cc. Logical bytes 17. Durable bytes 17. Resumed from 0. Encoded bytes 162. SHA-256 f076ccb8fe64a4c14d9690f3d0a7e9db041aaaf5dbef2be1f995e7a21daa967a\n",
+            "stderr": "",
+            "termination_reason": null,
+            "user_cpu_seconds": 0.097076,
+            "system_cpu_seconds": 0.011944999999999999,
+            "peak_rss_kib": 26916,
+            "endpoint_elapsed_seconds": 2.3631059350000214
+          }
+        }
+      ],
+      "errors": [],
+      "fixture": {
+        "size": 17,
+        "sha256": "f076ccb8fe64a4c14d9690f3d0a7e9db041aaaf5dbef2be1f995e7a21daa967a",
+        "logical_bytes_by_recipe": {
+          "raw": 17,
+          "zero": 0,
+          "repeat": 0,
+          "basis": 0
+        }
+      },
+      "final_checkpoint": {
+        "phase": 2,
+        "offset": 17,
+        "operation_id": "883d53178d9c508392c0d7c57db163cc",
+        "sha256": "f076ccb8fe64a4c14d9690f3d0a7e9db041aaaf5dbef2be1f995e7a21daa967a"
+      }
+    }
+  ]
+}

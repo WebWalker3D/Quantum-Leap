@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Internal single-owner handshake and traffic state for wire version 4."""
+"""Internal single-owner handshake and traffic state for wire version 5."""
 from functools import wraps
 import hashlib
 import hmac
@@ -36,13 +36,14 @@ LIMIT = 1 << 20
 RECORDS_PER_EPOCH = 4096
 REPLAY_WINDOW = 2048
 FAILED_TAG_LIMIT = 1024
-PREFIX = b"QLP4/"
+PREFIX = b"QLP5/"
 SIGN_C = PREFIX + b"client signature\0"
 SIGN_S = PREFIX + b"server signature\0"
 
 
-DEFAULT_SERVICE = "quantum-leap/file/v4"
-OBJECT_SERVICE = "quantum-leap/object/v4"
+DEFAULT_SERVICE = "quantum-leap/file/v5"
+OBJECT_SERVICE = "quantum-leap/object/v5"
+FILE_SERVICE = "quantum-leap/large-file/v5"
 
 
 def service_id(label):

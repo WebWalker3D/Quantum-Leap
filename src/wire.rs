@@ -83,7 +83,7 @@ pub fn bundle_members<'a>(sid: &Sid, body: &'a [u8]) -> io::Result<[&'a [u8]; 2]
 
 pub(crate) fn header(kind: u8, sid: &Sid) -> [u8; HEADER] {
     let mut h = [0; HEADER];
-    h[..6].copy_from_slice(b"QLP4\x04\x01");
+    h[..6].copy_from_slice(b"QLP5\x05\x01");
     h[6] = kind;
     h[7..].copy_from_slice(sid);
     h
@@ -95,10 +95,10 @@ pub(crate) fn packet(kind: u8, sid: &Sid, body: &[u8]) -> Vec<u8> {
 
 pub fn parse(data: &[u8]) -> io::Result<(u8, Sid, &[u8])> {
     if !(HEADER..=MAX).contains(&data.len())
-        || &data[..6] != b"QLP4\x04\x01"
+        || &data[..6] != b"QLP5\x05\x01"
         || !(PROBE..=BUNDLE).contains(&data[6])
     {
-        return Err(invalid("unknown or oversized QLP4 packet"));
+        return Err(invalid("unknown or oversized QLP5 packet"));
     }
     Ok((
         data[6],

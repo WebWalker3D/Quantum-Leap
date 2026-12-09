@@ -136,7 +136,7 @@ class CarrierValidationTests(unittest.TestCase):
             carriers.endpoint(("127.0.0.1", 5, 0, 0), socket.AF_INET)
         key, sid = bytes(range(32)), bytes(range(16))
         proof = transport.cookie(key, sid, canonical, 1800000000, 4)
-        self.assertEqual(proof[8:].hex(), "ad7b743a6e85b4bd1d8cab42f1a31fe2c0a542d5f9427e80fea57f4c34ec8f05")
+        self.assertEqual(proof[8:].hex(), "204545c3fb7dabef8bb387fb642334e7f39a6b0e8a34e18760db4aee3d962bc3")
         self.assertEqual(transport.cookie(key, sid, (expanded, 49999), 1800000000, 4), proof)
         self.assertNotEqual(transport.cookie(key, sid, canonical, 1800000000, 5), proof)
         me, peer = MLDSA65PrivateKey.generate(), MLDSA65PrivateKey.generate().public_key()

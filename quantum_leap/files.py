@@ -174,3 +174,30 @@ def write_new(path, data, mode=0o600):
                     ) from exc
             finally:
                 _discard(os.unlink, "data", dir_fd=stage)
+
+
+@contextmanager
+def output_parent(path):
+    """Anchor a protected output parent and return its descriptor and raw leaf."""
+    _check_platform()
+    validate_output_path(path)
+    directory, name = os.path.split(os.fsdecode(path))
+    while os.path.basename(directory) == ".":
+        directory = os.path.dirname(directory)
+    with _open_directory(directory or ".") as parent:
+        info = os.fstat(parent)
+        if info.st_uid not in (0, os.geteuid()) or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+            raise PermissionError(errno.EACCES, "output parent requires trusted ownership and protected entries", path)
+        yield parent, os.fsencode(name)
+
+
+def preflight_output(path, *, allow_existing=False):
+    """Reject unusable output parents before binding a network receiver."""
+    with output_parent(path) as (parent, leaf):
+        if not allow_existing:
+            try:
+                os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise FileExistsError(errno.EEXIST, "output already exists", path)

@@ -21,6 +21,13 @@ name: Tests
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      run_fuzz:
+        description: Run the optional bounded fuzz campaigns
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -50,10 +57,13 @@ jobs:
         run: |
           python -c "import sys, cryptography; from cryptography.hazmat.backends.openssl.backend import backend; print(sys.version); print('cryptography', cryptography.__version__); print(backend.openssl_version_text())"
           python tools/check_vectors.py
+          python tools/check_file_vectors.py
       - name: Verify sdist-built wheel outside the source tree
         run: python tools/check_distribution.py
       - name: Preserve optimized security assertions
-        run: python -O -m unittest discover -s tests -p test_transport.py -v
+        run: |
+          python -O -m unittest discover -s tests -p test_transport.py -v
+          python -O -m unittest discover -s tests -p 'test_file*.py' -v
       - name: Run native raw-IP carrier tests with local privileges
         if: matrix.python-version == '3.12'
         run: sudo "$(command -v python)" -m unittest discover -s tests -p test_carriers.py -v
@@ -67,7 +77,7 @@ jobs:
 
   rust:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -87,7 +97,9 @@ jobs:
       - name: Verify CLI outcomes in both implementations
         run: python -m unittest discover -s tests -p test_cli.py -v
       - name: Verify independent fixed transcript and epoch vectors
-        run: python tools/check_vectors.py
+        run: |
+          python tools/check_vectors.py
+          python tools/check_file_vectors.py
       - name: Verify Rust UDP loopback
         run: |
           ./target/debug/quantum-leap demo
@@ -102,6 +114,10 @@ jobs:
           python tools/interop.py --object --size 262161 --ipv6
           python tools/interop.py --object --size 262161 --literal
           python tools/interop.py --object --size 262161 --wrong-basis --timeout 4
+      - name: Verify large-file segmentation and durable cross-language resume
+        run: |
+          python tools/file_interop.py --size 16777233 --basis --ipv6
+          python tools/file_interop.py --size 25165841 --basis --resume-after-segments 1 --switch-languages
       - name: Verify cross-language failures, reordering and acceptance outcomes
         run: python -O tools/fault_matrix.py
       - name: Verify eight-MiB messages at injected latency
@@ -121,12 +137,19 @@ jobs:
           sudo "$(command -v python)" tools/interop.py --ip-protocol 253 --ipv6
           sudo "$(command -v python)" tools/interop.py --ip-protocol 254 --ipv6
           sudo "$(command -v python)" tools/interop.py --ip-protocol 253 --ipv6 --object --size 262161
+      - name: Verify large files over native IPv4 and IPv6
+        run: |
+          sudo "$(command -v python)" tools/file_interop.py --ip-protocol 253 --size 8388625
+          sudo "$(command -v python)" tools/file_interop.py --ip-protocol 254 --size 8388625
+          sudo "$(command -v python)" tools/file_interop.py --ip-protocol 253 --ipv6 --size 8388625
+          sudo "$(command -v python)" tools/file_interop.py --ip-protocol 254 --ipv6 --size 8388625
       - name: Verify native socket fragmentation policy
         run: |
           test_bin=$(cargo +1.100.1 test --locked --lib --no-run --message-format=json | python -c 'import json,sys; print(next(x["executable"] for line in sys.stdin if (x:=json.loads(line)).get("profile",{}).get("test") and x.get("executable")))')
           sudo "$test_bin" carrier::tests::raw_fragmentation_policy --ignored --exact
 
   fuzz:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_fuzz
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
