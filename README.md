@@ -21,6 +21,13 @@ or production-readiness certification. See the [current contract](docs/PROTOCOL_
 [security model](SECURITY.md), [V5 fixes](docs/audits/V5_REMEDIATION.md) and
 [actual validation](docs/VALIDATION.md).
 
+**Verification:** [the V5 implementation](https://github.com/WebWalker3D/Quantum-Leap/commit/d22c1ed619307e049da6004eabd8c066b19fd996)
+passed [all four required hosted CI jobs](https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48396608531),
+including native IPv4/IPv6 file transfers and cross-language durable resume.
+Local fresh-data transfers verified **128 MiB + 17 bytes in both directions**.
+The [validation record](docs/VALIDATION.md) gives exact sizes, skips and scope;
+the optional fuzz job was not run.
+
 Existing routers still route IP packets. Quantum Leap replaces transport and
 peer-authentication functions for participating applications; it cannot replace
 IP across unchanged routers or force a NAT/firewall to permit an unfamiliar

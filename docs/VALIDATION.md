@@ -143,11 +143,36 @@ completion run.** The quota and format must not be advertised as tested file siz
 
 ## Hosted native-IP and publication gate
 
-The published workflow runs ordinary Rust/Python/package checks, multi-segment
-basis/IPv6 transfer, interrupted cross-language resume and actual privileged
-large-file transfers over raw IPv4 and IPv6 using **both protocols 253 and 254**.
-The local skips above do not satisfy this native-path gate. The actual hosted
-run, its source commit and conclusions will be recorded here after execution.
+[Hosted run 48396608531](https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48396608531)
+completed successfully on 9 December 2026 for implementation commit
+[`d22c1ed619307e049da6004eabd8c066b19fd996`](https://github.com/WebWalker3D/Quantum-Leap/commit/d22c1ed619307e049da6004eabd8c066b19fd996),
+tree `ed5bc2dd284cb5757c5d190fa1bb62e1917ff4ab`. All **four required jobs passed**:
+Rust and Python 3.11, 3.12 and 3.13. The optional fuzz job was **skipped**, not passed.
+The final follow-up changes only documentation and recorded evidence; the tested
+implementation is the commit above.
+
+| Hosted check | Observed result |
+|---|---|
+| Rust formatting, Clippy and all-target tests | Pass; **99 passed, 1 privileged test ignored** in the ordinary suite |
+| Rust privileged fragmentation-policy test | **1 passed** in its separate privileged step |
+| Source-built wheel installed outside checkout, each Python version | **238 run, 0 failures, 6 skips** |
+| Optimized Python checks, each version | **30 transport + 54 file-suite tests passed** |
+| Python 3.12 privileged carrier suite | **27 passed, no skips**; raw IPv4/IPv6 demos pass for both protocols |
+| Multi-segment UDP/IPv6 with basis | **16 MiB + 17 bytes**, both language directions |
+| Interrupted transfer, both implementations switched | **24 MiB + 17 bytes**, both initial directions; resumed at exactly **8 MiB** |
+| Native large-file transfer | **8 MiB + 17 bytes**, both directions over raw IPv4 and raw IPv6, each with **253 and 254**: **8 successful trials** |
+| Ordinary message and object interoperability | Pass, including key rotation, wrong-basis rejection, fault matrix and injected-latency checks |
+
+The six isolated-package skips are three unavailable Rust CLI checks and three
+raw-capability checks. Separate hosted steps test both implementations and native
+paths. All **12 hosted file trials** verified complete output hashes, matching
+receipts and COMMITTED checkpoints. These use mixed-data recipes; the fresh-data
+128 MiB + 17 local trials above are separate evidence.
+
+[Completed hosted evidence](audits/data/v5-ci-final.json) preserves the run and job
+identifiers, step outcomes, selected log lines and actual file-trial records.
+Native tests ran on privileged Linux loopback. They establish implemented native
+carriers, not universal traversal of routed Internet paths or firewall policies.
 
 ## Remaining assurance
 

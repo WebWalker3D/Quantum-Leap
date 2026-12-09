@@ -184,7 +184,8 @@ A successful on-disk commit cannot be rolled back by a later network error. A
 planning, verification or apply failure remains an error, even if an older state
 was committed. Receiver diagnostics carry operation ID and checkpoint offset;
 the bounded-file helper's exact `publication visible; durability unconfirmed`
-wording is not a universal large-file error format. No receipt implies rollback.
+wording is not a universal large-file error format. The absence of a receipt does
+not imply rollback.
 Source, state and output are not encrypted at rest by this protocol.
 
 Each control/segment request gets fresh session keys. Resume never reuses old

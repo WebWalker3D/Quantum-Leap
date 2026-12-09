@@ -1,0 +1,1218 @@
+{
+  "record_kind": "completed_hosted_validation",
+  "assessment_date": "2026-12-09",
+  "implementation_commit": "d22c1ed619307e049da6004eabd8c066b19fd996",
+  "implementation_tree": "ed5bc2dd284cb5757c5d190fa1bb62e1917ff4ab",
+  "workflow": {
+    "id": 48396608531,
+    "url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48396608531",
+    "name": "Tests",
+    "path": ".github/workflows/tests.yml",
+    "event": "push",
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "success",
+    "created_at": "2026-12-09T20:20:55Z",
+    "updated_at": "2026-12-09T20:24:29Z"
+  },
+  "required_job_count": 4,
+  "required_jobs_passed": 4,
+  "jobs": [
+    {
+      "id": 148634603178,
+      "url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48396608531/job/148634603178",
+      "name": "rust",
+      "status": "completed",
+      "conclusion": "success",
+      "optional": false,
+      "steps": [
+        {
+          "number": 1,
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "number": 2,
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "number": 3,
+          "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "number": 4,
+          "name": "Install pinned Rust toolchain",
+          "conclusion": "success"
+        },
+        {
+          "number": 5,
+          "name": "Check formatting, lint and test",
+          "conclusion": "success"
+        },
+        {
+          "number": 6,
+          "name": "Install Python reference for interoperability",
+          "conclusion": "success"
+        },
+        {
+          "number": 7,
+          "name": "Verify CLI outcomes in both implementations",
+          "conclusion": "success"
+        },
+        {
+          "number": 8,
+          "name": "Verify independent fixed transcript and epoch vectors",
+          "conclusion": "success"
+        },
+        {
+          "number": 9,
+          "name": "Verify Rust UDP loopback",
+          "conclusion": "success"
+        },
+        {
+          "number": 10,
+          "name": "Verify both implementations across automatic key rotation",
+          "conclusion": "success"
+        },
+        {
+          "number": 11,
+          "name": "Verify object recipes, metadata and wrong-basis rejection",
+          "conclusion": "success"
+        },
+        {
+          "number": 12,
+          "name": "Verify large-file segmentation and durable cross-language resume",
+          "conclusion": "success"
+        },
+        {
+          "number": 13,
+          "name": "Verify cross-language failures, reordering and acceptance outcomes",
+          "conclusion": "success"
+        },
+        {
+          "number": 14,
+          "name": "Verify eight-MiB messages at injected latency",
+          "conclusion": "success"
+        },
+        {
+          "number": 15,
+          "name": "Verify native Rust loopback without TCP or UDP",
+          "conclusion": "success"
+        },
+        {
+          "number": 16,
+          "name": "Verify native cross-language transfer",
+          "conclusion": "success"
+        },
+        {
+          "number": 17,
+          "name": "Verify large files over native IPv4 and IPv6",
+          "conclusion": "success"
+        },
+        {
+          "number": 18,
+          "name": "Verify native socket fragmentation policy",
+          "conclusion": "success"
+        },
+        {
+          "number": 35,
+          "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "number": 36,
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "number": 37,
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ],
+      "selected_log_lines": [
+        "2026-12-09T20:21:40.7732369Z test result: ok. 99 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 4.78s",
+        "2026-12-09T20:21:40.7762118Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "2026-12-09T20:21:48.1444580Z Ran 5 tests in 4.365s",
+        "2026-12-09T20:21:48.1444772Z OK",
+        "2026-12-09T20:21:48.2321021Z QLF5/QLR5/QLC5: 30 independent vectors verified",
+        "2026-12-09T20:24:26.8650439Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 99 filtered out; finished in 0.00s"
+      ]
+    },
+    {
+      "id": 148634603861,
+      "url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48396608531/job/148634603861",
+      "name": "reference (3.11, ==51.0.1)",
+      "status": "completed",
+      "conclusion": "success",
+      "optional": false,
+      "steps": [
+        {
+          "number": 1,
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "number": 2,
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "number": 3,
+          "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "number": 4,
+          "name": "Install reference implementation",
+          "conclusion": "success"
+        },
+        {
+          "number": 5,
+          "name": "Record provider and verify fixed public vectors",
+          "conclusion": "success"
+        },
+        {
+          "number": 6,
+          "name": "Verify sdist-built wheel outside the source tree",
+          "conclusion": "success"
+        },
+        {
+          "number": 7,
+          "name": "Preserve optimized security assertions",
+          "conclusion": "success"
+        },
+        {
+          "number": 8,
+          "name": "Run native raw-IP carrier tests with local privileges",
+          "conclusion": "skipped"
+        },
+        {
+          "number": 9,
+          "name": "Verify native raw-IP loopback without UDP",
+          "conclusion": "skipped"
+        },
+        {
+          "number": 17,
+          "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "number": 18,
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "number": 19,
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ],
+      "selected_log_lines": [
+        "2026-12-09T20:21:07.5923041Z cryptography 51.0.1",
+        "2026-12-09T20:21:07.5923413Z OpenSSL 4.1.1 1 Dec 2026",
+        "2026-12-09T20:21:07.7100030Z QLF5/QLR5/QLC5: 30 independent vectors verified",
+        "2026-12-09T20:21:09.1497369Z cryptography 51.0.1 OpenSSL 4.1.1 1 Dec 2026",
+        "2026-12-09T20:21:10.8355134Z QLF5/QLR5/QLC5: 30 independent vectors verified",
+        "2026-12-09T20:22:04.7012587Z Ran 238 tests in 53.558s",
+        "2026-12-09T20:22:04.7013006Z OK (skipped=6)",
+        "2026-12-09T20:22:36.6810849Z Ran 30 tests in 30.095s",
+        "2026-12-09T20:22:36.6811213Z OK",
+        "2026-12-09T20:22:37.4382203Z Ran 54 tests in 0.512s",
+        "2026-12-09T20:22:37.4382496Z OK"
+      ]
+    },
+    {
+      "id": 148634603870,
+      "url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48396608531/job/148634603870",
+      "name": "reference (3.12, ==51.0.1)",
+      "status": "completed",
+      "conclusion": "success",
+      "optional": false,
+      "steps": [
+        {
+          "number": 1,
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "number": 2,
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "number": 3,
+          "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "number": 4,
+          "name": "Install reference implementation",
+          "conclusion": "success"
+        },
+        {
+          "number": 5,
+          "name": "Record provider and verify fixed public vectors",
+          "conclusion": "success"
+        },
+        {
+          "number": 6,
+          "name": "Verify sdist-built wheel outside the source tree",
+          "conclusion": "success"
+        },
+        {
+          "number": 7,
+          "name": "Preserve optimized security assertions",
+          "conclusion": "success"
+        },
+        {
+          "number": 8,
+          "name": "Run native raw-IP carrier tests with local privileges",
+          "conclusion": "success"
+        },
+        {
+          "number": 9,
+          "name": "Verify native raw-IP loopback without UDP",
+          "conclusion": "success"
+        },
+        {
+          "number": 17,
+          "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "number": 18,
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "number": 19,
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ],
+      "selected_log_lines": [
+        "2026-12-09T20:21:05.9710729Z cryptography 51.0.1",
+        "2026-12-09T20:21:05.9710966Z OpenSSL 4.1.1 1 Dec 2026",
+        "2026-12-09T20:21:06.0671580Z QLF5/QLR5/QLC5: 30 independent vectors verified",
+        "2026-12-09T20:21:07.2716782Z cryptography 51.0.1 OpenSSL 4.1.1 1 Dec 2026",
+        "2026-12-09T20:21:08.6693000Z QLF5/QLR5/QLC5: 30 independent vectors verified",
+        "2026-12-09T20:22:00.1113034Z Ran 238 tests in 51.134s",
+        "2026-12-09T20:22:00.1113313Z OK (skipped=6)",
+        "2026-12-09T20:22:31.7676753Z Ran 30 tests in 29.949s",
+        "2026-12-09T20:22:31.7676941Z OK",
+        "2026-12-09T20:22:32.4302739Z Ran 54 tests in 0.482s",
+        "2026-12-09T20:22:32.4302985Z OK",
+        "2026-12-09T20:22:32.8555670Z Ran 27 tests in 0.208s",
+        "2026-12-09T20:22:32.8555931Z OK",
+        "2026-12-09T20:22:32.9922680Z Verified 4097 bytes over raw IPv4 protocol 253 loopback. SHA-256 68283b1f2f438bc451d64adef295f8a323eae6efe63ec84cbb70696774004860",
+        "2026-12-09T20:22:33.1041503Z Verified 4097 bytes over raw IPv4 protocol 254 loopback. SHA-256 4b2dd2745ffd1405f7d964c606b65db80612d8f34aca6dc7cd0736c03367f5dd",
+        "2026-12-09T20:22:33.2225416Z Verified 4097 bytes over raw IPv6 protocol 253 loopback. SHA-256 a201d83cf1152aefb11f0d6873f9abd1a4b981b968eb3f84a76b9aa54add3416",
+        "2026-12-09T20:22:33.3344411Z Verified 4097 bytes over raw IPv6 protocol 254 loopback. SHA-256 5d7cd6a4f5922168d2399edb05ed21d585c18f37a4968f025919f34a25fb4cbd"
+      ]
+    },
+    {
+      "id": 148634603931,
+      "url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48396608531/job/148634603931",
+      "name": "reference (3.13, >=51.0.1,<52.0.0)",
+      "status": "completed",
+      "conclusion": "success",
+      "optional": false,
+      "steps": [
+        {
+          "number": 1,
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "number": 2,
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "number": 3,
+          "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "number": 4,
+          "name": "Install reference implementation",
+          "conclusion": "success"
+        },
+        {
+          "number": 5,
+          "name": "Record provider and verify fixed public vectors",
+          "conclusion": "success"
+        },
+        {
+          "number": 6,
+          "name": "Verify sdist-built wheel outside the source tree",
+          "conclusion": "success"
+        },
+        {
+          "number": 7,
+          "name": "Preserve optimized security assertions",
+          "conclusion": "success"
+        },
+        {
+          "number": 8,
+          "name": "Run native raw-IP carrier tests with local privileges",
+          "conclusion": "skipped"
+        },
+        {
+          "number": 9,
+          "name": "Verify native raw-IP loopback without UDP",
+          "conclusion": "skipped"
+        },
+        {
+          "number": 17,
+          "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+          "conclusion": "success"
+        },
+        {
+          "number": 18,
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "number": 19,
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ],
+      "selected_log_lines": [
+        "2026-12-09T20:21:09.2795960Z cryptography 51.0.1",
+        "2026-12-09T20:21:09.2796218Z OpenSSL 4.1.1 1 Dec 2026",
+        "2026-12-09T20:21:09.3752468Z QLF5/QLR5/QLC5: 30 independent vectors verified",
+        "2026-12-09T20:21:10.8190345Z cryptography 51.0.1 OpenSSL 4.1.1 1 Dec 2026",
+        "2026-12-09T20:21:12.6846277Z QLF5/QLR5/QLC5: 30 independent vectors verified",
+        "2026-12-09T20:22:06.4119946Z Ran 238 tests in 52.924s",
+        "2026-12-09T20:22:06.4120520Z OK (skipped=6)",
+        "2026-12-09T20:22:38.0761944Z Ran 30 tests in 29.969s",
+        "2026-12-09T20:22:38.0762139Z OK",
+        "2026-12-09T20:22:38.9017791Z Ran 54 tests in 0.656s",
+        "2026-12-09T20:22:38.9018039Z OK"
+      ]
+    },
+    {
+      "id": 148634606722,
+      "url": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48396608531/job/148634606722",
+      "name": "fuzz",
+      "status": "completed",
+      "conclusion": "skipped",
+      "optional": true,
+      "selected_log_lines": []
+    }
+  ],
+  "suite_observations": {
+    "rust_all_targets": {
+      "passed": 99,
+      "failed": 0,
+      "ignored": 1,
+      "ignored_reason": "Privileged native fragmentation policy test runs separately in the hosted job."
+    },
+    "rust_privileged_fragmentation_policy": {
+      "passed": 1,
+      "failed": 0
+    },
+    "python_installed_package_per_version": {
+      "versions": [
+        "3.11",
+        "3.12",
+        "3.13"
+      ],
+      "run": 238,
+      "failures": 0,
+      "skips": 6,
+      "skips_reason": "Three Rust CLI tests lack a Rust binary in the isolated package check and three native carrier tests lack local capability there. Other hosted steps exercise these paths."
+    },
+    "python_optimized_per_version": {
+      "ordinary_transport_passed": 30,
+      "file_suites_passed": 54
+    },
+    "python_312_privileged_carrier_suite": {
+      "passed": 27,
+      "skips": 0
+    },
+    "independent_file_vectors": 30
+  },
+  "file_trial_summary": {
+    "total": 12,
+    "passed": 12,
+    "udp_ipv6_basis": {
+      "directions": 2,
+      "bytes_per_trial": 16777233
+    },
+    "interruption_and_cross_language_resume": {
+      "directions": 2,
+      "bytes_per_trial": 25165841,
+      "durable_restart_offset": 8388608,
+      "both_implementations_switched": true
+    },
+    "native": {
+      "directions_per_profile": 2,
+      "profiles": [
+        {
+          "ipv6": false,
+          "ip_protocol": 253
+        },
+        {
+          "ipv6": false,
+          "ip_protocol": 254
+        },
+        {
+          "ipv6": true,
+          "ip_protocol": 253
+        },
+        {
+          "ipv6": true,
+          "ip_protocol": 254
+        }
+      ],
+      "bytes_per_trial": 8388625
+    }
+  },
+  "file_trials": [
+    {
+      "attempts": [
+        {
+          "interrupted": false,
+          "receiver": {
+            "elapsed_seconds": 4.910016208000002,
+            "endpoint_elapsed_seconds": 4.850486175,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 24208,
+            "stderr": "",
+            "stdout": "Listening on [::1]:58701\nAccepted file. Operation ID 71d9afd5cceb7ceac78e5119cd336ed1. Logical bytes 16777233. Durable bytes 16777233. Resumed from 0. Encoded bytes 139914. SHA-256 ef9c180a426c58c3f9f131490a3ddb064a4c69b67e70f58dcacbceba2a21525e\n",
+            "system_cpu_seconds": 0.033511,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.128133
+          },
+          "sender": {
+            "elapsed_seconds": 4.854862646000001,
+            "endpoint_elapsed_seconds": 4.804893605999993,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 61784,
+            "stderr": "",
+            "stdout": "Received authenticated file receipt. Operation ID 71d9afd5cceb7ceac78e5119cd336ed1. Logical bytes 16777233. Durable bytes 16777233. Resumed from 0. Encoded bytes 139914. SHA-256 ef9c180a426c58c3f9f131490a3ddb064a4c69b67e70f58dcacbceba2a21525e\n",
+            "system_cpu_seconds": 0.045913999999999996,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.165293
+          }
+        }
+      ],
+      "basis": true,
+      "direction": "python-to-rust",
+      "errors": [],
+      "final_checkpoint": {
+        "offset": 16777233,
+        "operation_id": "71d9afd5cceb7ceac78e5119cd336ed1",
+        "phase": 2,
+        "sha256": "ef9c180a426c58c3f9f131490a3ddb064a4c69b67e70f58dcacbceba2a21525e"
+      },
+      "fixture": {
+        "logical_bytes_by_recipe": {
+          "basis": 131072,
+          "raw": 131089,
+          "repeat": 131072,
+          "zero": 16384000
+        },
+        "sha256": "ef9c180a426c58c3f9f131490a3ddb064a4c69b67e70f58dcacbceba2a21525e",
+        "size": 16777233
+      },
+      "ip_protocol": null,
+      "ipv6": true,
+      "literal": false,
+      "mode": "mixed",
+      "passed": true,
+      "size": 16777233
+    },
+    {
+      "attempts": [
+        {
+          "interrupted": false,
+          "receiver": {
+            "elapsed_seconds": 4.813154496999999,
+            "endpoint_elapsed_seconds": 4.766008436999996,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 53852,
+            "stderr": "",
+            "stdout": "Listening on [::1]:55850\nAccepted file. Operation ID 826c04e1ea016b2826a0532f7fb687f1. Logical bytes 16777233. Durable bytes 16777233. Resumed from 0. Encoded bytes 139914. SHA-256 ef9c180a426c58c3f9f131490a3ddb064a4c69b67e70f58dcacbceba2a21525e\n",
+            "system_cpu_seconds": 0.038245999999999995,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.116864
+          },
+          "sender": {
+            "elapsed_seconds": 4.7067140300000005,
+            "endpoint_elapsed_seconds": 4.655686391000003,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 24212,
+            "stderr": "",
+            "stdout": "Received authenticated file receipt. Operation ID 826c04e1ea016b2826a0532f7fb687f1. Logical bytes 16777233. Durable bytes 16777233. Resumed from 0. Encoded bytes 139914. SHA-256 ef9c180a426c58c3f9f131490a3ddb064a4c69b67e70f58dcacbceba2a21525e\n",
+            "system_cpu_seconds": 0.020123,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.150927
+          }
+        }
+      ],
+      "basis": true,
+      "direction": "rust-to-python",
+      "errors": [],
+      "final_checkpoint": {
+        "offset": 16777233,
+        "operation_id": "826c04e1ea016b2826a0532f7fb687f1",
+        "phase": 2,
+        "sha256": "ef9c180a426c58c3f9f131490a3ddb064a4c69b67e70f58dcacbceba2a21525e"
+      },
+      "fixture": {
+        "logical_bytes_by_recipe": {
+          "basis": 131072,
+          "raw": 131089,
+          "repeat": 131072,
+          "zero": 16384000
+        },
+        "sha256": "ef9c180a426c58c3f9f131490a3ddb064a4c69b67e70f58dcacbceba2a21525e",
+        "size": 16777233
+      },
+      "ip_protocol": null,
+      "ipv6": true,
+      "literal": false,
+      "mode": "mixed",
+      "passed": true,
+      "size": 16777233
+    },
+    {
+      "attempts": [
+        {
+          "interrupted": true,
+          "receiver": {
+            "elapsed_seconds": 1.3988313660000102,
+            "exit": null,
+            "monitor_exit": -9,
+            "resource_measurement_reason": "intentional restart witness",
+            "resource_measurement_unavailable": true,
+            "stderr": "",
+            "stdout": "Listening on 127.0.0.1:40687\n",
+            "termination_reason": "intentional restart witness"
+          },
+          "sender": {
+            "elapsed_seconds": 1.3409648239999967,
+            "exit": null,
+            "monitor_exit": -9,
+            "resource_measurement_reason": "intentional restart witness",
+            "resource_measurement_unavailable": true,
+            "stderr": "",
+            "stdout": "",
+            "termination_reason": "intentional restart witness"
+          }
+        },
+        {
+          "interrupted": false,
+          "receiver": {
+            "elapsed_seconds": 3.7624591579999986,
+            "endpoint_elapsed_seconds": 3.7132212789999954,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 53756,
+            "stderr": "",
+            "stdout": "Listening on 127.0.0.1:42753\nAccepted file. Operation ID 1eb27876519e17f6ea6ae171e6e114bd. Logical bytes 25165841. Durable bytes 25165841. Resumed from 8388608. Encoded bytes 139914. SHA-256 b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d\n",
+            "system_cpu_seconds": 0.049346,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.11645699999999999
+          },
+          "sender": {
+            "elapsed_seconds": 3.6438035230000025,
+            "endpoint_elapsed_seconds": 3.5941394540000005,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 24240,
+            "stderr": "",
+            "stdout": "Received authenticated file receipt. Operation ID 1eb27876519e17f6ea6ae171e6e114bd. Logical bytes 25165841. Durable bytes 25165841. Resumed from 8388608. Encoded bytes 139914. SHA-256 b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d\n",
+            "system_cpu_seconds": 0.021338,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.15648099999999998
+          }
+        }
+      ],
+      "basis": true,
+      "direction": "python-to-rust",
+      "errors": [],
+      "final_checkpoint": {
+        "offset": 25165841,
+        "operation_id": "1eb27876519e17f6ea6ae171e6e114bd",
+        "phase": 2,
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d"
+      },
+      "fixture": {
+        "logical_bytes_by_recipe": {
+          "basis": 196608,
+          "raw": 196625,
+          "repeat": 196608,
+          "zero": 24576000
+        },
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d",
+        "size": 25165841
+      },
+      "interrupted_checkpoint": {
+        "offset": 8388608,
+        "operation_id": "1eb27876519e17f6ea6ae171e6e114bd",
+        "phase": 1,
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d"
+      },
+      "ip_protocol": null,
+      "ipv6": false,
+      "literal": false,
+      "mode": "mixed",
+      "passed": true,
+      "size": 25165841
+    },
+    {
+      "attempts": [
+        {
+          "interrupted": true,
+          "receiver": {
+            "elapsed_seconds": 1.4027712139999977,
+            "exit": null,
+            "monitor_exit": -9,
+            "resource_measurement_reason": "intentional restart witness",
+            "resource_measurement_unavailable": true,
+            "stderr": "",
+            "stdout": "Listening on 127.0.0.1:51036\n",
+            "termination_reason": "intentional restart witness"
+          },
+          "sender": {
+            "elapsed_seconds": 1.3002549779999981,
+            "exit": null,
+            "monitor_exit": -9,
+            "resource_measurement_reason": "intentional restart witness",
+            "resource_measurement_unavailable": true,
+            "stderr": "",
+            "stdout": "",
+            "termination_reason": "intentional restart witness"
+          }
+        },
+        {
+          "interrupted": false,
+          "receiver": {
+            "elapsed_seconds": 3.6539212280000015,
+            "endpoint_elapsed_seconds": 3.593013755000001,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 24252,
+            "stderr": "",
+            "stdout": "Listening on 127.0.0.1:59281\nAccepted file. Operation ID 9e8ef2a9f6bc59f4083a47da581119c3. Logical bytes 25165841. Durable bytes 25165841. Resumed from 8388608. Encoded bytes 139914. SHA-256 b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d\n",
+            "system_cpu_seconds": 0.027075,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.15442999999999998
+          },
+          "sender": {
+            "elapsed_seconds": 3.589150528999994,
+            "endpoint_elapsed_seconds": 3.5382996280000043,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 61876,
+            "stderr": "",
+            "stdout": "Received authenticated file receipt. Operation ID 9e8ef2a9f6bc59f4083a47da581119c3. Logical bytes 25165841. Durable bytes 25165841. Resumed from 8388608. Encoded bytes 139914. SHA-256 b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d\n",
+            "system_cpu_seconds": 0.053257,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.17160799999999998
+          }
+        }
+      ],
+      "basis": true,
+      "direction": "rust-to-python",
+      "errors": [],
+      "final_checkpoint": {
+        "offset": 25165841,
+        "operation_id": "9e8ef2a9f6bc59f4083a47da581119c3",
+        "phase": 2,
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d"
+      },
+      "fixture": {
+        "logical_bytes_by_recipe": {
+          "basis": 196608,
+          "raw": 196625,
+          "repeat": 196608,
+          "zero": 24576000
+        },
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d",
+        "size": 25165841
+      },
+      "interrupted_checkpoint": {
+        "offset": 8388608,
+        "operation_id": "9e8ef2a9f6bc59f4083a47da581119c3",
+        "phase": 1,
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d"
+      },
+      "ip_protocol": null,
+      "ipv6": false,
+      "literal": false,
+      "mode": "mixed",
+      "passed": true,
+      "size": 25165841
+    },
+    {
+      "attempts": [
+        {
+          "interrupted": false,
+          "receiver": {
+            "elapsed_seconds": 3.4635441800000137,
+            "endpoint_elapsed_seconds": 3.4034320519999994,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 24260,
+            "stderr": "",
+            "stdout": "Listening on 127.0.0.1 (raw IPv4 protocol 253)\nAccepted file. Operation ID bc570922b350dcff179bac1ad814f111. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.011824,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.091637
+          },
+          "sender": {
+            "elapsed_seconds": 3.417976020999987,
+            "endpoint_elapsed_seconds": 3.3681089270000086,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 52392,
+            "stderr": "",
+            "stdout": "Received authenticated file receipt. Operation ID bc570922b350dcff179bac1ad814f111. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.028406999999999998,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.11058599999999999
+          }
+        }
+      ],
+      "basis": false,
+      "direction": "python-to-rust",
+      "errors": [],
+      "final_checkpoint": {
+        "offset": 8388625,
+        "operation_id": "bc570922b350dcff179bac1ad814f111",
+        "phase": 2,
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4"
+      },
+      "fixture": {
+        "logical_bytes_by_recipe": {
+          "basis": 0,
+          "raw": 131089,
+          "repeat": 65536,
+          "zero": 8192000
+        },
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+        "size": 8388625
+      },
+      "ip_protocol": 253,
+      "ipv6": false,
+      "literal": false,
+      "mode": "mixed",
+      "passed": true,
+      "size": 8388625
+    },
+    {
+      "attempts": [
+        {
+          "interrupted": false,
+          "receiver": {
+            "elapsed_seconds": 3.6103525649999995,
+            "endpoint_elapsed_seconds": 3.561212355000009,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 42852,
+            "stderr": "",
+            "stdout": "Listening on 127.0.0.1 (raw IPv4 protocol 253)\nAccepted file. Operation ID 5742545dcf721b3359def40cdccfafb3. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.022992,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.083608
+          },
+          "sender": {
+            "elapsed_seconds": 3.5094124709999903,
+            "endpoint_elapsed_seconds": 3.4584435589999885,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 24272,
+            "stderr": "",
+            "stdout": "Received authenticated file receipt. Operation ID 5742545dcf721b3359def40cdccfafb3. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.010994,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.12094099999999999
+          }
+        }
+      ],
+      "basis": false,
+      "direction": "rust-to-python",
+      "errors": [],
+      "final_checkpoint": {
+        "offset": 8388625,
+        "operation_id": "5742545dcf721b3359def40cdccfafb3",
+        "phase": 2,
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4"
+      },
+      "fixture": {
+        "logical_bytes_by_recipe": {
+          "basis": 0,
+          "raw": 131089,
+          "repeat": 65536,
+          "zero": 8192000
+        },
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+        "size": 8388625
+      },
+      "ip_protocol": 253,
+      "ipv6": false,
+      "literal": false,
+      "mode": "mixed",
+      "passed": true,
+      "size": 8388625
+    },
+    {
+      "attempts": [
+        {
+          "interrupted": false,
+          "receiver": {
+            "elapsed_seconds": 3.4287762529999952,
+            "endpoint_elapsed_seconds": 3.367274125999984,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 24276,
+            "stderr": "",
+            "stdout": "Listening on 127.0.0.1 (raw IPv4 protocol 254)\nAccepted file. Operation ID 5788b52e1cd7d6c76f02d8a1465c6c98. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.013748999999999999,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.066784
+          },
+          "sender": {
+            "elapsed_seconds": 3.3812796969999965,
+            "endpoint_elapsed_seconds": 3.3309597829999973,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 52388,
+            "stderr": "",
+            "stdout": "Received authenticated file receipt. Operation ID 5788b52e1cd7d6c76f02d8a1465c6c98. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.017456,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.112952
+          }
+        }
+      ],
+      "basis": false,
+      "direction": "python-to-rust",
+      "errors": [],
+      "final_checkpoint": {
+        "offset": 8388625,
+        "operation_id": "5788b52e1cd7d6c76f02d8a1465c6c98",
+        "phase": 2,
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4"
+      },
+      "fixture": {
+        "logical_bytes_by_recipe": {
+          "basis": 0,
+          "raw": 131089,
+          "repeat": 65536,
+          "zero": 8192000
+        },
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+        "size": 8388625
+      },
+      "ip_protocol": 254,
+      "ipv6": false,
+      "literal": false,
+      "mode": "mixed",
+      "passed": true,
+      "size": 8388625
+    },
+    {
+      "attempts": [
+        {
+          "interrupted": false,
+          "receiver": {
+            "elapsed_seconds": 3.517379656000003,
+            "endpoint_elapsed_seconds": 3.46868109899998,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 42700,
+            "stderr": "",
+            "stdout": "Listening on 127.0.0.1 (raw IPv4 protocol 254)\nAccepted file. Operation ID 49c0b8d6204704e553285a9d041999a5. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.026262999999999998,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.074587
+          },
+          "sender": {
+            "elapsed_seconds": 3.4179327109999917,
+            "endpoint_elapsed_seconds": 3.3667935180000086,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 24216,
+            "stderr": "",
+            "stdout": "Received authenticated file receipt. Operation ID 49c0b8d6204704e553285a9d041999a5. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.008138,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.104779
+          }
+        }
+      ],
+      "basis": false,
+      "direction": "rust-to-python",
+      "errors": [],
+      "final_checkpoint": {
+        "offset": 8388625,
+        "operation_id": "49c0b8d6204704e553285a9d041999a5",
+        "phase": 2,
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4"
+      },
+      "fixture": {
+        "logical_bytes_by_recipe": {
+          "basis": 0,
+          "raw": 131089,
+          "repeat": 65536,
+          "zero": 8192000
+        },
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+        "size": 8388625
+      },
+      "ip_protocol": 254,
+      "ipv6": false,
+      "literal": false,
+      "mode": "mixed",
+      "passed": true,
+      "size": 8388625
+    },
+    {
+      "attempts": [
+        {
+          "interrupted": false,
+          "receiver": {
+            "elapsed_seconds": 3.442711901999985,
+            "endpoint_elapsed_seconds": 3.379791136000023,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 24172,
+            "stderr": "",
+            "stdout": "Listening on ::1 (raw IPv6 protocol 253)\nAccepted file. Operation ID 7d2c1c855e7026d60d6ad6a711a00506. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.011205999999999999,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.069273
+          },
+          "sender": {
+            "elapsed_seconds": 3.397106476999994,
+            "endpoint_elapsed_seconds": 3.346749036999995,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 52568,
+            "stderr": "",
+            "stdout": "Received authenticated file receipt. Operation ID 7d2c1c855e7026d60d6ad6a711a00506. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.027843,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.11549699999999999
+          }
+        }
+      ],
+      "basis": false,
+      "direction": "python-to-rust",
+      "errors": [],
+      "final_checkpoint": {
+        "offset": 8388625,
+        "operation_id": "7d2c1c855e7026d60d6ad6a711a00506",
+        "phase": 2,
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4"
+      },
+      "fixture": {
+        "logical_bytes_by_recipe": {
+          "basis": 0,
+          "raw": 131089,
+          "repeat": 65536,
+          "zero": 8192000
+        },
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+        "size": 8388625
+      },
+      "ip_protocol": 253,
+      "ipv6": true,
+      "literal": false,
+      "mode": "mixed",
+      "passed": true,
+      "size": 8388625
+    },
+    {
+      "attempts": [
+        {
+          "interrupted": false,
+          "receiver": {
+            "elapsed_seconds": 3.591103920999984,
+            "endpoint_elapsed_seconds": 3.5398307629999977,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 42820,
+            "stderr": "",
+            "stdout": "Listening on ::1 (raw IPv6 protocol 253)\nAccepted file. Operation ID 2783f0c40da5e47b3cba830966453907. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.025495999999999998,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.091199
+          },
+          "sender": {
+            "elapsed_seconds": 3.486684421999996,
+            "endpoint_elapsed_seconds": 3.4327704929999925,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 24296,
+            "stderr": "",
+            "stdout": "Received authenticated file receipt. Operation ID 2783f0c40da5e47b3cba830966453907. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.010941,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.08255799999999999
+          }
+        }
+      ],
+      "basis": false,
+      "direction": "rust-to-python",
+      "errors": [],
+      "final_checkpoint": {
+        "offset": 8388625,
+        "operation_id": "2783f0c40da5e47b3cba830966453907",
+        "phase": 2,
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4"
+      },
+      "fixture": {
+        "logical_bytes_by_recipe": {
+          "basis": 0,
+          "raw": 131089,
+          "repeat": 65536,
+          "zero": 8192000
+        },
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+        "size": 8388625
+      },
+      "ip_protocol": 253,
+      "ipv6": true,
+      "literal": false,
+      "mode": "mixed",
+      "passed": true,
+      "size": 8388625
+    },
+    {
+      "attempts": [
+        {
+          "interrupted": false,
+          "receiver": {
+            "elapsed_seconds": 3.4497103719999984,
+            "endpoint_elapsed_seconds": 3.387448059999997,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 24148,
+            "stderr": "",
+            "stdout": "Listening on ::1 (raw IPv6 protocol 254)\nAccepted file. Operation ID 7fabed4aada3e797b332a1ed6b011be4. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.014364,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.075651
+          },
+          "sender": {
+            "elapsed_seconds": 3.4043019629999947,
+            "endpoint_elapsed_seconds": 3.3550885569999878,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 52596,
+            "stderr": "",
+            "stdout": "Received authenticated file receipt. Operation ID 7fabed4aada3e797b332a1ed6b011be4. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.02161,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.114926
+          }
+        }
+      ],
+      "basis": false,
+      "direction": "python-to-rust",
+      "errors": [],
+      "final_checkpoint": {
+        "offset": 8388625,
+        "operation_id": "7fabed4aada3e797b332a1ed6b011be4",
+        "phase": 2,
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4"
+      },
+      "fixture": {
+        "logical_bytes_by_recipe": {
+          "basis": 0,
+          "raw": 131089,
+          "repeat": 65536,
+          "zero": 8192000
+        },
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+        "size": 8388625
+      },
+      "ip_protocol": 254,
+      "ipv6": true,
+      "literal": false,
+      "mode": "mixed",
+      "passed": true,
+      "size": 8388625
+    },
+    {
+      "attempts": [
+        {
+          "interrupted": false,
+          "receiver": {
+            "elapsed_seconds": 3.583329863000017,
+            "endpoint_elapsed_seconds": 3.534479162999986,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 42688,
+            "stderr": "",
+            "stdout": "Listening on ::1 (raw IPv6 protocol 254)\nAccepted file. Operation ID 75cfb1bd3c8f7b9579f43270ad24e79d. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.023594,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.085797
+          },
+          "sender": {
+            "elapsed_seconds": 3.4831459840000036,
+            "endpoint_elapsed_seconds": 3.4318642409999995,
+            "exit": 0,
+            "monitor_exit": 0,
+            "peak_rss_kib": 24236,
+            "stderr": "",
+            "stdout": "Received authenticated file receipt. Operation ID 75cfb1bd3c8f7b9579f43270ad24e79d. Logical bytes 8388625. Durable bytes 8388625. Resumed from 0. Encoded bytes 135574. SHA-256 de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4\n",
+            "system_cpu_seconds": 0.009248,
+            "termination_reason": null,
+            "user_cpu_seconds": 0.089403
+          }
+        }
+      ],
+      "basis": false,
+      "direction": "rust-to-python",
+      "errors": [],
+      "final_checkpoint": {
+        "offset": 8388625,
+        "operation_id": "75cfb1bd3c8f7b9579f43270ad24e79d",
+        "phase": 2,
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4"
+      },
+      "fixture": {
+        "logical_bytes_by_recipe": {
+          "basis": 0,
+          "raw": 131089,
+          "repeat": 65536,
+          "zero": 8192000
+        },
+        "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+        "size": 8388625
+      },
+      "ip_protocol": 254,
+      "ipv6": true,
+      "literal": false,
+      "mode": "mixed",
+      "passed": true,
+      "size": 8388625
+    }
+  ],
+  "scope_notes": [
+    "The final follow-up edits only documentation and this evidence. The hosted source is the implementation_commit above.",
+    "Native transfers are actual privileged Linux loopback tests. They do not establish traversal of arbitrary Internet NATs or firewalls.",
+    "The local 128 MiB + 17 fresh-data trials are recorded separately in v5-file-large-fresh.json; these hosted file trials use the mixed-data sizes recorded here.",
+    "No actual transfer above 4 GiB or at the 1 TiB default quota was run. Fixtures above 4 GiB validate encoding and integer width only.",
+    "Durations are correctness-test observations, not controlled speed benchmarks.",
+    "No Daybreak scan or new fuzz campaign was launched. The optional fuzz job was skipped, not passed.",
+    "This is implementation validation and finite review, not an independent external security audit or proof of absence of defects."
+  ]
+}
