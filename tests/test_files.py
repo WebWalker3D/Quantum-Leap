@@ -245,6 +245,30 @@ class SafeFiles(TestCase):
             files.write_new(self.output, b"uncommitted")
         self.assertEqual(self.output.read_bytes(), b"other writer")
 
+    def test_directory_sync_failure_reports_uncertainty_and_preserves_visible_file(self):
+        sync = os.fsync
+        calls = []
+
+        def fail_parent(fd):
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode):
+                calls.append("file")
+                self.assertFalse(self.output.exists())
+                return sync(fd)
+            self.assertEqual(info.st_ino, self.directory.stat().st_ino)
+            self.assertEqual(self.output.read_bytes(), b"visible")
+            calls.append("directory")
+            raise OSError(errno.EIO, "injected directory sync failure")
+
+        with patch.object(os, "fsync", side_effect=fail_parent):
+            with self.assertRaisesRegex(OSError, "publication visible; durability unconfirmed"):
+                files.write_new(self.output, b"visible")
+        self.assertEqual(calls, ["file", "directory"])
+        self.assertEqual(list(self.directory.iterdir()), [self.output])
+        with self.assertRaises(FileExistsError):
+            files.write_new(self.output, b"second")
+        self.assertEqual(self.output.read_bytes(), b"visible")
+
     def test_cleanup_failure_after_commit_preserves_acceptance(self):
         with patch.object(os, "unlink", side_effect=OSError(errno.EIO, "injected")):
             files.write_new(self.output, b"accepted")
@@ -258,8 +282,11 @@ class SafeFiles(TestCase):
 
         def move_parent(fd):
             sync(fd)
-            old.rename(moved)
-            old.mkdir()
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                self.assertEqual(os.fstat(fd).st_ino, moved.stat().st_ino)
+            else:
+                old.rename(moved)
+                old.mkdir()
 
         with patch.object(os, "fsync", side_effect=move_parent):
             files.write_new(old / "result", b"complete")

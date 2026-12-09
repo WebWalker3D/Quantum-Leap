@@ -21,7 +21,7 @@ use std::io;
 
 pub const MAX: usize = 1200;
 pub const HEADER: usize = 23;
-pub const PIECE: usize = 1100;
+pub const PIECE: usize = 400;
 pub const CLIENT_SIZE: usize = 1289;
 pub const AUTH_SIZE: usize = 3373;
 pub const SERVER_SIZE: usize = 4477;
@@ -32,10 +32,58 @@ pub const INIT: u8 = 3;
 pub const SERVER: u8 = 4;
 pub const AUTH: u8 = 5;
 pub const RECORD: u8 = 6;
+pub const BUNDLE: u8 = 7;
+pub const MAX_CHILD: usize = HEADER + 8 + 16 + 25 + PIECE;
+pub(crate) const BUNDLE_OVERHEAD: usize = HEADER + 1 + 2 + 2;
+
+pub(crate) fn bundle(sid: &Sid, first: &[u8], second: &[u8]) -> Vec<u8> {
+    [
+        header(BUNDLE, sid).as_slice(),
+        &[2],
+        &(first.len() as u16).to_be_bytes(),
+        first,
+        &(second.len() as u16).to_be_bytes(),
+        second,
+    ]
+    .concat()
+}
+
+/// Validate both complete members before returning either one for authentication.
+pub fn bundle_members<'a>(sid: &Sid, body: &'a [u8]) -> io::Result<[&'a [u8]; 2]> {
+    let Some((&2, mut rest)) = body.split_first() else {
+        return Err(invalid("invalid bundle count"));
+    };
+    let mut members = [&[][..]; 2];
+    let mut last = None;
+    for member in &mut members {
+        let (prefix, tail) = rest
+            .split_at_checked(2)
+            .ok_or_else(|| invalid("missing child length"))?;
+        let len = u16::from_be_bytes(prefix.try_into().unwrap()) as usize;
+        if !(HEADER + 8 + 16..=MAX_CHILD).contains(&len) {
+            return Err(invalid("invalid child length"));
+        }
+        let (child, tail) = tail
+            .split_at_checked(len)
+            .ok_or_else(|| invalid("truncated child"))?;
+        let (kind, child_sid, payload) = parse(child)?;
+        let seq = u64::from_be_bytes(payload[..8].try_into().unwrap());
+        if kind != RECORD || &child_sid != sid || last.is_some_and(|p| seq <= p) {
+            return Err(invalid("invalid bundle member"));
+        }
+        *member = child;
+        last = Some(seq);
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(invalid("trailing bundle bytes"));
+    }
+    Ok(members)
+}
 
 pub(crate) fn header(kind: u8, sid: &Sid) -> [u8; HEADER] {
     let mut h = [0; HEADER];
-    h[..6].copy_from_slice(b"QLP3\x03\x01");
+    h[..6].copy_from_slice(b"QLP4\x04\x01");
     h[6] = kind;
     h[7..].copy_from_slice(sid);
     h
@@ -47,10 +95,10 @@ pub(crate) fn packet(kind: u8, sid: &Sid, body: &[u8]) -> Vec<u8> {
 
 pub fn parse(data: &[u8]) -> io::Result<(u8, Sid, &[u8])> {
     if !(HEADER..=MAX).contains(&data.len())
-        || &data[..6] != b"QLP3\x03\x01"
-        || !(PROBE..=RECORD).contains(&data[6])
+        || &data[..6] != b"QLP4\x04\x01"
+        || !(PROBE..=BUNDLE).contains(&data[6])
     {
-        return Err(invalid("unknown or oversized QLP3 packet"));
+        return Err(invalid("unknown or oversized QLP4 packet"));
     }
     Ok((
         data[6],
@@ -101,7 +149,7 @@ impl Flight {
 pub struct Collector {
     flight: Flight,
     buffer: Vec<u8>,
-    mask: u8,
+    mask: u16,
 }
 
 impl Collector {
@@ -152,6 +200,49 @@ mod tests {
             assert!(c.add(&[255]).is_err());
         }
         assert!(parse(&packet(RECORD, &[0; 16], &[0; MAX])).is_err());
+    }
+
+    #[test]
+    fn exact_bundle_framing_precedes_member_processing() {
+        let sid = [9; 16];
+        let record = |n: u64| {
+            packet(
+                RECORD,
+                &sid,
+                &[n.to_be_bytes().as_slice(), &[0; 441]].concat(),
+            )
+        };
+        let first = record(51);
+        let second = record(52);
+        let good = bundle(&sid, &first, &second);
+        assert_eq!(good.len(), 972);
+        assert_eq!(
+            bundle_members(&sid, parse(&good).unwrap().2).unwrap(),
+            [first.as_slice(), second.as_slice()]
+        );
+        for pos in [
+            HEADER,
+            HEADER + 1,
+            HEADER + 2,
+            HEADER + 3 + 6,
+            HEADER + 3 + 7,
+            HEADER + 3 + 472,
+            HEADER + 3 + 472 + 1,
+        ] {
+            let mut bad = good.clone();
+            bad[pos] ^= 1;
+            assert!(bundle_members(&sid, parse(&bad).unwrap().2).is_err());
+        }
+        for bad in [
+            bundle(&sid, &second, &first),
+            bundle(&sid, &first, &first),
+            bundle(&sid, &good, &second),
+            good[..good.len() - 1].to_vec(),
+            [good.as_slice(), &[0]].concat(),
+        ] {
+            assert!(bundle_members(&sid, &bad[HEADER..]).is_err());
+        }
+        assert!(parse(b"QLP3\x03\x01\x01old-profile-header").is_err());
     }
 
     #[test]

@@ -18,15 +18,28 @@
 
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use quantum_leap::wire::{Collector, Flight, HEADER, MAX, PIECE, parse};
+use quantum_leap::wire::{
+    BUNDLE, Collector, Flight, HEADER, MAX, MAX_CHILD, PIECE, RECORD, bundle_members, parse,
+};
 
 fuzz_target!(|data: &[u8]| {
     if let Ok((kind, sid, body)) = parse(data) {
         assert!((HEADER..=MAX).contains(&data.len()));
-        assert_eq!(&data[..6], b"QLP3\x03\x01");
+        assert_eq!(&data[..6], b"QLP4\x04\x01");
         assert_eq!(data[6], kind);
         assert_eq!(data[7..HEADER], sid);
         assert_eq!(body, &data[HEADER..]);
+        if kind == BUNDLE
+            && let Ok([a, b]) = bundle_members(&sid, body)
+        {
+            assert_eq!(a.len() + b.len() + HEADER + 5, data.len());
+            for child in [a, b] {
+                assert!(child.len() <= MAX_CHILD);
+                let (kind, child_sid, _) = parse(child).unwrap();
+                assert_eq!((kind, child_sid), (RECORD, sid));
+            }
+            assert!(a[HEADER..HEADER + 8] < b[HEADER..HEADER + 8]);
+        }
     }
     for shape in [Flight::Init, Flight::Server, Flight::Auth] {
         let mut collector = Collector::new(shape);

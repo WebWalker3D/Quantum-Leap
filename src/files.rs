@@ -168,6 +168,15 @@ mod posix {
         mode: u32,
         write: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<()> {
+        publish_with_sync(path, mode, write, |parent| Ok(rustix::fs::fsync(parent)?))
+    }
+
+    fn publish_with_sync(
+        path: &Path,
+        mode: u32,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+        sync_parent: impl FnOnce(&OwnedFd) -> io::Result<()>,
+    ) -> io::Result<()> {
         if !matches!(mode, 0o600 | 0o644) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -209,9 +218,14 @@ mod posix {
             write(&mut file)?;
             file.sync_all()?;
         }
-        // Successful linkat is the commit point. Drop ignores cleanup errors.
+        // Once visible, the destination must survive every later error.
         linkat(&stage.dir, "data", &parent, leaf, AtFlags::empty())?;
-        Ok(())
+        sync_parent(&parent).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("publication visible; durability unconfirmed: {e}"),
+            )
+        })
     }
     #[cfg(all(test, target_os = "linux"))]
     mod tests {
@@ -430,6 +444,33 @@ mod posix {
             assert_eq!(collision.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
             assert_eq!(fs::read(dest).unwrap(), b"other writer");
             assert_eq!(dir.entries(), 1);
+        }
+
+        #[test]
+        fn parent_sync_error_preserves_visible_publication() {
+            let dir = Temp::new();
+            let dest = dir.0.join("out");
+            let err = publish_with_sync(
+                &dest,
+                0o600,
+                |file| file.write_all(b"visible"),
+                |parent| {
+                    assert_eq!(fstat(parent)?.st_ino, fs::metadata(&dir.0)?.ino());
+                    assert_eq!(fs::read(&dest)?, b"visible");
+                    Err(io::Error::other("injected directory sync error"))
+                },
+            )
+            .unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("publication visible; durability unconfirmed")
+            );
+            assert_eq!(dir.entries(), 1);
+            assert_eq!(
+                write_new(&dest, b"second", 0o600).unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(fs::read(&dest).unwrap(), b"visible");
         }
 
         #[test]

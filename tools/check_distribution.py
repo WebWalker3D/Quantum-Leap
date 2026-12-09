@@ -59,7 +59,7 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     expected_version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
-    with tempfile.TemporaryDirectory(prefix="qlp3-distribution-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="qlp4-distribution-") as tmp:
         base = Path(tmp)
         source, artifacts, unpacked, installed, outside = (base / name for name in
             ("source", "artifacts", "unpacked", "installed", "outside"))
@@ -74,7 +74,9 @@ def main():
             archive.extractall(unpacked, filter="data")
         distribution, = unpacked.iterdir()
         suite = compare_test_inventory(root, distribution)
-        for required in ("tools/check_vectors.py", "tools/fault_matrix.py", "docs/vectors/qlp3.txt"):
+        for required in ("tools/check_vectors.py", "tools/fault_matrix.py", "tools/interop.py",
+                         "tools/network_benchmark.py", "docs/PROTOCOL_V3.md", "docs/PROTOCOL_V4.md",
+                         "docs/vectors/qlp4.txt", "docs/vectors/object4.bin"):
             if not (distribution / required).is_file():
                 raise RuntimeError(f"sdist omitted required verification artifact: {required}")
         build_wheel = "import setuptools.build_meta as b,sys; b.build_wheel(sys.argv[1])"

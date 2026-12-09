@@ -62,7 +62,7 @@ class RelayEvidence(unittest.TestCase):
         for kind in range(1, last + 1):
             direction, prefix, lengths = relay_tool.FLIGHTS[kind]
             for index, length in enumerate(lengths):
-                header = b"QLP3\x03\x01" + bytes([kind]) + bytes(16)
+                header = b"QLP4\x04\x01" + bytes([kind]) + bytes(16)
                 body = bytes(prefix) + (bytes([index]) if kind >= 3 else b"") + bytes(length)
                 self.relay.record_forwarded(direction, header + body, False)
 

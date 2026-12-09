@@ -1,10 +1,10 @@
-# Quantum Leap v3 security model
+# Quantum Leap V4 security model
 
-Quantum Leap is experimental. Its primitives are standardized, but QLP3's
+Quantum Leap is experimental. Its primitives are standardized, but QLP4's
 composition, state machines and implementations are new. Internal review,
 regression tests and short fuzz campaigns are not an independent external audit
 or proof that every vulnerability has been found. The exact implemented profile
-is in [PROTOCOL_V3.md](docs/PROTOCOL_V3.md); actual evidence belongs in
+is in [PROTOCOL_V4.md](docs/PROTOCOL_V4.md); actual evidence belongs in
 [VALIDATION.md](docs/VALIDATION.md).
 
 ## Threat and trust boundary
@@ -74,9 +74,9 @@ boundary against malicious code already in the interpreter, arbitrary memory
 writes, VM snapshots or complete state cloning.
 
 Every direction has its own update root and global sequence. The sequence never
-resets across epochs; an epoch permits 1024 fresh records and the whole direction
+resets across epochs; an epoch permits 4096 fresh records and the whole direction
 permits at most 2^20. Authentication precedes receive epoch/replay-state commit.
-A 64-position replay bitmap permits unseen delayed records. The current or
+A 2048-position replay bitmap permits unseen delayed records. The current or
 immediately following epoch may be tried, with previous AES material retained
 only while that epoch intersects the bitmap. The previous update root is not
 retained. A lifetime cap of
@@ -90,6 +90,52 @@ confined to the current derived AES key does not directly disclose the update
 root. Compromise of that root or the endpoint still exposes future epochs. Fresh
 KEM entropy requires a new authenticated session; automatic symmetric rotation
 alone cannot heal a compromise.
+
+## Larger windows, bundles and resource bounds
+
+Receiver credit is separate from network congestion state. V4 permits at most
+2048 positions from the earliest missing cell, with configurable receive credit
+from 1 to 2048. One byte-based congestion controller and pacer charge every new
+physical datagram and repair, including bundle framing. More credit does not
+permit bypassing congestion control. Two records sharing a datagram count as one
+physical transmission for fast-loss evidence.
+
+A bundled record authenticates and passes complete DATA identity, extent,
+sequence and credit validation before replay or epoch state commits. An invalid
+but authenticated future cell therefore cannot evict a still-eligible old cell
+while its sibling continues. The 2048-position replay window and 4096-record key
+epoch are coupled to this transport geometry. Additional channels, probes or
+sequence-consuming controls need a new analysis of these bounds.
+
+The encoded message cap is 65 MiB. Object decoding has a separate 64 MiB logical
+cap and at most 1024 descriptors. These caps prevent unbounded expansion but do
+not mean total process RSS is capped at either number: input, output, recipes,
+record caches, providers and runtime allocations may coexist. A reachable peer
+can still occupy the allowed memory and exhaust finite work budgets.
+
+## Object recipes and local basis trust
+
+The reserved `quantum-leap/object/v4` service installs object validation before
+application acceptance. Ordinary message APIs reject this service. Every shard,
+the exact basis snapshot when used, and the complete reconstructed object's
+SHA-256 are checked before publication. The transport receipt commits to the
+whole encoded pack. The sender reports the logical digest only after validating
+that receipt. These unkeyed content hashes are authenticated inside the encrypted
+protocol; they are not a substitute for peer authentication.
+
+The peer cannot request arbitrary receiver paths or list a basis inventory. The
+operator explicitly supplies one local bounded basis snapshot to that receiver.
+Allowing that basis gives the authenticated peer a content-equality oracle and
+permission to reconstruct matching pieces into the selected output. Treat basis
+selection as an application authorization decision, not merely a speed option.
+
+ZERO/BASIS/REPEAT recipes expose representation-dependent size. A network observer
+can infer relationships from length and timing even though recipe contents are
+encrypted. Literal mode removes those recipe savings, but still exposes ordinary
+length and timing. Do not use adaptive representation to combine secret material
+and attacker-chosen content. Fixed-grid basis reuse does not promise efficiency
+for shifted inserts. An operation ID identifies a submission only: there is no
+persistent deduplication table, partial-transfer resume or automatic safe retry.
 
 ## Ephemeral secrets and providers
 
@@ -126,12 +172,16 @@ write deadlines; network deadlines do not preempt an arbitrary blocking callback
 or every possible kernel/storage stall. Fresh client retries are permitted only
 before any DATA send attempt, under the original overall deadline.
 
-Raw protocol253/254 and UDP each require an allowed path. No router firmware
+Raw protocol 253/254 and UDP each require an allowed path. No router firmware
 change is needed for an already-forwardable IP packet, but the protocol cannot
 compel a firewall/NAT to forward it. Native sockets require local capability.
 The clear outer routing header cannot be encrypted away while expecting unchanged
-routers to route it. Fixed framing assumes the path can carry a 1200-byte QLP3
-payload; no automatic PMTU recovery is implemented.
+routers to route it. V4 supports IPv4 and IPv6 with separate authenticated carrier IDs. Linux sends
+disable outgoing fragmentation. Full standalone DATA is 472 QLP bytes; optional
+972-byte bundles are abandoned after an oversize error or a bundled-record RTO.
+Repairs reuse the exact sealed inner records. This is smaller-datagram recovery,
+not validated PMTU discovery or an assurance that every path carries the base
+records. Incoming kernel fragment reassembly remains outside application bounds.
 
 ## Delivery and local files
 
@@ -151,8 +201,11 @@ A trusted local hard-link-capable filesystem with unambiguous operation results
 is required. NFS can report an RPC error even after link creation; such remote
 or uncertain filesystem outcomes are outside the guarantee, and are not all
 automatically detected. Rust also cannot report a destructor-only close error
-after fsync. Data is synced, but directory-entry
-durability after power loss is not promised. Two-path key creation preserves an
+after fsync. After publishing the no-replace link, V4 also syncs the destination directory
+before reporting callback success. A post-link sync error preserves the visible
+file, reports `publication visible; durability unconfirmed`, and issues no
+acceptance receipt. Success still depends on local filesystem/device sync
+semantics; it is not a hardware guarantee. Two-path key creation preserves an
 already published seed on public-file failure; use `export-public` to recover.
 
 Parent descriptors are anchored. The destination parent must be owned by the
@@ -184,7 +237,8 @@ traffic to a live path can still force failure or expend the finite budgets.
 
 ## Evidence and disclosure
 
-[The V2 audit reports](docs/audits/V3_REMEDIATION.md) distinguish remote
+[The V4 disposition](docs/audits/V4_REMEDIATION.md) and
+[historical V3 audit](docs/audits/V3_REMEDIATION.md) distinguish remote
 availability problems, low-level API misuse hazards, local filesystem races,
 privacy limitations and documented transport constraints. No reviewed finding
 established a break of ML-KEM/ML-DSA or an unauthenticated plaintext-delivery bypass.

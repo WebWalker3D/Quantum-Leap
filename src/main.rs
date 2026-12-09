@@ -20,16 +20,16 @@
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use quantum_leap::{
-    carrier::{Carrier, deadline},
+    carrier::{Carrier, deadline, usable_ip},
     crypto,
     files::{read_pin, read_regular, validate_output_path, write_new},
     message::MAX_MESSAGE,
-    transport,
+    object, transport,
 };
 use std::{
     fs,
     io::{self, Write},
-    net::{Ipv4Addr, SocketAddrV4},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
 };
 use zeroize::Zeroizing;
@@ -37,7 +37,7 @@ use zeroize::Zeroizing;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Experimental mutually authenticated IPv4 file transfer"
+    about = "Experimental mutually authenticated file and object transfer over IPv4 or IPv6"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -61,27 +61,63 @@ enum Command {
     Demo {
         #[command(flatten)]
         medium: Medium,
+        #[arg(long)]
+        ipv6: bool,
         #[arg(long, default_value = crypto::DEFAULT_SERVICE, value_parser = service_label)]
         service: String,
     },
     Send {
         #[command(flatten)]
-        common: Common,
-        #[arg(long)]
-        host: Ipv4Addr,
-        #[arg(long)]
-        local_ip: Option<Ipv4Addr>,
-        #[arg(long)]
-        input: PathBuf,
+        args: Sender,
+        #[arg(long, default_value = crypto::DEFAULT_SERVICE, value_parser = service_label)]
+        service: String,
     },
     Receive {
         #[command(flatten)]
-        common: Common,
-        #[arg(long, default_value = "127.0.0.1")]
-        bind: Ipv4Addr,
-        #[arg(long)]
-        output: PathBuf,
+        args: Receiver,
+        #[arg(long, default_value = crypto::DEFAULT_SERVICE, value_parser = service_label)]
+        service: String,
     },
+    SendObject {
+        #[command(flatten)]
+        args: Sender,
+        #[arg(long)]
+        basis: Option<PathBuf>,
+        #[arg(long)]
+        literal: bool,
+        #[arg(long, value_parser = operation_id)]
+        operation_id: Option<[u8; 16]>,
+    },
+    ReceiveObject {
+        #[command(flatten)]
+        args: Receiver,
+        #[arg(long)]
+        basis: Option<PathBuf>,
+    },
+}
+
+#[derive(Args)]
+struct Sender {
+    #[command(flatten)]
+    common: Common,
+    #[arg(long)]
+    host: IpAddr,
+    #[arg(long)]
+    local_ip: Option<IpAddr>,
+    #[arg(long)]
+    input: PathBuf,
+}
+
+#[derive(Args)]
+struct Receiver {
+    #[command(flatten)]
+    common: Common,
+    #[arg(long, default_value = "127.0.0.1")]
+    bind: IpAddr,
+    #[arg(long)]
+    output: PathBuf,
+    #[arg(long, default_value_t = 2048, value_parser = clap::value_parser!(u16).range(1..=2048))]
+    credit: u16,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -108,8 +144,6 @@ struct Common {
     peer: PathBuf,
     #[arg(long, default_value_t = 600.0, value_parser = timeout_seconds)]
     timeout: f64,
-    #[arg(long, default_value = crypto::DEFAULT_SERVICE, value_parser = service_label)]
-    service: String,
 }
 
 fn error(msg: &'static str) -> io::Error {
@@ -124,6 +158,9 @@ fn usage(message: &'static str) -> ! {
 }
 
 fn service_label(value: &str) -> io::Result<String> {
+    if value == crypto::OBJECT_SERVICE {
+        return Err(error("reserved object service"));
+    }
     crypto::service_id(value)?;
     Ok(value.to_owned())
 }
@@ -136,11 +173,15 @@ fn timeout_seconds(value: &str) -> Result<f64, &'static str> {
     Ok(seconds)
 }
 
-fn check_ip(address: Ipv4Addr, allow_unspecified: bool) {
-    if !(1..224).contains(&address.octets()[0]) && !(allow_unspecified && address.is_unspecified())
-    {
-        usage("expected a usable IPv4 address");
+fn operation_id(value: &str) -> Result<[u8; 16], &'static str> {
+    if value.len() != 32 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("operation ID must be exactly 32 hexadecimal digits");
     }
+    let mut id = [0; 16];
+    for (i, out) in id.iter_mut().enumerate() {
+        *out = u8::from_str_radix(&value[2 * i..2 * i + 2], 16).unwrap();
+    }
+    Ok(id)
 }
 
 impl Medium {
@@ -155,8 +196,10 @@ impl Medium {
 }
 
 impl Common {
-    fn endpoint(&self, addr: Ipv4Addr, sender: bool) -> (SocketAddrV4, Option<u8>) {
-        check_ip(addr, false);
+    fn endpoint(&self, addr: IpAddr, sender: bool) -> (SocketAddr, Option<u8>) {
+        if !usable_ip(addr, false) {
+            usage("expected a usable IP address");
+        }
         let protocol = self.medium.protocol();
         let port = match (protocol, self.port) {
             (Some(_), None) => 0,
@@ -164,7 +207,7 @@ impl Common {
             (Some(_), Some(_)) => usage("--port cannot be used with --carrier raw-ip"),
             _ => usage("UDP requires --port, positive for a destination"),
         };
-        (SocketAddrV4::new(addr, port), protocol)
+        (SocketAddr::new(addr, port), protocol)
     }
     fn keys(&self) -> io::Result<(crypto::Identity, crypto::Pin)> {
         let seed = Zeroizing::new(read_regular(&self.identity, 32, true)?);
@@ -179,20 +222,24 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn demo(medium: Medium, service: &str) -> io::Result<()> {
+fn demo(medium: Medium, service: &str, ipv6: bool) -> io::Result<()> {
     let protocol = medium.protocol();
     let client = crypto::identity(crypto::generate_seed()?.as_ref())?;
     let server = crypto::identity(crypto::generate_seed()?.as_ref())?;
     let client_pin = crypto::pin(&crypto::public_key(&client))?;
     let server_pin = crypto::pin(&crypto::public_key(&server))?;
-    let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
-    let mut rx = Carrier::bind(local, protocol)?;
-    let sender_ip = if protocol.is_some() {
-        Ipv4Addr::new(127, 0, 0, 2)
+    let local = if ipv6 {
+        IpAddr::V6(Ipv6Addr::LOCALHOST)
     } else {
-        Ipv4Addr::LOCALHOST
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
     };
-    let mut tx = Carrier::bind(SocketAddrV4::new(sender_ip, 0), protocol)?;
+    let mut rx = Carrier::bind(SocketAddr::new(local, 0), protocol)?;
+    let sender_ip = if protocol.is_some() && !ipv6 {
+        Ipv4Addr::new(127, 0, 0, 2).into()
+    } else {
+        local
+    };
+    let mut tx = Carrier::bind(SocketAddr::new(sender_ip, 0), protocol)?;
     let dest = rx.local_addr()?;
     let end = deadline(10.)?;
     let mut message = vec![0; 4097];
@@ -231,12 +278,190 @@ fn demo(medium: Medium, service: &str) -> io::Result<()> {
         }
         let _ = writeln!(
             io::stdout().lock(),
-            "Verified {} bytes over IPv4 loopback. SHA-256 {}",
+            "Verified {} bytes over {} loopback. SHA-256 {}",
             message.len(),
+            if ipv6 { "IPv6" } else { "IPv4" },
             hex(&receipt)
         );
         Ok(())
     })
+}
+
+enum SendMode {
+    Message(String),
+    Object {
+        basis: Option<PathBuf>,
+        literal: bool,
+        id: [u8; 16],
+    },
+}
+
+fn snapshot(basis: &Option<PathBuf>) -> io::Result<Option<Vec<u8>>> {
+    basis
+        .as_ref()
+        .map(|path| read_regular(path, object::MAX_OBJECT, false))
+        .transpose()
+}
+
+fn send_file(args: Sender, mode: SendMode) -> io::Result<()> {
+    let (dest, protocol) = args.common.endpoint(args.host, true);
+    let local = if let Some(ip) = args.local_ip {
+        if protocol.is_none() {
+            usage("--local-ip requires raw-ip");
+        }
+        if ip.is_ipv6() != dest.is_ipv6() || !usable_ip(ip, true) {
+            usage("expected a usable local IP in the destination family");
+        }
+        ip
+    } else if dest.is_ipv6() {
+        Ipv6Addr::UNSPECIFIED.into()
+    } else {
+        Ipv4Addr::UNSPECIFIED.into()
+    };
+    let (me, peer) = args.common.keys()?;
+    let maximum = match mode {
+        SendMode::Message(_) => MAX_MESSAGE,
+        SendMode::Object { .. } => object::MAX_OBJECT,
+    };
+    let data = read_regular(&args.input, maximum, false)?;
+    let mut socket = Carrier::bind(SocketAddr::new(local, 0), protocol)?;
+    match mode {
+        SendMode::Message(service) => {
+            let receipt = transport::send_for_service(
+                &mut socket,
+                dest,
+                &me,
+                &peer,
+                &data,
+                &service,
+                deadline(args.common.timeout)?,
+            )?;
+            let _ = writeln!(
+                io::stdout().lock(),
+                "Received authenticated receipt. SHA-256 {}",
+                hex(&receipt)
+            );
+        }
+        SendMode::Object { basis, literal, id } => {
+            let basis = snapshot(&basis)?;
+            let receipt = object::send_object_with_receipt(
+                &mut socket,
+                dest,
+                &me,
+                &peer,
+                &data,
+                object::ObjectOptions {
+                    basis: basis.as_deref(),
+                    literal_only: literal,
+                    operation_id: id,
+                },
+                deadline(args.common.timeout)?,
+            )?;
+            let _ = writeln!(
+                io::stdout().lock(),
+                "Received authenticated receipt. Operation ID {}. Logical bytes {}. Encoded bytes {}. SHA-256 {}",
+                hex(&receipt.operation_id),
+                data.len(),
+                receipt.encoded_size,
+                hex(&receipt.digest)
+            );
+        }
+    }
+    Ok(())
+}
+
+enum ReceiveMode {
+    Message(String),
+    Object(Option<PathBuf>),
+}
+
+fn receive_file(args: Receiver, mode: ReceiveMode) -> io::Result<()> {
+    let (address, protocol) = args.common.endpoint(args.bind, false);
+    let (me, peer) = args.common.keys()?;
+    crypto::distinct(&me, &peer)?;
+    let output = args.output;
+    validate_output_path(&output)?;
+    match fs::symlink_metadata(&output) {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "output exists",
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let basis = match &mode {
+        ReceiveMode::Object(path) => snapshot(path)?,
+        _ => None,
+    };
+    let mut socket = Carrier::bind(address, protocol)?;
+    let end = deadline(args.common.timeout)?;
+    let version = if address.is_ipv6() { "IPv6" } else { "IPv4" };
+    let endpoint = match protocol {
+        Some(p) => format!("{} (raw {version} protocol {p})", args.bind),
+        None => socket.local_addr()?.to_string(),
+    };
+    writeln!(io::stdout().lock(), "Listening on {endpoint}")?;
+    io::stdout().flush()?;
+    let publish = |data: &[u8]| {
+        write_new(&output, data, 0o600).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                io::Error::new(
+                    e.kind(),
+                    format!("output publication conflict: {}: {e}", output.display()),
+                )
+            } else {
+                e
+            }
+        })
+    };
+    let credit = usize::from(args.credit);
+    match mode {
+        ReceiveMode::Message(service) => {
+            let digest = transport::receive_for_service_with_credit(
+                &mut socket,
+                &me,
+                &peer,
+                publish,
+                &service,
+                credit,
+                end,
+            )?;
+            let _ = writeln!(
+                io::stdout().lock(),
+                "Accepted message. SHA-256 {}",
+                hex(&digest)
+            );
+        }
+        ReceiveMode::Object(_) => {
+            let mut details = None;
+            let digest = object::receive_object(
+                &mut socket,
+                &me,
+                &peer,
+                basis.as_deref(),
+                |obj| {
+                    publish(&obj.data)?;
+                    details = Some((obj.operation_id, obj.data.len(), obj.encoded_size));
+                    Ok(())
+                },
+                credit,
+                end,
+            )?;
+            let (id, length, encoded) =
+                details.ok_or_else(|| error("missing publication metadata"))?;
+            let _ = writeln!(
+                io::stdout().lock(),
+                "Accepted object. Operation ID {}. Logical bytes {}. Encoded bytes {}. SHA-256 {}",
+                hex(&id),
+                length,
+                encoded,
+                hex(&digest)
+            );
+        }
+    }
+    Ok(())
 }
 
 fn run(command: Command) -> io::Result<()> {
@@ -266,91 +491,37 @@ fn run(command: Command) -> io::Result<()> {
                 0o644,
             )?;
         }
-        Command::Demo { medium, service } => return demo(medium, &service),
-        Command::Send {
-            common,
-            host,
-            local_ip,
-            input,
-        } => {
-            let (dest, protocol) = common.endpoint(host, true);
-            if let Some(local) = local_ip {
-                if protocol.is_none() {
-                    usage("--local-ip requires raw-ip");
-                }
-                check_ip(local, true);
-            }
-            let (me, peer) = common.keys()?;
-            let data = read_regular(&input, MAX_MESSAGE, false)?;
-            let mut socket = Carrier::bind(
-                SocketAddrV4::new(local_ip.unwrap_or(Ipv4Addr::UNSPECIFIED), 0),
-                protocol,
-            )?;
-            let receipt = transport::send_for_service(
-                &mut socket,
-                dest,
-                &me,
-                &peer,
-                &data,
-                &common.service,
-                deadline(common.timeout)?,
-            )?;
-            let _ = writeln!(
-                io::stdout().lock(),
-                "Received authenticated receipt. SHA-256 {}",
-                hex(&receipt)
-            );
+        Command::Demo {
+            medium,
+            service,
+            ipv6,
+        } => return demo(medium, &service, ipv6),
+        Command::Send { args, service } => return send_file(args, SendMode::Message(service)),
+        Command::Receive { args, service } => {
+            return receive_file(args, ReceiveMode::Message(service));
         }
-        Command::Receive {
-            common,
-            bind,
-            output,
+        Command::ReceiveObject { args, basis } => {
+            return receive_file(args, ReceiveMode::Object(basis));
+        }
+        Command::SendObject {
+            args,
+            basis,
+            literal,
+            operation_id,
         } => {
-            let (address, protocol) = common.endpoint(bind, false);
-            let (me, peer) = common.keys()?;
-            validate_output_path(&output)?;
-            match fs::symlink_metadata(&output) {
-                Ok(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        "output exists",
-                    ));
+            let id = match operation_id {
+                Some(id) => id,
+                None => {
+                    let mut id = [0; 16];
+                    getrandom::fill(&mut id).map_err(io::Error::other)?;
+                    id
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-            let mut socket = Carrier::bind(address, protocol)?;
-            let end = deadline(common.timeout)?;
-            let endpoint = match protocol {
-                Some(p) => format!("{bind} (raw IPv4 protocol {p})"),
-                None => socket.local_addr()?.to_string(),
             };
-            writeln!(io::stdout().lock(), "Listening on {endpoint}")?;
-            io::stdout().flush()?;
-            let receipt = transport::receive_for_service(
-                &mut socket,
-                &me,
-                &peer,
-                |data| {
-                    write_new(&output, data, 0o600).map_err(|e| {
-                        if e.kind() == io::ErrorKind::AlreadyExists {
-                            io::Error::new(
-                                e.kind(),
-                                format!("output publication conflict: {}: {e}", output.display()),
-                            )
-                        } else {
-                            e
-                        }
-                    })
-                },
-                &common.service,
-                end,
-            )?;
-            let _ = writeln!(
-                io::stdout().lock(),
-                "Accepted message. SHA-256 {}",
-                hex(&receipt)
-            );
+            let result = send_file(args, SendMode::Object { basis, literal, id });
+            if result.is_err() {
+                let _ = writeln!(io::stderr().lock(), "Operation ID {}", hex(&id));
+            }
+            return result;
         }
     }
     Ok(())

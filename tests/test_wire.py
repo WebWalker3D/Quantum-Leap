@@ -25,9 +25,9 @@ class WireTests(unittest.TestCase):
     def test_header_and_bounds(self):
         sid = bytes(range(16))
         packet = w.packet(w.PROBE, sid, bytes(40))
-        self.assertEqual(packet[:7], b"QLP3\x03\x01\x01")
+        self.assertEqual(packet[:7], b"QLP4\x04\x01\x01")
         self.assertEqual(w.parse(packet), (w.PROBE, sid, bytes(40)))
-        for bad in (packet[:22], b"QLP1" + packet[4:], b"QLP2\x02" + packet[5:], packet[:4] + b"\x01" + packet[5:],
+        for bad in (packet[:22], b"QLP3\x03" + packet[5:], b"QLP1" + packet[4:], b"QLP2\x02" + packet[5:], packet[:4] + b"\x01" + packet[5:],
                     packet[:5] + b"\x02" + packet[6:], packet[:6] + b"\xff" + packet[7:],
                     packet + bytes(1200)):
             with self.subTest(length=len(bad)), self.assertRaises(ValueError):
@@ -46,3 +46,29 @@ class WireTests(unittest.TestCase):
         for bad in (b'', b'\xff', parts[0][:-1], parts[-1] + b'!'):
             with self.assertRaises(ValueError):
                 w.Collector(w.INIT_SIZE).add(bad)
+
+    def test_exact_bundle_structure(self):
+        sid = bytes(16)
+        def child(seq, size=w.MAX_CELL, kind=w.RECORD, inner_sid=sid):
+            return w.packet(kind, inner_sid, seq.to_bytes(8, "big") + bytes(size - 31))
+        def pair(a, b):
+            return b"\x02" + len(a).to_bytes(2, "big") + a + len(b).to_bytes(2, "big") + b
+        a, b = child(1), child(2)
+        full = w.bundle(sid, a, b)
+        self.assertEqual(len(full), 972)
+        kind, outer, body = w.parse(full)
+        self.assertEqual((kind, outer), (w.BUNDLE, sid))
+        self.assertEqual(w.bundle_members(sid, body), (a, b))
+        for bad in (body + b"x", body[:-1], b"\x03" + body[1:], pair(b, a), pair(a, a),
+                    pair(a, child(2, 46)), pair(a, child(2, 473)), pair(a, child(2, kind=w.BUNDLE)),
+                    pair(a, child(2, inner_sid=bytes(range(16)))), b"\x02\xff\xff"):
+            with self.subTest(length=len(bad)), self.assertRaises(ValueError):
+                w.bundle_members(sid, bad)
+
+    def test_full_fragment_geometry(self):
+        for kind, size, count, overhead, largest in (
+                (w.INIT, w.INIT_SIZE, 4, bytes(40), 464),
+                (w.SERVER, w.SERVER_SIZE, 12, b"", 424), (w.AUTH, w.AUTH_SIZE, 9, b"", 424)):
+            parts = w.fragments(bytes(size))
+            self.assertEqual(len(parts), count)
+            self.assertEqual(max(len(w.packet(kind, bytes(16), overhead + p)) for p in parts), largest)

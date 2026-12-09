@@ -19,30 +19,59 @@
 use crate::{invalid, wire::PIECE};
 use std::io;
 
-pub const MAX_MESSAGE: usize = 8 * 1024 * 1024;
+pub const MAX_MESSAGE: usize = 65 * 1024 * 1024;
 pub const ESTABLISHED: u8 = 1;
 pub const DATA: u8 = 2;
 pub const ACK: u8 = 3;
 pub const RECEIPT: u8 = 4;
 pub const CLOSE: u8 = 5;
 
-pub(crate) const WINDOW: usize = u16::BITS as usize;
+pub(crate) const WINDOW: usize = 2048;
 
 pub(crate) fn chunks(total: usize) -> usize {
     total.div_ceil(PIECE).max(1)
 }
 
-#[derive(Default)]
+struct Extent {
+    id: [u8; 16],
+    start: usize,
+    total: usize,
+}
+
 pub struct Message {
     id: Option<[u8; 16]>,
     bytes: Vec<u8>,
     base: usize,
-    mask: u16,
+    present: [u64; WINDOW / 64],
+    credit: usize,
+    last_present: usize,
+}
+
+impl Default for Message {
+    fn default() -> Self {
+        Self {
+            id: None,
+            bytes: Vec::new(),
+            base: 0,
+            present: [0; WINDOW / 64],
+            credit: WINDOW,
+            last_present: 0,
+        }
+    }
 }
 
 impl Message {
-    /// Save one authenticated DATA record. The first valid record selects chunk zero.
-    pub fn append(&mut self, sequence: u64, plain: &[u8]) -> io::Result<bool> {
+    pub(crate) fn set_credit(&mut self, credit: usize) -> io::Result<()> {
+        if !(1..=WINDOW).contains(&credit) {
+            return Err(invalid("receiver credit outside 1..2048"));
+        }
+        self.credit = credit;
+        Ok(())
+    }
+    fn has(&self, index: usize) -> bool {
+        self.present[index % WINDOW / 64] & (1 << (index % 64)) != 0
+    }
+    fn extent(&self, sequence: u64, plain: &[u8]) -> io::Result<Extent> {
         if plain.len() < 25 || plain[0] != DATA {
             return Err(invalid("invalid DATA"));
         }
@@ -57,23 +86,34 @@ impl Message {
             || sequence != index as u64
             || part.len() != PIECE.min(total - start)
             || index < self.base
-            || index >= self.base + WINDOW
-            || self.mask & (1 << (index - self.base)) != 0
+            || index >= self.base + self.credit
+            || self.has(index)
             || self
                 .id
                 .map_or(index != 0, |known| known != id || self.bytes.len() != total)
         {
             return Err(invalid("invalid DATA extent, sequence, window or identity"));
         }
+        Ok(Extent { id, start, total })
+    }
+    pub(crate) fn accepts(&self, sequence: u64, plain: &[u8]) -> bool {
+        self.extent(sequence, plain).is_ok()
+    }
+    /// Save one authenticated DATA record. The first valid record selects chunk zero.
+    pub fn append(&mut self, sequence: u64, plain: &[u8]) -> io::Result<bool> {
+        let Extent { id, start, total } = self.extent(sequence, plain)?;
+        let index = start / PIECE;
+        let part = &plain[25..];
         if self.id.is_none() {
             self.id = Some(id);
             self.bytes.resize(total, 0);
         }
         self.bytes[start..start + part.len()].copy_from_slice(part);
-        self.mask |= 1 << (index - self.base);
-        while self.mask & 1 != 0 {
+        self.present[index % WINDOW / 64] |= 1 << (index % 64);
+        self.last_present = self.last_present.max(index);
+        while self.has(self.base) {
+            self.present[self.base % WINDOW / 64] &= !(1 << (self.base % 64));
             self.base += 1;
-            self.mask >>= 1;
         }
         Ok(self.base == chunks(total))
     }
@@ -82,13 +122,27 @@ impl Message {
         self.id.as_ref().expect("message selected")
     }
     pub(crate) fn ack(&self) -> Vec<u8> {
-        [
+        let limit = chunks(self.bytes.len()).min(self.base + self.credit);
+        let mut ack = [
             &[ACK],
             self.id().as_slice(),
             &(self.base as u32).to_be_bytes(),
-            &self.mask.to_be_bytes(),
+            &(limit as u32).to_be_bytes(),
         ]
-        .concat()
+        .concat();
+        if self.last_present >= self.base {
+            // Rotate the circular bitmap a byte at a time from the first missing cell.
+            for i in (self.base..=self.last_present).step_by(8) {
+                let word = i % WINDOW / 64;
+                let shift = i % 64;
+                let mut byte = (self.present[word] >> shift) as u8;
+                if shift > 56 {
+                    byte |= (self.present[(word + 1) % self.present.len()] << (64 - shift)) as u8;
+                }
+                ack.push(byte);
+            }
+        }
+        ack
     }
     /// Returns the contiguous authenticated prefix.
     pub fn bytes(&self) -> &[u8] {
@@ -113,20 +167,20 @@ mod tests {
             .concat()
         };
         let mut m = Message::default();
-        assert_eq!(chunks(MAX_MESSAGE), 7627);
-        assert_eq!(data(7626).len(), 25 + 8);
+        assert_eq!(chunks(MAX_MESSAGE), 170394);
+        assert_eq!(data(170393).len(), 25 + 240);
         assert!(m.append(1, &data(1)).is_err());
         assert!(m.append(1, &data(0)).is_err());
         assert!(m.bytes().is_empty());
         assert!(!m.append(0, &data(0)).unwrap());
-        assert!(m.append(17, &data(17)).is_err());
-        assert!(!m.append(16, &data(16)).unwrap());
-        assert_eq!(m.mask, 0x8000);
-        for i in (1..16).rev() {
+        assert!(m.append(2049, &data(2049)).is_err());
+        assert!(!m.append(2048, &data(2048)).unwrap());
+        assert_eq!(m.ack()[25 + 255], 0x80);
+        for i in (1..2048).rev() {
             assert!(!m.append(i as u64, &data(i)).unwrap());
         }
-        assert_eq!(m.base, 17);
-        assert_eq!(m.mask, 0);
+        assert_eq!(m.base, 2049);
+        assert_eq!(m.ack().len(), 25);
         for (i, chunk) in m.bytes().chunks(PIECE).enumerate() {
             assert!(chunk.iter().all(|b| *b == i as u8));
         }
@@ -145,14 +199,14 @@ mod tests {
             ]
             .concat()
         };
-        assert!(m.append(0, &data(1, 0, 1101, 1100)).is_ok_and(|done| !done));
-        assert!(m.append(1, &data(2, 1100, 1101, 1)).is_err());
-        assert!(m.append(1, &data(1, 1100, u32::MAX, 1)).is_err());
-        assert!(m.append(1, &data(1, 1100, 1101, 0)).is_err());
-        assert!(m.append(1, &data(1, 1099, 1101, 2)).is_err());
+        assert!(m.append(0, &data(1, 0, 401, 400)).is_ok_and(|done| !done));
+        assert!(m.append(1, &data(2, 400, 401, 1)).is_err());
+        assert!(m.append(1, &data(1, 400, u32::MAX, 1)).is_err());
+        assert!(m.append(1, &data(1, 400, 401, 0)).is_err());
+        assert!(m.append(1, &data(1, 399, 401, 2)).is_err());
         assert!(m.append(1, &[ESTABLISHED]).is_err());
-        assert!(m.append(1, &data(1, 1100, 1101, 1)).unwrap());
-        assert_eq!(m.bytes().len(), 1101);
-        assert!(m.append(1, &data(1, 1101, 1101, 0)).is_err());
+        assert!(m.append(1, &data(1, 400, 401, 1)).unwrap());
+        assert_eq!(m.bytes().len(), 401);
+        assert!(m.append(1, &data(1, 401, 401, 0)).is_err());
     }
 }

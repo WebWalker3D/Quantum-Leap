@@ -62,6 +62,8 @@ jobs:
         run: |
           sudo "$(command -v python)" -m quantum_leap demo --carrier raw-ip --ip-protocol 253
           sudo "$(command -v python)" -m quantum_leap demo --carrier raw-ip --ip-protocol 254
+          sudo "$(command -v python)" -m quantum_leap demo --carrier raw-ip --ip-protocol 253 --ipv6
+          sudo "$(command -v python)" -m quantum_leap demo --carrier raw-ip --ip-protocol 254 --ipv6
 
   rust:
     runs-on: ubuntu-latest
@@ -87,12 +89,22 @@ jobs:
       - name: Verify independent fixed transcript and epoch vectors
         run: python tools/check_vectors.py
       - name: Verify Rust UDP loopback
-        run: ./target/debug/quantum-leap demo
+        run: |
+          ./target/debug/quantum-leap demo
+          ./target/debug/quantum-leap demo --ipv6
       - name: Verify both implementations across automatic key rotation
-        run: python tools/interop.py --size 8388608 --timeout 120
+        run: |
+          python tools/interop.py --size 8388608 --timeout 120
+          python tools/interop.py --size 8388608 --timeout 120 --ipv6
+      - name: Verify object recipes, metadata and wrong-basis rejection
+        run: |
+          python tools/interop.py --object --size 262161
+          python tools/interop.py --object --size 262161 --ipv6
+          python tools/interop.py --object --size 262161 --literal
+          python tools/interop.py --object --size 262161 --wrong-basis --timeout 4
       - name: Verify cross-language failures, reordering and acceptance outcomes
         run: python -O tools/fault_matrix.py
-      - name: Verify maximum message at injected latency
+      - name: Verify eight-MiB messages at injected latency
         run: |
           python tools/fault_matrix.py --case latency --latency-bytes 8388608 --latency-rtt-ms 100 --latency-timeout 180
           python tools/fault_matrix.py --case latency --latency-bytes 8800 --latency-rtt-ms 300 --latency-timeout 20
@@ -100,10 +112,19 @@ jobs:
         run: |
           sudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 253
           sudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 254
+          sudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 253 --ipv6
+          sudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 254 --ipv6
       - name: Verify native cross-language transfer
         run: |
           sudo "$(command -v python)" tools/interop.py --ip-protocol 253
           sudo "$(command -v python)" tools/interop.py --ip-protocol 254
+          sudo "$(command -v python)" tools/interop.py --ip-protocol 253 --ipv6
+          sudo "$(command -v python)" tools/interop.py --ip-protocol 254 --ipv6
+          sudo "$(command -v python)" tools/interop.py --ip-protocol 253 --ipv6 --object --size 262161
+      - name: Verify native socket fragmentation policy
+        run: |
+          test_bin=$(cargo +1.100.1 test --locked --lib --no-run --message-format=json | python -c 'import json,sys; print(next(x["executable"] for line in sys.stdin if (x:=json.loads(line)).get("profile",{}).get("test") and x.get("executable")))')
+          sudo "$test_bin" carrier::tests::raw_fragmentation_policy --ignored --exact
 
   fuzz:
     runs-on: ubuntu-latest

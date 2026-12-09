@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""One pinned IPv4 peer, one message, and bounded selective acknowledgement."""
+"""One pinned peer, one message, and bounded selective acknowledgement."""
 from collections import OrderedDict, deque
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -29,6 +29,7 @@ import math
 import os
 import socket
 import struct
+import sys
 import threading
 import time
 
@@ -36,23 +37,26 @@ from cryptography.exceptions import InvalidSignature, InvalidTag
 
 from . import carriers, crypto, wire as w
 
-MAX_MESSAGE = 8 * 1024 * 1024
-CHUNK = 1100
+MAX_MESSAGE = 65 * 1024 * 1024
+CHUNK = w.PIECE
 DATA_FIELDS = struct.Struct("!16sII")
-ACK_FIELDS = struct.Struct("!16sIH")
-WINDOW = 16
+ACK_FIELDS = struct.Struct("!16sII")
+WINDOW = 2048
+SMSS = 1200
+MAX_CWND = 1 << 20
+CELL_OVERHEAD = w.HEADER.size + 8 + 16 + 1 + DATA_FIELDS.size
 WAITS = (1., 2., 4., 4., 4., 4.)
+HANDSHAKE_SPACING = .001
 RESPACING = .1
 HORIZON = 26.
-PACE = .001
 COOKIE_AGE = 30
 ESTABLISHED, DATA, ACK, RECEIPT, CLOSE = [bytes([i]) for i in range(1, 6)]
 INVALID = (ValueError, InvalidSignature, InvalidTag)
 ASYNC_ROUTE_ERRORS = {errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ECONNREFUSED, errno.ECONNRESET}
 
 
-def udp():
-    return carriers.udp()
+def udp(family=socket.AF_INET):
+    return carriers.udp(family)
 
 
 def deadline(timeout):
@@ -71,27 +75,26 @@ def remaining(end):
 
 
 def concrete_ipv4(host):
-    try:
-        packed = socket.inet_pton(socket.AF_INET, host)
-    except (TypeError, OSError) as exc:
-        raise ValueError("expected a concrete IPv4 address") from exc
-    if not 1 <= packed[0] < 224:
-        raise ValueError("expected a unicast IPv4 address")
-    return socket.inet_ntop(socket.AF_INET, packed)
+    return carriers.ip_address(host, socket.AF_INET)
+
+
+def _socket_family(sock):
+    # Legacy socket-like raw IPv4 adapters predate the family attribute.
+    return getattr(sock, "family", socket.AF_INET if sock.type == socket.SOCK_RAW else None)
 
 
 def _profile(sock):
     if sock.type == socket.SOCK_DGRAM:
-        if getattr(sock, "family", None) != socket.AF_INET:
-            raise ValueError("UDP carrier requires an IPv4 socket")
+        family = _socket_family(sock)
+        carriers._check_family(family)
         query = getattr(sock, "getsockopt", None)
         if not callable(query) or query(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_DGRAM:
             raise ValueError("UDP carrier requires a datagram socket")
         # A caller wrapping an existing descriptor can specify misleading Python
         # metadata. Prefer the kernel's domain and protocol wherever available.
         domain_option = getattr(socket, "SO_DOMAIN", None)
-        if domain_option is not None and query(socket.SOL_SOCKET, domain_option) != socket.AF_INET:
-            raise ValueError("UDP carrier requires an IPv4 socket")
+        if domain_option is not None and query(socket.SOL_SOCKET, domain_option) != family:
+            raise ValueError("socket domain does not match the carrier family")
         protocol_option = getattr(socket, "SO_PROTOCOL", None)
         if protocol_option is None:
             protocol = getattr(sock, "proto", None)
@@ -99,23 +102,24 @@ def _profile(sock):
             protocol = query(socket.SOL_SOCKET, protocol_option)
         if protocol != socket.IPPROTO_UDP:
             raise ValueError("UDP carrier requires IPPROTO_UDP")
-        return 1
-    if sock.type == socket.SOCK_RAW and sock.carrier_id in (2, 3):
-        return sock.carrier_id
-    raise ValueError("unknown IPv4 carrier")
-
-
-def _endpoint(addr, raw):
-    host, port = addr
-    if type(port) is not int or not (port == 0 if raw else 1 <= port <= 65535):
-        raise ValueError("invalid endpoint port")
-    return concrete_ipv4(host), port
+        if family == socket.AF_INET6 and query(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY) != 1:
+            raise ValueError("UDP6 requires IPV6_V6ONLY")
+        return 4 if family == socket.AF_INET6 else 1
+    if sock.type == socket.SOCK_RAW:
+        family = _socket_family(sock)
+        carriers._check_family(family)
+        carrier_id = getattr(sock, "carrier_id", None)
+        expected = (5, 6) if family == socket.AF_INET6 else (2, 3)
+        if type(carrier_id) is int and carrier_id in expected:
+            return carrier_id
+    raise ValueError("unknown IP carrier")
 
 
 def cookie(key, sid, addr, now, carrier):
     stamp = int(now).to_bytes(8, "big")
-    path = bytes([carrier]) + socket.inet_aton(addr[0]) + struct.pack("!H", addr[1])
-    mac = hmac.digest(key, b"QLP3/cookie\0" + path + sid + stamp, "sha256")
+    family = socket.AF_INET6 if carrier >= 4 else socket.AF_INET
+    path = bytes([carrier]) + socket.inet_pton(family, addr[0]) + struct.pack("!H", addr[1])
+    mac = hmac.digest(key, b"QLP4/cookie\0" + path + sid + stamp, "sha256")
     return stamp + mac
 
 
@@ -127,34 +131,57 @@ def valid_cookie(key, sid, addr, value, now, carrier):
         value, cookie(key, sid, addr, issued, carrier))
 
 
-def read_packet(sock, end, *, hard_end=None):
+def read_packet(sock, end, *, hard_end=None, poll=False):
     hard_end = end if hard_end is None else hard_end
     wake = min(end, hard_end)
     while True:
-        sock.settimeout(remaining(wake))
-        data, addr = sock.recvfrom(w.MAX_UDP + 1)
+        if poll:
+            remaining(hard_end)
+            previous = sock.gettimeout()
+        sock.settimeout(0. if poll else remaining(wake))
+        try:
+            data, addr = sock.recvfrom(w.MAX_UDP + 1)
+        except BlockingIOError as exc:
+            if poll and exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                raise TimeoutError("no packet available") from None
+            raise
+        finally:
+            if poll:
+                sock.settimeout(previous)
         remaining(hard_end)
         try:
-            addr = _endpoint(addr, sock.type == socket.SOCK_RAW)
+            addr = carriers.endpoint(addr, _socket_family(sock), raw=sock.type == socket.SOCK_RAW)
             kind, sid, body = w.parse(data)
         except ValueError:
+            if poll:
+                raise TimeoutError("no valid packet available") from None
             continue
         return addr, kind, sid, body, data
 
 
+def _write(sock, addr, data, end):
+    sock.settimeout(remaining(end))
+    if sock.sendto(data, addr) != len(data):
+        raise OSError("short datagram send")
+
+
+def _space_handshake_fragments(end):
+    time.sleep(min(HANDSHAKE_SPACING, remaining(end)))
+
+
 def flight(sock, addr, packets, end):
-    for data in packets:
-        time.sleep(min(PACE, remaining(end)))
-        sock.settimeout(remaining(end))
-        if sock.sendto(data, addr) != len(data):
-            raise OSError("short datagram send")
+    for index, data in enumerate(packets):
+        if index:
+            _space_handshake_fragments(end)
+        _write(sock, addr, data, end)
 
 
 class CachedFlight:
     """A failed or partial send still spends its transmission opportunity."""
 
-    def __init__(self, packets):
+    def __init__(self, packets, *, established=False):
         self.packets = tuple(packets)
+        self.established = established
         self.cursor = 0
         self.sent = 0
         self.next_send = -math.inf
@@ -165,8 +192,10 @@ class CachedFlight:
             return
         self.next_send = now + RESPACING
         self.sent += 1
-        for _ in self.packets:
-            flight(sock, addr, (self.packets[self.cursor],), end)
+        for index in range(len(self.packets)):
+            if index and not self.established:
+                _space_handshake_fragments(end)
+            _write(sock, addr, self.packets[self.cursor], end)
             self.cursor = (self.cursor + 1) % len(self.packets)
 
 
@@ -301,9 +330,22 @@ def _lease(sock, validate):
     try:
         validate()
         original = sock.gettimeout()
+        carrier = _profile(sock)
+        policy = None
+        if carrier in (1, 4) and sys.platform.startswith("linux"):
+            option = carriers._df_option(sock.family)
+            old = sock.getsockopt(*option)
+            if old != 2:
+                sock.setsockopt(*option, 2)
+                policy = option, old
         try:
-            yield
+            yield carrier
         finally:
+            if policy is not None:
+                try:
+                    sock.setsockopt(*policy[0], policy[1])
+                except Exception:
+                    pass
             try:
                 sock.settimeout(original)
             except Exception:
@@ -318,49 +360,79 @@ class SendError(OSError):
     """Operational failure with conservative delivery status for reconciliation."""
 
     def __init__(self, outcome, message_id, digest, cause):
+        self.operation_id: bytes | None = None
         self.outcome, self.message_id, self.digest, self.cause = outcome, message_id, digest, cause
         super().__init__(f"{outcome}: {cause}")
+
+
+class _Images:
+    """FIFO of exact wire images with indexed, collision-checked membership."""
+
+    def __init__(self):
+        self.entries = OrderedDict()
+
+    def append(self, image):
+        if image not in self.entries:
+            if len(self.entries) == WINDOW:
+                self.entries.popitem(last=False)
+            self.entries[image] = None
+
+    def extend(self, images):
+        for image in images:
+            self.append(image)
+
+    def __contains__(self, image):
+        return image in self.entries
 
 
 @dataclass
 class _Chunk:
     record: bytes
     attempts: int = 0
-    first_sent: float = 0.
+    last_sent: float = 0.
+    deadline: float = math.inf
+    transmission: int = 0
+    charge: int = 0
+    bundled: bool = False
+    fast_episode: int | None = None
 
 
 class _Window:
     def __init__(self, count):
         self.count = count
-        self.sent = 0
+        self.sent = self.base = 0
+        self.limit = 1
         self.pending = {}
-        self.cwnd = 1.
-        self.ssthresh = float(WINDOW)
-        self.recover_through = None
+        self.bundling = True
+        self.cwnd = SMSS
+        self.ssthresh = MAX_CWND
+        self.flight = 0
+        self.recover_through = -1
+        self.after_timeout = False
+        self.highest_saved = -1
+        self.check_losses = False
         self.srtt = None
         self.rttvar = 0.
         self.rto = 1.
-        self.timer = math.inf
-        self.last_write = time.monotonic()
+        self.tokens = float(SMSS)
+        self.updated = time.monotonic()
+        self.serial = 0
+        self.evidence = []  # Three highest unambiguous physical transmission IDs.
+        self.repairs = OrderedDict()
+        self.rescue = None
+
+    def refresh(self, now):
+        self.tokens = min(2 * SMSS, self.tokens + (now - self.updated) * self.rate)
+        self.updated = now
 
     @property
-    def base(self):
-        return min(self.pending, default=self.sent)
+    def rate(self):
+        return self.cwnd / max(.001, .1 if self.srtt is None else self.srtt)
 
-    def may_send(self):
-        return (self.sent < min(self.count, self.base + WINDOW)
-                and len(self.pending) < int(self.cwnd)
-                and (self.base > 0 or self.sent == 0))
-
-    def next_write(self):
-        return self.last_write + max(PACE, (self.srtt or 0.) / self.cwnd)
-
-    def loss(self):
-        if self.recover_through is None:
-            self.ssthresh = max(2., self.cwnd / 2.)
-            self.recover_through = self.sent - 1
-        self.cwnd = 1.
-        self.rto = min(4., self.rto * 2)
+    @property
+    def timer(self):
+        chunk = self.pending.get(self.base)
+        return chunk.deadline if chunk is not None else math.inf
 
     def sample(self, rtt):
         if self.srtt is None:
@@ -368,75 +440,208 @@ class _Window:
         else:
             self.rttvar = .75 * self.rttvar + .25 * abs(self.srtt - rtt)
             self.srtt = .875 * self.srtt + .125 * rtt
-        self.rto = max(.2, min(4., self.srtt + max(PACE, 4 * self.rttvar)))
+        self.rto = max(.2, min(4., self.srtt + max(.001, 4 * self.rttvar)))
 
-    def acknowledge(self, seq, base, mask, now):
-        if (base >= self.count or base > self.sent or mask & 1
-                or base + mask.bit_length() > self.sent or seq != base + mask.bit_count()):
-            raise crypto.ProtocolError("invalid authenticated ACK snapshot")
-        if not 1 <= seq < self.count:
-            raise crypto.ProtocolError("invalid authenticated ACK sequence")
-        newly = [i for i in self.pending if i < base or (i < base + WINDOW and mask & (1 << (i - base)))]
-        if not newly:
+    def release(self, chunk):
+        self.flight -= chunk.charge
+        chunk.charge = 0
+
+    def enter_recovery(self):
+        if self.recover_through < self.base:
+            self.after_timeout = False
+            self.ssthresh = max(2 * SMSS, self.cwnd / 2)
+            self.cwnd = self.ssthresh
+            self.recover_through = self.sent - 1
+
+    def timeout(self):
+        self.enter_recovery()
+        self.cwnd = SMSS
+        self.rto = min(4., self.rto * 2)
+        if self.pending[self.base].bundled:
+            self.bundling = False
+        # Keep the exact ciphertext and attempt history of every stalled cell.
+        self.repairs.clear()
+        for index, chunk in self.pending.items():
+            self.release(chunk)
+            chunk.deadline = math.inf
+            self.repairs[index] = None
+        self.rescue = self.base
+        self.after_timeout = True
+
+    def fast_loss(self):
+        if not self.check_losses or self.rescue is not None:
             return
+        self.check_losses = False
+        if self.base >= self.highest_saved or len(self.evidence) < 3:
+            return
+        # Single-attempt witnesses were first dispatched in index order.
+        # Three larger serials therefore also identify three later datagrams.
+        threshold = self.evidence[0]
+        added = False
+        for index, chunk in self.pending.items():
+            if index >= self.highest_saved:
+                break
+            if not chunk.charge or chunk.transmission >= threshold:
+                continue
+            if self.base <= self.recover_through and chunk.fast_episode == self.recover_through:
+                continue
+            self.enter_recovery()
+            self.release(chunk)
+            chunk.fast_episode = self.recover_through
+            self.repairs[index] = None
+            added = True
+        if added:
+            self.repairs = OrderedDict.fromkeys(sorted(self.repairs))
+
+    def acknowledge(self, seq, base, limit, mask, now):
+        if (base >= self.count or base > self.sent or mask & 1
+                or not base <= limit <= min(self.count, base + WINDOW)
+                or base + mask.bit_length() > min(self.sent, limit)
+                or not 1 <= seq < self.count or seq != base + mask.bit_count()):
+            raise crypto.ProtocolError("invalid authenticated ACK snapshot")
+        newly = [i for i in range(self.base, base) if i in self.pending]
+        while mask:
+            bit = mask & -mask
+            index = base + bit.bit_length() - 1
+            if index in self.pending:
+                newly.append(index)
+            mask ^= bit
         if self.sent == self.count and len(newly) == len(self.pending):
             raise crypto.ProtocolError("ACK would complete transfer without RECEIPT")
-        eligible = [i for i in newly if self.pending[i].attempts == 1]
-        if eligible:
-            self.sample(now - self.pending[max(eligible)].first_sent)
-        for i in newly:
-            del self.pending[i]
-        if self.recover_through is None:
-            for _ in newly:
-                self.cwnd = min(WINDOW, self.cwnd + (1. if self.cwnd < self.ssthresh else 1. / self.cwnd))
-        elif self.base > self.recover_through:
-            self.recover_through = None
-        self.timer = now + self.rto if self.pending else math.inf
+        self.limit = max(self.limit, limit)
+        if not newly:
+            return
+        self.refresh(now)
+        first_proof = self.base == 0 and 0 in newly
+        self.highest_saved = max(self.highest_saved, max(newly))
+        self.check_losses = True
+        sample_time = None
+        growth = 0
+        recovering = self.base <= self.recover_through
+        retarget_rescue = False
+        for index in newly:
+            chunk = self.pending.pop(index)
+            self.repairs.pop(index, None)
+            if self.rescue == index:
+                retarget_rescue = chunk.charge == 0
+                self.rescue = None
+            growth += chunk.charge
+            self.release(chunk)
+            if chunk.attempts == 1:
+                sample_time = max(chunk.last_sent, sample_time) if sample_time is not None else chunk.last_sent
+                if chunk.transmission not in self.evidence:
+                    self.evidence.append(chunk.transmission)
+                    self.evidence = sorted(self.evidence)[-3:]
+        while self.base < self.sent and self.base not in self.pending:
+            self.base += 1
+        if retarget_rescue and self.base in self.pending:
+            self.rescue = self.base
+        if sample_time is not None:
+            self.sample(now - sample_time)
+        if first_proof and not self.after_timeout:
+            self.cwnd = 10 * SMSS
+            self.ssthresh = MAX_CWND
+        elif growth and self.rescue is None and (not recovering or self.after_timeout):
+            # Timeout cleared every old charge. Only a physical dispatch after
+            # it can contribute bytes here, including the acknowledged rescue.
+            slow_start = min(growth, max(0., self.ssthresh - self.cwnd))
+            self.cwnd += slow_start
+            self.cwnd = min(MAX_CWND, self.cwnd + SMSS * (growth - slow_start) / self.cwnd)
+
+    def dispatch(self, indices, now):
+        self.serial += 1
+        bundled = len(indices) == 2
+        for index in indices:
+            chunk = self.pending[index]
+            chunk.attempts += 1
+            chunk.last_sent = now
+            chunk.deadline = now + self.rto
+            chunk.bundled = bundled
+            chunk.transmission = self.serial
+            chunk.charge = len(chunk.record) + (w.BUNDLE_OVERHEAD // 2 if bundled else 0)
+            self.flight += chunk.charge
+            self.tokens -= chunk.charge
+            self.repairs.pop(index, None)
+
+    def choose(self, size, now):
+        """Select a paced physical write, or the absolute next wake time."""
+        self.refresh(now)
+        if now >= self.timer:
+            self.timeout()
+        else:
+            self.fast_loss()
+        if self.repairs:
+            index = next(iter(self.repairs))
+            if self.rescue is not None and index != self.rescue:
+                return (), self.timer
+            chunk = self.pending[index]
+            if chunk.attempts >= 6:
+                raise TimeoutError("DATA transmission attempts exhausted")
+            indices = (index,)
+            cost = len(chunk.record)
+        else:
+            if self.rescue is not None:
+                return (), self.timer
+            available = min(self.count, self.limit, self.base + WINDOW) - self.sent
+            if available <= 0:
+                return (), self.timer
+            index = self.sent
+            cost = CELL_OVERHEAD + min(CHUNK, size - index * CHUNK)
+            indices = (index,)
+            if self.bundling and available >= 2:
+                pair = cost + CELL_OVERHEAD + min(CHUNK, size - (index + 1) * CHUNK) + w.BUNDLE_OVERHEAD
+                if pair <= min(self.cwnd - self.flight, self.tokens):
+                    cost = pair
+                    indices = (index, index + 1)
+        if cost > self.cwnd - self.flight:
+            return (), self.timer
+        if cost > self.tokens:
+            return (), min(self.timer, now + (cost - self.tokens) / self.rate)
+        return indices, now
 
 
 def _send_message(sock, addr, sid, records, message, mid, digest, end, mark_dispatched):
     size = len(message)
     state = _Window(_chunks(size))
     receipt = RECEIPT + mid + size.to_bytes(4, "big") + digest
-    echoes = deque(maxlen=WINDOW)
+    echoes = _Images()
+    writes = 0
     while True:
         remaining(end)
-        now = time.monotonic()
-        repair = now >= state.timer
-        if repair or state.may_send():
-            due = state.next_write()
-            if now >= due:
-                if repair:
-                    chunk = state.pending[state.base]
-                    if chunk.attempts >= 6:
-                        raise TimeoutError("DATA transmission attempts exhausted")
-                    state.loss()
-                else:
-                    index = state.sent
+        indices, wake = state.choose(size, time.monotonic())
+        poll = bool(indices) and writes >= 2
+        if indices and not poll:
+            for index in indices:
+                if index == state.sent:
                     start = index * CHUNK
                     plain = DATA + DATA_FIELDS.pack(mid, start, size) + message[start:start + CHUNK]
-                    chunk = _Chunk(records.seal(plain))
-                    state.pending[index] = chunk
+                    state.pending[index] = _Chunk(records.seal(plain))
                     state.sent += 1
-                sock.settimeout(remaining(end))
-                write = sock.sendto
-                now = time.monotonic()
-                if not chunk.attempts:
-                    chunk.first_sent = now
-                chunk.attempts += 1
-                if repair or state.timer == math.inf:
-                    state.timer = now + state.rto
-                mark_dispatched()
-                if write(chunk.record, addr) != len(chunk.record):
+            cells = [state.pending[i].record for i in indices]
+            raw = w.bundle(sid, *cells) if len(cells) == 2 else cells[0]
+            sock.settimeout(remaining(end))
+            write = sock.sendto
+            state.dispatch(indices, time.monotonic())
+            mark_dispatched()
+            try:
+                if write(raw, addr) != len(raw):
                     raise OSError("short datagram send")
-                echoes.append(chunk.record)
-                state.last_write = time.monotonic()
-                continue
-            wake = min(end, due) if repair else min(end, due, state.timer)
-        else:
-            wake = min(end, state.timer)
+            except OSError as exc:
+                if exc.errno != errno.EMSGSIZE or len(cells) != 2:
+                    raise
+                state.bundling = False
+                for index in indices:
+                    chunk = state.pending[index]
+                    state.release(chunk)
+                    chunk.deadline = math.inf
+                    state.repairs[index] = None
+            echoes.extend(cells)
+            writes += 1
+            continue
+
+        writes = 0
         try:
-            src, kind, cid, _, raw = read_packet(sock, wake, hard_end=end)
+            src, kind, cid, _, raw = read_packet(sock, min(end, wake), hard_end=end, poll=poll)
         except TimeoutError:
             continue
         if (src, cid, kind) != (addr, sid, w.RECORD) or raw in echoes:
@@ -451,20 +656,42 @@ def _send_message(sock, addr, sid, records, message, mid, digest, end, mark_disp
             if seq != state.count or state.sent != state.count:
                 raise crypto.ProtocolError("premature or missequenced RECEIPT")
             return
-        if len(clear) != 1 + ACK_FIELDS.size or clear[:1] != ACK:
-            raise crypto.ProtocolError("unexpected authenticated acknowledgement")
-        ack_mid, base, mask = ACK_FIELDS.unpack_from(clear, 1)
-        if ack_mid != mid:
-            raise crypto.ProtocolError("ACK for wrong message")
-        state.acknowledge(seq, base, mask, time.monotonic())
+        base, limit, mask = _decode_ack(clear, mid)
+        state.acknowledge(seq, base, limit, mask, time.monotonic())
+
+
+def _decode_ack(clear, mid):
+    mask_start = 1 + ACK_FIELDS.size
+    if not mask_start <= len(clear) <= mask_start + WINDOW // 8 or clear[:1] != ACK:
+        raise crypto.ProtocolError("unexpected authenticated acknowledgement")
+    ack_mid, base, limit = ACK_FIELDS.unpack_from(clear, 1)
+    if ack_mid != mid or (len(clear) > mask_start and clear[-1] == 0):
+        raise crypto.ProtocolError("invalid authenticated ACK encoding")
+    mask = int.from_bytes(clear[mask_start:], "little")
+    return base, limit, mask
+
+
+def _ordinary_service(service):
+    if type(service) is str and service == crypto.OBJECT_SERVICE:
+        raise ValueError("reserved object service")
+    return service
 
 
 def send(sock, addr, identity, peer, message, timeout=600, *, service=crypto.DEFAULT_SERVICE):
+    return _send(sock, addr, identity, peer, message, timeout, _ordinary_service(service))
+
+
+def _send_object_payload(sock, addr, identity, peer, message, end):
+    return _send(sock, addr, identity, peer, message, None, crypto.OBJECT_SERVICE, end=end)
+
+
+def _send(sock, addr, identity, peer, message, timeout, service, *, end=None):
     if type(message) is not bytes:
         raise TypeError("message must be immutable bytes")
     if len(message) > MAX_MESSAGE:
-        raise ValueError("message exceeds 8 MiB")
-    end = deadline(timeout)
+        raise ValueError("message exceeds 65 MiB")
+    if end is None:
+        end = deadline(timeout)
     service = crypto.service_id(service)
     outcome, mid, digest = "not-sent", None, None
 
@@ -474,12 +701,11 @@ def send(sock, addr, identity, peer, message, timeout=600, *, service=crypto.DEF
 
     with ExitStack() as leases:
         try:
-            leases.enter_context(_lease(sock, lambda: crypto.distinct_pins(identity, peer)))
-            carrier = _profile(sock)
-            addr = _endpoint(addr, carrier != 1)
-            local_host, _ = sock.getsockname()
-            if local_host != "0.0.0.0":
-                concrete_ipv4(local_host)
+            remaining(end)
+            carrier = leases.enter_context(_lease(sock, lambda: crypto.distinct_pins(identity, peer)))
+            raw = carrier not in (1, 4)
+            addr = carriers.endpoint(addr, _socket_family(sock), raw=raw)
+            carriers.endpoint(sock.getsockname(), _socket_family(sock), raw=raw, bind=True)
         except (ValueError, TypeError):
             raise
         except Exception as exc:
@@ -490,6 +716,7 @@ def send(sock, addr, identity, peer, message, timeout=600, *, service=crypto.DEF
             budget = _ProofBudget()
             for attempt in range(3):
                 try:
+                    remaining(end)
                     sid, records = _handshake(sock, addr, identity, peer, carrier, service, budget, end)
                     break
                 except _FlightTimeout:
@@ -497,7 +724,7 @@ def send(sock, addr, identity, peer, message, timeout=600, *, service=crypto.DEF
                         raise
             _send_message(sock, addr, sid, records, message, mid, digest, end, mark_dispatched)
             try:
-                flight(sock, addr, [records.seal(CLOSE + mid + digest)], end)
+                _write(sock, addr, records.seal(CLOSE + mid + digest), end)
             except Exception:
                 pass
             return digest
@@ -747,45 +974,58 @@ def _admit(sock, identity, peer, carrier, service, end):
 class Message:
     """Contiguous message prefix plus at most one window of out-of-order chunks."""
 
-    def __init__(self):
+    def __init__(self, credit=WINDOW):
+        self.credit = credit
+        self.mask = 0
         self.mid = self.total = None
         self.payload = bytearray()
         self.saved = {}
         self.base = 0
         self.complete = False
-        self.echoes = deque(maxlen=WINDOW)
+        self.echoes = _Images()
 
-    def append(self, plaintext, seq):
+    def validate(self, plaintext, seq):
         if self.complete or len(plaintext) < 1 + DATA_FIELDS.size or plaintext[:1] != DATA:
             raise ValueError("unexpected DATA")
         mid, start, total = DATA_FIELDS.unpack_from(plaintext, 1)
-        part = plaintext[1 + DATA_FIELDS.size:]
         if total > MAX_MESSAGE or seq >= _chunks(total) or start != seq * CHUNK:
             raise ValueError("invalid DATA extent or sequence")
-        if len(part) != min(CHUNK, total - start):
+        if len(plaintext) != 1 + DATA_FIELDS.size + min(CHUNK, total - start):
             raise ValueError("invalid DATA chunk length")
         if self.mid is None:
             if seq != 0:
                 raise ValueError("expected chunk zero")
         elif (mid, total) != (self.mid, self.total):
             raise ValueError("message changed")
-        if not self.base <= seq < self.base + WINDOW or seq in self.saved:
+        if not self.base <= seq < self.base + self.credit or seq in self.saved:
             raise ValueError("invalid DATA window position")
-        self.mid, self.total = mid, total
-        self.saved[seq] = part
+
+    def append(self, plaintext, seq):
+        self.validate(plaintext, seq)
+        return self._save(plaintext, seq)
+
+    def _save(self, plaintext, seq):
+        if self.mid is None:
+            self.mid, _, self.total = DATA_FIELDS.unpack_from(plaintext, 1)
+        self.saved[seq] = plaintext[1 + DATA_FIELDS.size:]
+        self.mask |= 1 << (seq - self.base)
+        previous = self.base
         while self.base in self.saved:
             self.payload.extend(self.saved.pop(self.base))
             self.base += 1
-        self.complete = self.base == _chunks(total)
+        self.mask >>= self.base - previous
+        self.complete = self.base == _chunks(self.total)
         return self.complete
 
     def ack(self):
-        mask = sum(1 << (i - self.base) for i in self.saved)
-        return ACK + ACK_FIELDS.pack(self.mid, self.base, mask)
+        limit = min(_chunks(self.total), self.base + self.credit)
+        bitmap = self.mask.to_bytes((self.mask.bit_length() + 7) // 8, "little")
+        return ACK + ACK_FIELDS.pack(self.mid, self.base, limit) + bitmap
 
 
-def incoming_record(sock, addr, sid, records, requests, reply, echoes, end):
-    cached = CachedFlight([reply])
+def incoming_record(sock, addr, sid, records, requests, reply, echoes, end, *, siblings=None, message=None):
+    """Send the latest snapshot; exact recent duplicates may request it again."""
+    cached = CachedFlight([reply], established=True)
     echoes.append(reply)
     reply_due = True
     while True:
@@ -793,23 +1033,46 @@ def incoming_record(sock, addr, sid, records, requests, reply, echoes, end):
             if reply_due:
                 reply_due = False
                 cached.transmit(sock, addr, end)
-            src, kind, cid, _, raw = read_packet(sock, end)
+            remaining(end)
+            if siblings:
+                raw = siblings.popleft()
+                bundled = True
+            else:
+                src, kind, cid, body, raw = read_packet(sock, end)
+                if (src, cid) != (addr, sid):
+                    continue
+                bundled = kind == w.BUNDLE
+                if bundled:
+                    if siblings is None:
+                        continue
+                    try:
+                        children = w.bundle_members(sid, body)
+                    except ValueError:
+                        continue
+                    raw, other = children
+                    siblings.append(other)
+                elif kind != w.RECORD:
+                    continue
         except OSError as exc:
             if exc.errno not in ASYNC_ROUTE_ERRORS:
                 raise
             remaining(end)
             continue
-        if (src, cid, kind) != (addr, sid, w.RECORD):
-            continue
         if raw in requests:
             reply_due = True
-        elif raw not in echoes:
-            try:
-                clear = records.open(raw)
-            except INVALID:
-                continue
-            remaining(end)
-            return raw, clear
+            continue
+        if raw in echoes or (bundled and message is None):
+            continue
+        try:
+            clear = records.open(raw, validate=message.validate) if bundled else records.open(raw)
+        except INVALID:
+            continue
+        remaining(end)
+        if bundled:
+            message._save(clear, _sequence(raw))
+        elif message is not None:
+            message.append(clear, _sequence(raw))
+        return raw, clear
 
 
 def _check_callback(deliver):
@@ -826,20 +1089,32 @@ def _check_callback(deliver):
             raise TypeError("delivery callback must be synchronous")
 
 
-def receive(sock, identity, peer, deliver, timeout=600, *, service=crypto.DEFAULT_SERVICE):
+def receive(sock, identity, peer, deliver, timeout=600, *, service=crypto.DEFAULT_SERVICE, credit=WINDOW):
+    return _receive(sock, identity, peer, deliver, timeout, _ordinary_service(service), credit)
+
+
+def _receive_object_payload(sock, identity, peer, deliver, timeout=600, *, credit=WINDOW):
+    return _receive(sock, identity, peer, deliver, timeout, crypto.OBJECT_SERVICE, credit)
+
+
+def _receive(sock, identity, peer, deliver, timeout, service, credit):
+    if type(credit) is not int or not 1 <= credit <= WINDOW:
+        raise ValueError("receiver credit must be an integer in 1..2048")
     end = deadline(timeout)
-    service = crypto.service_id(service)
     _check_callback(deliver)
-    with _lease(sock, lambda: crypto.distinct_pins(identity, peer)):
-        carrier = _profile(sock)
-        _endpoint(sock.getsockname(), carrier != 1)
+    service = crypto.service_id(service)
+    with _lease(sock, lambda: crypto.distinct_pins(identity, peer)) as carrier:
+        carriers.endpoint(sock.getsockname(), _socket_family(sock), raw=carrier not in (1, 4))
         addr, sid, records, raw, message, complete = _admit(sock, identity, peer, carrier, service, end)
-        requests = deque([raw], maxlen=WINDOW)
-        while not complete:
+        message.credit = credit
+        requests = _Images()
+        requests.append(raw)
+        siblings = deque()
+        while not message.complete:
             idle = min(end, time.monotonic() + 32.)
             reply = records.seal(message.ack())
-            raw, clear = incoming_record(sock, addr, sid, records, requests, reply, message.echoes, idle)
-            complete = message.append(clear, _sequence(raw))
+            raw, _ = incoming_record(sock, addr, sid, records, requests, reply, message.echoes, idle,
+                                     siblings=siblings, message=message)
             requests.append(raw)
 
         value = bytes(message.payload)
@@ -854,7 +1129,8 @@ def receive(sock, identity, peer, deliver, timeout=600, *, service=crypto.DEFAUL
             raise TypeError("delivery callback must return None")
         try:
             until = min(end, time.monotonic() + HORIZON)
-            raw, clear = incoming_record(sock, addr, sid, records, requests, receipt, message.echoes, until)
+            raw, clear = incoming_record(sock, addr, sid, records, requests, receipt, message.echoes, until,
+                                         siblings=siblings)
             if _sequence(raw) != _chunks(len(value)) or not hmac.compare_digest(clear, CLOSE + message.mid + digest):
                 raise crypto.ProtocolError("unexpected authenticated CLOSE")
         except Exception:

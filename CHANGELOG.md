@@ -1,5 +1,34 @@
 # Quantum Leap changes
 
+## 0.4.0 / QLP4 — 9 December 2026
+
+- Independently adapted Shard Rush's bounded pipeline and verified object recipes
+  into Rust and Python while preserving CPAL-1.0 attribution. No TCP/TLS lanes,
+  bearer-token fallback or upstream benchmark claims were imported.
+- Expanded delivery to 2048 positions with separately enforced receiver credit,
+  byte congestion accounting, pacing, concurrent proven-hole repair and corrected
+  post-timeout recovery. Every repair uses the same aggregate budget.
+- Coupled the larger flight with a 2048-position replay window and 4096-record
+  key epochs, preserving global sequence numbers and existing cryptographic limits.
+- Added independently authenticated two-record bundles and smaller standalone
+  repair after size failure or bundled-record timeout, with Linux fragmentation
+  disabled. This is not a PMTU discovery algorithm.
+- Added 64 MiB verified objects, fixed-grid RAW/ZERO/BASIS/REPEAT recipes, explicit
+  local basis snapshots, operation IDs and a reserved validation service.
+- Raised the encoded-message limit to 65 MiB and added IPv6 UDP and native
+  protocol 253/254 carriers with distinct authenticated identities for each mode.
+- Synced the destination directory before file-acceptance success; visible but
+  unconfirmed publications remain intact and receive no successful receipt.
+- Added finite-queue physical-datagram experiments, protocol/exposure checks,
+  failure-preserving measurement, relay overflow visibility and resource capture.
+
+QLP4 deliberately rejects QLP3 and earlier profiles. Both endpoints must use V4
+and the same explicit carrier and service. There is no silent fallback, partial
+resume, durable cross-session deduplication or automatic identity lifecycle.
+See [the disposition](docs/audits/V4_REMEDIATION.md),
+[protocol](docs/PROTOCOL_V4.md), [performance](docs/PERFORMANCE_V4.md) and
+[validation](docs/VALIDATION.md). This remains experimental software.
+
 ## 0.3.0 / QLP3 — 9 December 2026
 
 This revision develops the Quantum Leap Original Code by Blaine Bouvier. It

@@ -1,0 +1,81 @@
+{
+  "scope": "codec byte savings, not network throughput",
+  "source_checkpoint": "85ff69974ee9c2e70aba1242e5bbea39fe9d3f4f",
+  "operation_id": "000102030405060708090a0b0c0d0e0f",
+  "fixture_rule": {
+    "size": 8388608,
+    "seed_ascii": "QLP4 object measurement 2026-12-09",
+    "fresh": "SHAKE256(seed).digest(size)",
+    "zeros": "size zero bytes",
+    "repeated_block": "SHAKE256(seed + repeated_block_suffix_ascii).digest(65536), repeated 128 times",
+    "one_changed_shard": "fresh with shard 17 replaced by SHAKE256(seed + changed_shard_suffix_ascii).digest(65536); basis=fresh",
+    "repeated_block_suffix_ascii": " repeated block",
+    "changed_shard_suffix_ascii": " changed shard"
+  },
+  "cases": [
+    {
+      "case": "fresh_high_entropy",
+      "logical_bytes": 8388608,
+      "encoded_bytes": 8392944,
+      "literal_encoded_bytes": 8392944,
+      "recipes": {
+        "RAW": 128,
+        "ZERO": 0,
+        "BASIS": 0,
+        "REPEAT": 0
+      },
+      "logical_sha256": "5cf84fdeec97bb3639c75cfea1f8ff6057b6afccf216d2f5fcc324f62c198ca7",
+      "pack_sha256": "ee1382a5115d93bfa96b0f7a962d645190258add41345d6625b05b944cba0533",
+      "basis_sha256": null,
+      "decoded_matches": true
+    },
+    {
+      "case": "zeros",
+      "logical_bytes": 8388608,
+      "encoded_bytes": 4336,
+      "literal_encoded_bytes": 8392944,
+      "recipes": {
+        "RAW": 0,
+        "ZERO": 128,
+        "BASIS": 0,
+        "REPEAT": 0
+      },
+      "logical_sha256": "2daeb1f36095b44b318410b3f4e8b5d989dcc7bb023d1426c492dab0a3053e74",
+      "pack_sha256": "b07e460eb09843480bbf63230a8caa875b8d7fdcdfd613bf820a48bfcb1a4a1b",
+      "basis_sha256": null,
+      "decoded_matches": true
+    },
+    {
+      "case": "repeated_block",
+      "logical_bytes": 8388608,
+      "encoded_bytes": 70380,
+      "literal_encoded_bytes": 8392944,
+      "recipes": {
+        "RAW": 1,
+        "ZERO": 0,
+        "BASIS": 0,
+        "REPEAT": 127
+      },
+      "logical_sha256": "7ec7430633ba6e9a7a5be055d26382cbeb84c56ef41abf453e22b758456b0a56",
+      "pack_sha256": "15b44154367321753592ac79146a86ee4d181aea21e7b652d4aeb98afec66eb5",
+      "basis_sha256": null,
+      "decoded_matches": true
+    },
+    {
+      "case": "one_changed_shard",
+      "logical_bytes": 8388608,
+      "encoded_bytes": 69872,
+      "literal_encoded_bytes": 8392944,
+      "recipes": {
+        "RAW": 1,
+        "ZERO": 0,
+        "BASIS": 127,
+        "REPEAT": 0
+      },
+      "logical_sha256": "433f6c2bd23aa779e87e1a003db04a4d408b43a7377623e2f91f1c6b0bab7a7d",
+      "pack_sha256": "1e6581e9ea0164418939f1449c76037e4e679f8f8007c142b751368d0193a7de",
+      "basis_sha256": "5cf84fdeec97bb3639c75cfea1f8ff6057b6afccf216d2f5fcc324f62c198ca7",
+      "decoded_matches": true
+    }
+  ]
+}

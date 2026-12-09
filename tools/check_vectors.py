@@ -16,9 +16,9 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Independent QLP3 public test-vector checker (no application imports).
+"""Independent QLP4 public test-vector checker (no application imports).
 
-Every secret in docs/vectors/qlp3.txt is PUBLIC TEST MATERIAL. Do not use these
+Every secret in docs/vectors/qlp4.txt is PUBLIC TEST MATERIAL. Do not use these
 identities or this KEM seed operationally. The fixed KEM ciphertext and signatures
 were produced once by PyCA/OpenSSL; this checker verifies them and independently
 computes transcript hashes and HKDF using Python's standard hmac/hashlib.
@@ -33,7 +33,7 @@ from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
-VECTOR = Path(__file__).resolve().parents[1] / "docs/vectors/qlp3.txt"
+VECTOR = Path(__file__).resolve().parents[1] / "docs/vectors/qlp4.txt"
 
 
 def digest(data):
@@ -60,34 +60,34 @@ def derive(inputs, create=False):
     if create:
         v["shared_secret"], v["kem_ciphertext"] = ephemeral.public_key().encapsulate()
     if ephemeral.decapsulate(v["kem_ciphertext"]) != v["shared_secret"]:
-        raise ValueError("QLP3 fixed vector KEM agreement mismatch")
+        raise ValueError("QLP4 fixed vector KEM agreement mismatch")
 
     def header(kind):
-        return b"QLP3\x03\x01" + bytes([kind]) + v["sid"]
+        return b"QLP4\x04\x01" + bytes([kind]) + v["sid"]
 
-    cookie_input = (b"QLP3/cookie\0" + v["carrier"] + v["source_ip"]
+    cookie_input = (b"QLP4/cookie\0" + v["carrier"] + v["source_ip"]
                     + v["source_port"] + v["sid"] + v["timestamp"])
     cookie = v["timestamp"] + hmac.digest(v["cookie_key"], cookie_input, "sha256")
-    service = hashlib.sha256(b"QLP3/service\0" + v["service_label"]).digest()
+    service = hashlib.sha256(b"QLP4/service\0" + v["service_label"]).digest()
     ci = cookie + v["carrier"] + service + v["nonce_c"] + ek
     sc = v["nonce_s"] + v["kem_ciphertext"]
     t0 = digest(header(3) + ci + header(4) + sc)
-    server_input = b"QLP3/server signature\0" + t0 + digest(spub)
+    server_input = b"QLP4/server signature\0" + t0 + digest(spub)
     if create:
         v["server_signature"] = server.sign(server_input)
     server.public_key().verify(v["server_signature"], server_input)
     th = digest(t0 + v["server_signature"])
 
     def key(label, length):
-        return hkdf(v["shared_secret"], th, b"QLP3/" + label, length)
+        return hkdf(v["shared_secret"], th, b"QLP4/" + label, length)
 
-    sf = hmac.digest(key(b"server finished", 48), b"QLP3/SF\0" + th, "sha384")
-    client_input = b"QLP3/client signature\0" + th + digest(cpub) + digest(spub)
+    sf = hmac.digest(key(b"server finished", 48), b"QLP4/SF\0" + th, "sha384")
+    client_input = b"QLP4/client signature\0" + th + digest(cpub) + digest(spub)
     if create:
         v["client_signature"] = client.sign(client_input)
     client.public_key().verify(v["client_signature"], client_input)
     cf = hmac.digest(key(b"client finished", 48),
-                     b"QLP3/CF\0" + th + v["client_signature"], "sha384")
+                     b"QLP4/CF\0" + th + v["client_signature"], "sha384")
     auth_aad = header(5) + th
     auth = AESGCM(key(b"client authentication", 32)).encrypt(
         bytes(12), v["client_signature"] + cf, auth_aad)
@@ -104,26 +104,26 @@ def derive(inputs, create=False):
     }
     for name in ("client", "server"):
         root = hkdf(v["shared_secret"], final,
-                    b"QLP3/" + name.encode() + b" traffic secret", 48)
+                    b"QLP4/" + name.encode() + b" traffic secret", 48)
         for epoch in range(3):
-            material = hkdf(root, epoch.to_bytes(8, "big"), b"QLP3/aead key and iv", 36)
+            material = hkdf(root, epoch.to_bytes(8, "big"), b"QLP4/aead key and iv", 36)
             calculated[f"{name}_root_{epoch}"] = root
             calculated[f"{name}_material_{epoch}"] = material
             if name == "client":
-                for seq in (0, 1022, 1023, 1024, 1086, 1087, 2048):
-                    if seq // 1024 == epoch:
+                for seq in (0, 4094, 4095, 4096, 6142, 6143, 8192):
+                    if seq // 4096 == epoch:
                         nonce = material[32:] + seq.to_bytes(8, "big")
                         aad = header(6) + seq.to_bytes(8, "big")
                         calculated[f"record_nonce_{seq}"] = nonce
                         calculated[f"record_{seq}"] = aad + AESGCM(material[:32]).encrypt(
-                            nonce, b"QLP3 public vector", aad)
-            root = hkdf(root, (epoch + 1).to_bytes(8, "big"), b"QLP3/traffic update", 48)
+                            nonce, b"QLP4 public vector", aad)
+            root = hkdf(root, (epoch + 1).to_bytes(8, "big"), b"QLP4/traffic update", 48)
     if len(ci) != 1289 or len(sc + v["server_signature"] + sf) != 4477 or len(auth) != 3373:
-        raise ValueError("QLP3 fixed vector canonical flight length mismatch")
+        raise ValueError("QLP4 fixed vector canonical flight length mismatch")
     if not create:
         for field, actual in calculated.items():
             if v[field] != actual:
-                raise ValueError(f"QLP3 fixed vector mismatch: {field}")
+                raise ValueError(f"QLP4 fixed vector mismatch: {field}")
     v.update(calculated)
     return v
 
@@ -143,18 +143,18 @@ def main():
         if VECTOR.exists():
             raise FileExistsError("refusing to replace the fixed project vectors")
         inputs = {"sid": bytes(range(16)), "server_seed": bytes(range(32)),
-                  "service_label": b"quantum-leap/file/v3", "client_seed": bytes(range(32, 64)), "ephemeral_seed": bytes(range(64)),
+                  "service_label": b"quantum-leap/file/v4", "client_seed": bytes(range(32, 64)), "ephemeral_seed": bytes(range(64)),
                   "cookie_key": bytes(range(64, 96)), "carrier": b"\x01",
                   "source_ip": b"\x7f\0\0\x01", "source_port": (49371).to_bytes(2, "big"),
                   "timestamp": (1800000000).to_bytes(8, "big"),
                   "nonce_c": bytes(range(96, 128)), "nonce_s": bytes(range(128, 160))}
         values = derive(inputs, create=True)
         VECTOR.parent.mkdir(parents=True, exist_ok=True)
-        VECTOR.write_text("# QLP3 public TEST ONLY fixture; never use these keys in operation.\n"
+        VECTOR.write_text("# QLP4 public TEST ONLY fixture; never use these keys in operation.\n"
                           "# All values are hex; see tools/check_vectors.py for derivation.\n"
                           + "".join(f"{k}={v.hex()}\n" for k, v in values.items()))
     derive(load())
-    print("QLP3 fixed vectors: signatures, KEM, transcripts, AUTH, roots and epochs 0/1/2 verified")
+    print("QLP4 fixed vectors: signatures, KEM, transcripts, AUTH, roots and epochs 0/1/2 verified")
 
 
 if __name__ == "__main__":

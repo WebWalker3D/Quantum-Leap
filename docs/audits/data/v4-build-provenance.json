@@ -1,0 +1,59 @@
+{
+  "scope": "Observed root builds from clean checkouts. Harness independently hashes current sources and executable; this record supplies the build-source association.",
+  "v3": {
+    "source_commit": "5b3e5930be3ceabf5c9f203313154a2a316e920c",
+    "source_tree": "bf861f42f63a826b5a0ab07798b98d141a545c7b",
+    "dirty_source": false,
+    "binary_sha256": "d2564cdacb58ac27bcc8ffeecb409fefd0eb850edbdbcc7a71d0db190800f4a3",
+    "build_command": "cargo build --release --locked --offline",
+    "rust_toolchain": "1.100.1",
+    "source_status_after_build": "clean"
+  },
+  "v4": {
+    "source_commit": "42f11836b4cf68800fe84d0ea1b93f7f3af180ea",
+    "source_tree": "bcdcdac67f573dacfb425e13bd613a37074d966a",
+    "dirty_source": false,
+    "binary_sha256": "8e797bebf829fa5381837a3dc327fc6dc94fdc7d665d869d74b23cd9d316cdf8",
+    "build_command": "cargo build --release --locked --offline",
+    "rust_toolchain": "1.100.1",
+    "source_status_after_build": "clean"
+  },
+  "recorded_matrix_invocations": [
+    {
+      "artifact": "v4-v3-clean-pre-handshake-fix.json",
+      "versions": [
+        "v3",
+        "v4 pre-fix"
+      ],
+      "size": 8388608,
+      "repetitions": 3,
+      "timeout_seconds": 180,
+      "chronology": "alternating versions within the first matrix; only its six unchanged V3 trials enter the corrected comparison"
+    },
+    {
+      "artifact": "v4-clean-release-8m.json",
+      "versions": [
+        "v4 corrected"
+      ],
+      "size": 8388608,
+      "repetitions": 3,
+      "timeout_seconds": 120,
+      "chronology": "all corrected V4 measurements after the baseline matrix"
+    },
+    {
+      "artifact": "v4-impaired-release-1m.json",
+      "versions": [
+        "v4 corrected"
+      ],
+      "size": 1048576,
+      "repetitions": 3,
+      "timeout_seconds": 120,
+      "scenarios": [
+        "loss",
+        "jitter",
+        "mtu",
+        "contention"
+      ]
+    }
+  ]
+}

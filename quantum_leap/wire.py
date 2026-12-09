@@ -16,22 +16,24 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Fixed QLP3 encodings. Integers are unsigned and in network byte order."""
+"""Fixed QLP4 encodings. Integers are unsigned and in network byte order."""
 import struct
 
 MAX_UDP = 1200
 HEADER = struct.Struct("!4sBBB16s")
-PROBE, RETRY, INIT, SERVER, AUTH, RECORD = range(1, 7)
+PROBE, RETRY, INIT, SERVER, AUTH, RECORD, BUNDLE = range(1, 8)
 INIT_SIZE = 40 + 1 + 32 + 32 + 1184
 AUTH_SIZE = 3309 + 48 + 16
 SERVER_SIZE = 32 + 1088 + 3309 + 48
-PIECE = 1100
+PIECE = 400
+MAX_CELL = 472
+BUNDLE_OVERHEAD = HEADER.size + 5
 
 
 def header(kind, sid):
-    if not PROBE <= kind <= RECORD or type(sid) is not bytes or len(sid) != 16:
+    if not PROBE <= kind <= BUNDLE or type(sid) is not bytes or len(sid) != 16:
         raise ValueError("invalid packet type or session ID")
-    return HEADER.pack(b"QLP3", 3, 1, kind, sid)
+    return HEADER.pack(b"QLP4", 4, 1, kind, sid)
 
 
 def packet(kind, sid, body):
@@ -44,9 +46,50 @@ def parse(data):
     if not HEADER.size <= len(data) <= MAX_UDP:
         raise ValueError("invalid datagram length")
     magic, version, suite, kind, sid = HEADER.unpack_from(data)
-    if (magic, version, suite) != (b"QLP3", 3, 1) or not PROBE <= kind <= RECORD:
+    if (magic, version, suite) != (b"QLP4", 4, 1) or not PROBE <= kind <= BUNDLE:
         raise ValueError("unknown wire format")
     return kind, sid, data[HEADER.size:]
+
+
+def _member_sequence(sid, child):
+    if not HEADER.size + 24 <= len(child) <= MAX_CELL:
+        raise ValueError("invalid bundle member length")
+    kind, child_sid, record = parse(child)
+    if kind != RECORD or child_sid != sid:
+        raise ValueError("invalid bundle member")
+    return int.from_bytes(record[:8], "big")
+
+
+def bundle(sid, first, second):
+    if _member_sequence(sid, first) >= _member_sequence(sid, second):
+        raise ValueError("unordered bundle members")
+    return b"".join((header(BUNDLE, sid), b"\x02", struct.pack("!H", len(first)), first,
+                     struct.pack("!H", len(second)), second))
+
+
+def bundle_members(sid, body):
+    if not body or body[0] != 2:
+        raise ValueError("invalid bundle count")
+    offset = 1
+    children = []
+    previous = -1
+    for _ in range(2):
+        if offset + 2 > len(body):
+            raise ValueError("missing bundle length")
+        length = int.from_bytes(body[offset:offset + 2], "big")
+        offset += 2
+        if not HEADER.size + 24 <= length <= MAX_CELL or offset + length > len(body):
+            raise ValueError("invalid bundle member length")
+        child = body[offset:offset + length]
+        seq = _member_sequence(sid, child)
+        if seq <= previous:
+            raise ValueError("invalid bundle member")
+        children.append(child)
+        previous = seq
+        offset += length
+    if offset != len(body):
+        raise ValueError("trailing bundle bytes")
+    return tuple(children)
 
 
 def fragments(body):

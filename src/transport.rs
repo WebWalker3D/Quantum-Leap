@@ -27,16 +27,18 @@ use crate::{
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256, Sha384};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fmt, io,
-    net::SocketAddrV4,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
 
 pub type MessageDigest = [u8; 32];
-type Address = SocketAddrV4;
+type Address = SocketAddr;
 const WAITS: [u64; 6] = [1000, 2000, 4000, 4000, 4000, 4000];
+const HANDSHAKE_SPACING: Duration = Duration::from_millis(1);
 const HORIZON: Duration = Duration::from_secs(26);
 
 fn timeout() -> io::Error {
@@ -55,16 +57,15 @@ pub(crate) fn seconds() -> io::Result<u64> {
 
 pub(crate) fn cookie(key: &[u8], carrier: u8, sid: &Sid, addr: Address, stamp: u64) -> [u8; 40] {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key");
-    for part in [
-        b"QLP3/cookie\0".as_slice(),
-        &[carrier],
-        &addr.ip().octets(),
-        &addr.port().to_be_bytes(),
-        sid,
-        &stamp.to_be_bytes(),
-    ] {
-        mac.update(part);
+    mac.update(b"QLP4/cookie\0");
+    mac.update(&[carrier]);
+    match addr.ip() {
+        IpAddr::V4(ip) => mac.update(&ip.octets()),
+        IpAddr::V6(ip) => mac.update(&ip.octets()),
     }
+    mac.update(&addr.port().to_be_bytes());
+    mac.update(sid);
+    mac.update(&stamp.to_be_bytes());
     let mut out = [0; 40];
     out[..8].copy_from_slice(&stamp.to_be_bytes());
     out[8..].copy_from_slice(&mac.finalize().into_bytes());
@@ -84,14 +85,28 @@ pub(crate) fn valid_cookie(
         && crypto::equal(proof, &cookie(key, carrier, sid, addr, issued))
 }
 
+fn send_flight_fragment(
+    socket: &dyn DatagramIo,
+    addr: Address,
+    packet: &[u8],
+    end: Instant,
+    index_in_flight: usize,
+) -> io::Result<()> {
+    if index_in_flight > 0 {
+        std::thread::sleep(HANDSHAKE_SPACING.min(remaining(end)?));
+    }
+    remaining(end)?;
+    socket.send(addr, packet, end)
+}
+
 fn send_flight(
     socket: &dyn DatagramIo,
     addr: Address,
     packets: &[Vec<u8>],
     end: Instant,
 ) -> io::Result<()> {
-    for packet in packets {
-        socket.send(addr, packet, end)?;
+    for (index, packet) in packets.iter().enumerate() {
+        send_flight_fragment(socket, addr, packet, end, index)?;
     }
     Ok(())
 }
@@ -125,9 +140,8 @@ impl CachedFlight {
         if self.sent < WAITS.len() && now >= self.eligible && now < end {
             self.eligible = now + Duration::from_millis(100);
             self.sent += 1;
-            for _ in 0..self.packets.len() {
-                remaining(end)?;
-                socket.send(addr, &self.packets[self.cursor], end)?;
+            for index in 0..self.packets.len() {
+                send_flight_fragment(socket, addr, &self.packets[self.cursor], end, index)?;
                 self.cursor = (self.cursor + 1) % self.packets.len();
             }
         }
@@ -337,89 +351,222 @@ impl From<SendError> for io::Error {
     }
 }
 
+const SMSS: usize = 1200;
+const MAX_CWND: f64 = (1024 * 1024) as f64;
+
 struct Sent {
-    wire: Vec<u8>,
-    first: Instant,
-    attempts: usize,
+    wire: Arc<[u8]>,
+    last: Instant,
+    due: Option<Instant>,
+    attempts: u8,
+    serial: u64,
+    charge: usize,
+    bundled: bool,
+    fast_episode: Option<usize>,
+}
+
+enum Slot {
+    Pending(Sent),
+    Saved(Option<u64>),
 }
 
 struct Window {
     count: usize,
-    // The deque starts at the earliest unacknowledged position. None is a selective ACK.
     base: usize,
-    entries: VecDeque<Option<Sent>>,
+    grant: usize,
+    entries: VecDeque<Slot>,
+    outstanding: usize,
+    // Selectively saved cells, counted by their physical transmission serial.
+    evidence: BTreeMap<u64, usize>,
+    // Live charged sends that can still earn a fast repair in this episode.
+    candidates: BTreeSet<(u64, usize)>,
+    repairs: BTreeSet<usize>,
+    flight: usize,
+    serial: u64,
     cwnd: f64,
     threshold: f64,
     recovery: Option<usize>,
+    rescue: Option<usize>,
+    rebuilding_after_timeout: bool,
     srtt: Option<f64>,
     variation: f64,
     rto: Duration,
-    timer: Option<Instant>,
-    last_write: Option<Instant>,
+    tokens: f64,
+    refilled: Instant,
+    bundles: bool,
 }
 
 impl Window {
-    fn new(count: usize) -> Self {
+    fn new(count: usize, now: Instant) -> Self {
         Self {
             count,
             base: 0,
+            grant: 1,
             entries: VecDeque::new(),
-            cwnd: 1.,
-            threshold: WINDOW as f64,
+            outstanding: 0,
+            evidence: BTreeMap::new(),
+            candidates: BTreeSet::new(),
+            repairs: BTreeSet::new(),
+            flight: 0,
+            serial: 0,
+            cwnd: (10 * SMSS) as f64,
+            threshold: MAX_CWND,
             recovery: None,
+            rescue: None,
+            rebuilding_after_timeout: false,
             srtt: None,
             variation: 0.,
             rto: Duration::from_secs(1),
-            timer: None,
-            last_write: None,
+            tokens: SMSS as f64,
+            refilled: now,
+            bundles: true,
         }
     }
-
     fn next(&self) -> usize {
         self.base + self.entries.len()
     }
-
-    fn can_send(&self) -> bool {
-        self.next() < self.count
-            && self.entries.len() < WINDOW
-            && (self.base > 0 || self.next() == 0)
-            && self.entries.iter().flatten().count() < self.cwnd as usize
+    fn available(&self) -> usize {
+        self.grant
+            .min(self.base + WINDOW)
+            .saturating_sub(self.next())
     }
-
-    fn pace(&self) -> Duration {
-        Duration::from_secs_f64((self.srtt.unwrap_or(0.) / self.cwnd).max(0.001))
+    fn rate(&self) -> f64 {
+        self.cwnd / self.srtt.unwrap_or(0.1).max(0.001)
     }
-
-    fn record_send(&mut self, wire: Vec<u8>, now: Instant) -> &[u8] {
-        self.entries.push_back(Some(Sent {
+    fn refill(&mut self, now: Instant) {
+        self.tokens = (self.tokens + now.duration_since(self.refilled).as_secs_f64() * self.rate())
+            .min((2 * SMSS) as f64);
+        self.refilled = now;
+    }
+    fn fits(&self, n: usize) -> bool {
+        self.flight + n <= self.cwnd as usize
+    }
+    fn paced_at(&self, bytes: usize, now: Instant) -> Instant {
+        now + Duration::from_secs_f64(((bytes as f64 - self.tokens).max(0.)) / self.rate())
+    }
+    fn add_new(&mut self, wire: Arc<[u8]>, now: Instant) {
+        self.outstanding += 1;
+        self.entries.push_back(Slot::Pending(Sent {
             wire,
-            first: now,
-            attempts: 1,
+            last: now,
+            due: None,
+            attempts: 0,
+            serial: 0,
+            charge: 0,
+            bundled: false,
+            fast_episode: None,
         }));
-        self.timer.get_or_insert(now + self.rto);
-        &self.entries.back().unwrap().as_ref().unwrap().wire
     }
-
-    fn loss(&mut self, now: Instant) -> io::Result<&[u8]> {
+    fn cell(&self, index: usize) -> &Sent {
+        let Slot::Pending(cell) = &self.entries[index - self.base] else {
+            unreachable!()
+        };
+        cell
+    }
+    fn dispatch(&mut self, indices: &[usize], now: Instant) -> io::Result<()> {
+        let bundled = indices.len() == 2;
+        self.serial += 1;
+        for &index in indices {
+            let Slot::Pending(cell) = &mut self.entries[index - self.base] else {
+                unreachable!()
+            };
+            if cell.attempts == 6 {
+                return Err(timeout());
+            }
+            debug_assert_eq!(cell.charge, 0);
+            cell.attempts += 1;
+            cell.serial = self.serial;
+            if cell.fast_episode.is_none() || cell.fast_episode != self.recovery {
+                self.candidates.insert((cell.serial, index));
+            }
+            cell.last = now;
+            cell.due = Some(now + self.rto);
+            cell.bundled = bundled;
+            cell.charge = cell.wire.len()
+                + if bundled {
+                    wire::BUNDLE_OVERHEAD / 2
+                } else {
+                    0
+                };
+            self.flight += cell.charge;
+            self.tokens -= cell.charge as f64;
+            self.repairs.remove(&index);
+        }
+        debug_assert!(self.flight <= self.cwnd as usize);
+        debug_assert!(self.tokens >= 0.);
+        Ok(())
+    }
+    fn declare_loss(&mut self, index: usize) {
+        let Slot::Pending(cell) = &mut self.entries[index - self.base] else {
+            unreachable!()
+        };
+        self.candidates.remove(&(cell.serial, index));
+        self.flight -= std::mem::take(&mut cell.charge);
+        self.repairs.insert(index);
+    }
+    fn enter_recovery(&mut self) {
         if self.recovery.is_none() {
             self.recovery = Some(self.next() - 1);
-            self.threshold = (self.cwnd / 2.).max(2.);
+            self.threshold = (self.cwnd / 2.).max((2 * SMSS) as f64);
+            self.cwnd = self.threshold;
         }
-        self.cwnd = 1.;
-        self.rto = (self.rto * 2).min(Duration::from_secs(4));
-        self.timer = Some(now + self.rto);
-        let hole = self
-            .entries
-            .front_mut()
-            .and_then(Option::as_mut)
-            .expect("timer owns a hole");
-        if hole.attempts == 6 {
-            return Err(timeout());
-        }
-        hole.attempts += 1;
-        Ok(&hole.wire)
     }
-
+    fn timer(&self) -> Option<Instant> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        // A fast repair waiting for space retains its original deadline.
+        // Explicitly expired timeout losses are already queued for repair.
+        self.cell(self.base).due
+    }
+    fn on_timeout(&mut self) {
+        if self.cell(self.base).bundled {
+            self.bundles = false;
+        }
+        self.enter_recovery();
+        self.rto = (self.rto * 2).min(Duration::from_secs(4));
+        self.cwnd = SMSS as f64;
+        self.rescue = Some(self.base);
+        self.rebuilding_after_timeout = true;
+        self.candidates.clear();
+        // Retain all ciphertexts and their attempt counters. Only the oldest
+        // gets a rescue transmission before its acknowledgement.
+        for (offset, slot) in self.entries.iter_mut().enumerate() {
+            if let Slot::Pending(cell) = slot {
+                cell.charge = 0;
+                cell.due = None;
+                self.repairs.insert(self.base + offset);
+            }
+        }
+        self.flight = 0;
+    }
+    fn fast_loss(&mut self) {
+        if self.rescue.is_some() {
+            return;
+        }
+        // Unambiguous evidence comes from first transmissions, issued in cell order.
+        // A later first-send serial is therefore also a later cell position.
+        let Some(&cutoff) = self.evidence.keys().rev().nth(2) else {
+            return;
+        };
+        while let Some(&(serial, index)) = self.candidates.first() {
+            if serial >= cutoff {
+                break;
+            }
+            self.enter_recovery();
+            let Slot::Pending(hole) = &mut self.entries[index - self.base] else {
+                unreachable!()
+            };
+            hole.fast_episode = self.recovery;
+            self.declare_loss(index);
+        }
+    }
+    fn grow(&mut self, bytes: usize) {
+        let slow = (self.threshold - self.cwnd).max(0.).min(bytes as f64);
+        self.cwnd += slow;
+        let avoidance = SMSS as f64 * (bytes as f64 - slow) / self.cwnd;
+        self.cwnd = (self.cwnd + avoidance).min(MAX_CWND);
+    }
     fn sample(&mut self, seconds: f64) {
         if let Some(old) = self.srtt {
             self.variation = 0.75 * self.variation + 0.25 * (old - seconds).abs();
@@ -432,75 +579,128 @@ impl Window {
             (self.srtt.unwrap() + (4. * self.variation).max(0.001)).clamp(0.2, 4.),
         );
     }
-
-    fn acknowledge(&mut self, seq: u64, base: usize, mask: u16, now: Instant) -> io::Result<()> {
+    fn acknowledge(
+        &mut self,
+        seq: u64,
+        base: usize,
+        limit: usize,
+        mask: &[u8],
+        now: Instant,
+    ) -> io::Result<()> {
         let sent = self.next();
         if base >= self.count
             || base > sent
-            || mask & 1 != 0
-            || (u32::from(mask) >> (sent - base).min(WINDOW)) != 0
-            || seq != base as u64 + u64::from(mask.count_ones())
+            || limit < base
+            || limit > self.count.min(base + WINDOW)
+            || mask.len() > WINDOW / 8
+            || mask.last() == Some(&0)
+            || mask.first().is_some_and(|b| b & 1 != 0)
             || seq == 0
+            || seq != base as u64 + mask.iter().map(|b| u64::from(b.count_ones())).sum::<u64>()
         {
             return Err(invalid("invalid ACK snapshot or sequence"));
         }
-        let known = |index: usize| {
-            index < base || (index - base < WINDOW && mask & (1 << (index - base)) != 0)
-        };
-        if sent == self.count
-            && self
-                .entries
-                .iter()
-                .enumerate()
-                .all(|(i, e)| e.is_none() || known(self.base + i))
-        {
-            return Err(invalid("ACK cannot complete a message"));
-        }
-        let mut sample = None;
-        let mut progress = 0;
-        for (i, e) in self.entries.iter_mut().enumerate() {
-            if known(self.base + i)
-                && let Some(chunk) = e.take()
-            {
-                if chunk.attempts == 1 {
-                    sample = Some(now.duration_since(chunk.first).as_secs_f64());
-                }
-                progress += 1;
+        let mut fresh = Vec::new();
+        for index in self.base..base {
+            if matches!(self.entries[index - self.base], Slot::Pending(_)) {
+                fresh.push(index);
             }
         }
-        if progress == 0 {
+        for (byte, &octet) in mask.iter().enumerate() {
+            let mut bits = octet;
+            while bits != 0 {
+                let index = base + byte * 8 + bits.trailing_zeros() as usize;
+                if index >= limit || index >= sent {
+                    return Err(invalid("ACK names ungranted or unsent cell"));
+                }
+                if index >= self.base && matches!(self.entries[index - self.base], Slot::Pending(_))
+                {
+                    fresh.push(index);
+                }
+                bits &= bits - 1;
+            }
+        }
+        if sent == self.count && fresh.len() == self.outstanding {
+            return Err(invalid("ACK cannot complete a message"));
+        }
+        self.grant = self.grant.max(limit);
+        if fresh.is_empty() {
             return Ok(());
         }
-        while self.entries.front().is_some_and(Option::is_none) {
+        self.refill(now);
+        let first_proof = self.base == 0;
+        let mut sample = None;
+        let mut bytes = 0;
+        self.outstanding -= fresh.len();
+        for index in fresh {
+            // An ACK for exact retransmitted ciphertext cannot identify which attempt arrived.
+            let pending = self.cell(index);
+            let serial = (pending.attempts == 1).then_some(pending.serial);
+            let slot = &mut self.entries[index - self.base];
+            let Slot::Pending(cell) = std::mem::replace(slot, Slot::Saved(serial)) else {
+                unreachable!()
+            };
+            if let Some(serial) = serial {
+                *self.evidence.entry(serial).or_default() += 1;
+            }
+            self.candidates.remove(&(cell.serial, index));
+            self.repairs.remove(&index);
+            if self.rescue == Some(index) && cell.charge != 0 {
+                self.rescue = None;
+            }
+            bytes += cell.charge;
+            if cell.attempts == 1 {
+                sample = Some(now.duration_since(cell.last).as_secs_f64());
+            }
+        }
+        self.flight -= bytes;
+        while let Some(Slot::Saved(serial)) = self.entries.front() {
+            if let Some(serial) = serial {
+                let n = self.evidence.get_mut(serial).unwrap();
+                *n -= 1;
+                if *n == 0 {
+                    self.evidence.remove(serial);
+                }
+            }
             self.entries.pop_front();
             self.base += 1;
         }
         if let Some(rtt) = sample {
             self.sample(rtt);
         }
-        if let Some(boundary) = self.recovery {
-            if self.base > boundary {
-                self.recovery = None;
-            }
-        } else {
-            for _ in 0..progress {
-                self.cwnd = (self.cwnd
-                    + if self.cwnd < self.threshold {
-                        1.
-                    } else {
-                        1. / self.cwnd
-                    })
-                .min(WINDOW as f64);
+        // A delayed pre-timeout ACK can satisfy the designated rescue before it
+        // is dispatched. Transfer its single-send gate to the next remaining hole.
+        if self.rescue.is_some_and(|i| i < self.base) {
+            self.rescue = (!self.entries.is_empty()).then_some(self.base);
+        }
+        if first_proof && !self.rebuilding_after_timeout {
+            self.cwnd = (10 * SMSS) as f64;
+        } else if self.recovery.is_none() || self.rebuilding_after_timeout && self.rescue.is_none()
+        {
+            // RTO clears all earlier charges; only post-timeout sends can contribute bytes.
+            self.grow(bytes);
+        }
+        if self.recovery.is_some_and(|end| self.base > end) {
+            self.recovery = None;
+            self.rebuilding_after_timeout = false;
+            // Any repaired cells issued beyond the old frontier are eligible in the new episode.
+            for (offset, slot) in self.entries.iter().enumerate() {
+                if let Slot::Pending(cell) = slot
+                    && cell.fast_episode.is_some()
+                    && cell.charge > 0
+                {
+                    self.candidates.insert((cell.serial, self.base + offset));
+                }
             }
         }
-        self.timer = (!self.entries.is_empty()).then_some(now + self.rto);
+        self.fast_loss();
         Ok(())
     }
 }
 
 pub fn send(
     socket: &mut Carrier,
-    addr: Address,
+    addr: impl Into<SocketAddr>,
     me: &Identity,
     peer: &Pin,
     message: &[u8],
@@ -519,15 +719,40 @@ pub fn send(
 
 pub fn send_for_service(
     socket: &mut Carrier,
-    addr: Address,
+    addr: impl Into<SocketAddr>,
     me: &Identity,
     peer: &Pin,
     message: &[u8],
     service: &str,
     end: Instant,
 ) -> Result<MessageDigest, SendError> {
+    if service == crypto::OBJECT_SERVICE {
+        return Err(invalid("reserved object service").into());
+    }
+    let addr = addr.into();
     socket.check_peer(addr)?;
     send_on(socket, socket.id(), addr, me, peer, message, service, end)
+}
+
+pub(crate) fn send_object_payload(
+    socket: &mut Carrier,
+    addr: Address,
+    me: &Identity,
+    peer: &Pin,
+    message: &[u8],
+    end: Instant,
+) -> Result<MessageDigest, SendError> {
+    socket.check_peer(addr)?;
+    send_on(
+        socket,
+        socket.id(),
+        addr,
+        me,
+        peer,
+        message,
+        crypto::OBJECT_SERVICE,
+        end,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -542,7 +767,7 @@ fn send_on(
     end: Instant,
 ) -> Result<MessageDigest, SendError> {
     if message.len() > MAX_MESSAGE {
-        return Err(invalid("message exceeds 8 MiB").into());
+        return Err(invalid("message exceeds 65 MiB").into());
     }
     crypto::distinct(me, peer)?;
     let service = crypto::service_id(service)?;
@@ -584,16 +809,26 @@ fn send_on(
 }
 
 #[derive(Default)]
-struct Recent(VecDeque<Vec<u8>>);
+struct Recent {
+    order: VecDeque<u64>,
+    images: HashMap<u64, Arc<[u8]>>,
+}
 impl Recent {
-    fn keep(&mut self, raw: Vec<u8>) {
-        if self.0.len() == WINDOW {
-            self.0.pop_front();
+    fn keep(&mut self, image: impl Into<Arc<[u8]>>) {
+        let image = image.into();
+        let sequence = authenticated_sequence(&image);
+        if self.order.len() == WINDOW {
+            self.images.remove(&self.order.pop_front().unwrap());
         }
-        self.0.push_back(raw);
+        self.order.push_back(sequence);
+        self.images.insert(sequence, image);
     }
     fn contains(&self, raw: &[u8]) -> bool {
-        self.0.iter().any(|p| p == raw)
+        raw.len() >= wire::HEADER + 8
+            && self
+                .images
+                .get(&authenticated_sequence(raw))
+                .is_some_and(|p| &**p == raw)
     }
 }
 
@@ -614,51 +849,119 @@ fn send_message(
     outcome: &mut SendOutcome,
     end: Instant,
 ) -> io::Result<()> {
-    let mut window = Window::new(chunks(message.len()));
+    let mut window = Window::new(chunks(message.len()), Instant::now());
     let total = (message.len() as u32).to_be_bytes();
     let receipt = [&[RECEIPT], id.as_slice(), &total, digest].concat();
     let mut outgoing = Recent::default();
+    let mut writes = 0;
+    let wire_size = |index: usize| {
+        (message.len() - index * wire::PIECE).min(wire::PIECE) + wire::MAX_CHILD - wire::PIECE
+    };
     loop {
         remaining(end)?;
         let now = Instant::now();
-        let mut wake = window.timer.unwrap_or(end).min(end);
-        let repair = window.timer.is_some_and(|timer| now >= timer);
-        if repair || window.can_send() {
-            let allowed = window.last_write.map_or(now, |t| t + window.pace());
-            if now >= allowed {
-                let wire = if repair {
-                    window.loss(now)?
-                } else {
-                    let start = window.next() * wire::PIECE;
-                    let part = &message[start..(start + wire::PIECE).min(message.len())];
-                    let packet = session.records.seal(
-                        &[
-                            &[DATA],
-                            id.as_slice(),
-                            &(start as u32).to_be_bytes(),
-                            &total,
-                            part,
-                        ]
-                        .concat(),
-                    )?;
-                    remaining(end)?;
-                    outgoing.keep(packet.clone());
-                    window.record_send(packet, Instant::now())
-                };
-                *outcome = SendOutcome::Unconfirmed;
-                socket.send(session.addr, wire, end)?;
-                window.last_write = Some(Instant::now());
-                continue;
-            }
-            wake = if repair {
-                end.min(allowed)
-            } else {
-                wake.min(allowed)
-            };
+        window.refill(now);
+        if window.timer().is_some_and(|due| due <= now) {
+            window.on_timeout();
         }
-        let (addr, raw) = match socket.read_until(wake, end) {
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,
-            result => result?,
+        let polled = if writes == 2 {
+            writes = 0;
+            socket.poll_read(end)?
+        } else {
+            None
+        };
+        let (addr, raw) = if let Some(packet) = polled {
+            packet
+        } else {
+            let mut wake = end.min(window.timer().unwrap_or(end));
+            let repair = window
+                .repairs
+                .first()
+                .copied()
+                .filter(|i| window.rescue.is_none_or(|r| r == *i));
+            let index = repair.unwrap_or_else(|| window.next());
+            let new = repair.is_none()
+                && window.repairs.is_empty()
+                && window.rescue.is_none()
+                && window.available() > 0;
+            if repair.is_some() || new {
+                let single = if new {
+                    wire_size(index)
+                } else {
+                    window.cell(index).wire.len()
+                };
+                let mut size = single;
+                let mut bundled = false;
+                if new && index != 0 && window.bundles && window.available() >= 2 {
+                    let pair = single + wire_size(index + 1) + wire::BUNDLE_OVERHEAD;
+                    if window.fits(pair) && window.tokens >= pair as f64 {
+                        size = pair;
+                        bundled = true;
+                    }
+                }
+                if window.fits(size) {
+                    if window.tokens >= size as f64 {
+                        let pair = [index, index + 1];
+                        let indices = &pair[..if bundled { 2 } else { 1 }];
+                        if new {
+                            for &i in indices {
+                                let start = i * wire::PIECE;
+                                let part =
+                                    &message[start..(start + wire::PIECE).min(message.len())];
+                                let packet: Arc<[u8]> = session
+                                    .records
+                                    .seal(
+                                        &[
+                                            &[DATA],
+                                            id.as_slice(),
+                                            &(start as u32).to_be_bytes(),
+                                            &total,
+                                            part,
+                                        ]
+                                        .concat(),
+                                    )?
+                                    .into();
+                                outgoing.keep(Arc::clone(&packet));
+                                window.add_new(packet, now);
+                            }
+                        }
+                        remaining(end)?;
+                        window.dispatch(indices, Instant::now())?;
+                        let aggregate;
+                        let wire = if bundled {
+                            aggregate = wire::bundle(
+                                &session.sid,
+                                &window.cell(index).wire,
+                                &window.cell(index + 1).wire,
+                            );
+                            aggregate.as_slice()
+                        } else {
+                            window.cell(index).wire.as_ref()
+                        };
+                        *outcome = SendOutcome::Unconfirmed;
+                        if let Err(e) = socket.send(session.addr, wire, end) {
+                            if !bundled
+                                || e.raw_os_error()
+                                    != Some(rustix::io::Errno::MSGSIZE.raw_os_error())
+                            {
+                                return Err(e);
+                            }
+                            window.bundles = false;
+                            for &i in indices {
+                                window.declare_loss(i);
+                            }
+                        }
+                        writes += 1;
+                        continue;
+                    }
+                    wake = wake.min(window.paced_at(size, now));
+                }
+            }
+            writes = 0;
+            match socket.read_until(wake, end) {
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,
+                result => result?,
+            }
         };
         remaining(end)?;
         let Ok((wire::RECORD, sid, _)) = wire::parse(&raw) else {
@@ -684,13 +987,14 @@ fn send_message(
             }
             return Ok(());
         }
-        if plain.len() != 23 || plain[0] != ACK || plain[1..17] != *id {
+        if plain.len() < 25 || plain[0] != ACK || plain[1..17] != *id {
             return Err(invalid("authenticated invalid acknowledgment"));
         }
         window.acknowledge(
             sequence,
             u32::from_be_bytes(plain[17..21].try_into().unwrap()) as usize,
-            u16::from_be_bytes(plain[21..23].try_into().unwrap()),
+            u32::from_be_bytes(plain[21..25].try_into().unwrap()) as usize,
+            &plain[25..],
             Instant::now(),
         )?;
     }
@@ -721,34 +1025,60 @@ fn respond_to_data(
     }
 }
 
-fn next_record(
-    socket: &dyn DatagramIo,
-    session: &mut Session,
-    requests: &Recent,
-    echoes: &Recent,
-    cached: &mut CachedFlight,
-    end: Instant,
-) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    loop {
-        remaining(end)?;
-        let (addr, raw) = match socket.read(end) {
-            Err(e) if asynchronous_route_error(&e) => continue,
-            result => result?,
-        };
-        remaining(end)?;
-        let Ok((wire::RECORD, sid, _)) = wire::parse(&raw) else {
-            continue;
-        };
-        if addr != session.addr || sid != session.sid {
-            continue;
-        }
-        if requests.contains(&raw) {
-            respond_to_data(socket, cached, addr, end)?;
-        } else if !echoes.contains(&raw)
-            && let Some(plain) = session.records.try_open(&raw)?
-        {
+struct Reader {
+    pending: Option<Vec<u8>>,
+}
+impl Reader {
+    #[allow(clippy::too_many_arguments)]
+    fn next(
+        &mut self,
+        socket: &dyn DatagramIo,
+        session: &mut Session,
+        requests: &Recent,
+        echoes: &Recent,
+        cached: &mut CachedFlight,
+        message: Option<&Message>,
+        end: Instant,
+    ) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        loop {
             remaining(end)?;
-            return Ok((raw, plain));
+            let (raw, bundled) = if let Some(inner) = self.pending.take() {
+                (inner, true)
+            } else {
+                let (addr, raw) = match socket.read(end) {
+                    Err(e) if asynchronous_route_error(&e) => continue,
+                    result => result?,
+                };
+                remaining(end)?;
+                let Ok((kind, sid, body)) = wire::parse(&raw) else {
+                    continue;
+                };
+                if addr != session.addr || sid != session.sid {
+                    continue;
+                }
+                match kind {
+                    wire::RECORD => (raw, false),
+                    wire::BUNDLE => {
+                        let Ok([first, second]) = wire::bundle_members(&sid, body) else {
+                            continue;
+                        };
+                        self.pending = Some(second.to_vec());
+                        (first.to_vec(), true)
+                    }
+                    _ => continue,
+                }
+            };
+            if requests.contains(&raw) {
+                respond_to_data(socket, cached, session.addr, end)?;
+            } else if !(bundled && message.is_none() || echoes.contains(&raw))
+                && let Some(plain) = session.records.open_if(&raw, |plain| {
+                    !bundled
+                        || message.is_some_and(|m| m.accepts(authenticated_sequence(&raw), plain))
+                })?
+            {
+                remaining(end)?;
+                return Ok((raw, plain));
+            }
         }
     }
 }
@@ -770,10 +1100,71 @@ pub fn receive_for_service(
     service: &str,
     end: Instant,
 ) -> io::Result<MessageDigest> {
-    if socket.local_addr()?.ip().is_unspecified() {
-        return Err(invalid("receiver requires a concrete IPv4 bind address"));
+    receive_for_service_with_credit(socket, me, peer, deliver, service, WINDOW, end)
+}
+pub fn receive_with_credit(
+    socket: &mut Carrier,
+    me: &Identity,
+    peer: &Pin,
+    deliver: impl FnOnce(&[u8]) -> io::Result<()>,
+    credit: usize,
+    end: Instant,
+) -> io::Result<MessageDigest> {
+    receive_for_service_with_credit(
+        socket,
+        me,
+        peer,
+        deliver,
+        crypto::DEFAULT_SERVICE,
+        credit,
+        end,
+    )
+}
+pub fn receive_for_service_with_credit(
+    socket: &mut Carrier,
+    me: &Identity,
+    peer: &Pin,
+    deliver: impl FnOnce(&[u8]) -> io::Result<()>,
+    service: &str,
+    credit: usize,
+    end: Instant,
+) -> io::Result<MessageDigest> {
+    if service == crypto::OBJECT_SERVICE {
+        return Err(invalid("reserved object service"));
     }
-    receive_on(socket, socket.id(), me, peer, deliver, service, end)
+    receive_bound(socket, me, peer, deliver, service, credit, end)
+}
+pub(crate) fn receive_object_payload(
+    socket: &mut Carrier,
+    me: &Identity,
+    peer: &Pin,
+    deliver: impl FnOnce(&[u8]) -> io::Result<()>,
+    credit: usize,
+    end: Instant,
+) -> io::Result<MessageDigest> {
+    receive_bound(
+        socket,
+        me,
+        peer,
+        deliver,
+        crypto::OBJECT_SERVICE,
+        credit,
+        end,
+    )
+}
+fn receive_bound(
+    socket: &mut Carrier,
+    me: &Identity,
+    peer: &Pin,
+    deliver: impl FnOnce(&[u8]) -> io::Result<()>,
+    service: &str,
+    credit: usize,
+    end: Instant,
+) -> io::Result<MessageDigest> {
+    if socket.local_addr()?.ip().is_unspecified() {
+        return Err(invalid("receiver requires a concrete IP bind address"));
+    }
+    receive_on(socket, socket.id(), me, peer, deliver, service, credit, end)
 }
 
 fn accept_message(
@@ -790,6 +1181,7 @@ fn accept_message(
     Ok((digest, receipt, close))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn receive_on(
     socket: &dyn DatagramIo,
     carrier: u8,
@@ -797,13 +1189,19 @@ fn receive_on(
     peer: &Pin,
     deliver: impl FnOnce(&[u8]) -> io::Result<()>,
     service: &str,
+    credit: usize,
     end: Instant,
 ) -> io::Result<MessageDigest> {
+    if !(1..=WINDOW).contains(&credit) {
+        return Err(invalid("receiver credit outside 1..2048"));
+    }
     crypto::distinct(me, peer)?;
     let service = crypto::service_id(service)?;
     let key = Zeroizing::new(random::<32>()?);
-    let selected = crate::admission::admit(socket, carrier, me, peer, key.as_ref(), service, end)?;
+    let mut selected =
+        crate::admission::admit(socket, carrier, me, peer, key.as_ref(), service, end)?;
     drop(key);
+    selected.2.set_credit(credit)?;
     receive_selected(socket, selected, deliver, end)
 }
 
@@ -815,6 +1213,7 @@ fn receive_selected(
 ) -> io::Result<MessageDigest> {
     let (mut session, mut request, mut message, mut complete) = selected;
     let mut requests = Recent::default();
+    let mut reader = Reader { pending: None };
     let mut echoes = Recent::default();
     loop {
         requests.keep(request);
@@ -835,7 +1234,16 @@ fn receive_selected(
             let mut cached = CachedFlight::new(vec![receipt]);
             // The callback committed; all further network operations are best effort.
             if respond_to_data(socket, &mut cached, session.addr, until).is_ok() {
-                let _ = next_record(socket, &mut session, &requests, &echoes, &mut cached, until)
+                let _ = reader
+                    .next(
+                        socket,
+                        &mut session,
+                        &requests,
+                        &echoes,
+                        &mut cached,
+                        None,
+                        until,
+                    )
                     .and_then(|(raw, plain)| {
                         if authenticated_sequence(&raw) == count && crypto::equal(&plain, &close) {
                             Ok(())
@@ -851,8 +1259,15 @@ fn receive_selected(
         echoes.keep(reply.clone());
         let mut cached = CachedFlight::new(vec![reply]);
         respond_to_data(socket, &mut cached, session.addr, idle)?;
-        let (raw, plain) =
-            next_record(socket, &mut session, &requests, &echoes, &mut cached, idle)?;
+        let (raw, plain) = reader.next(
+            socket,
+            &mut session,
+            &requests,
+            &echoes,
+            &mut cached,
+            Some(&message),
+            idle,
+        )?;
         complete = message.append(authenticated_sequence(&raw), &plain)?;
         request = raw;
     }
@@ -865,127 +1280,198 @@ mod tests {
     use ml_dsa::Keypair;
     use std::net::Ipv4Addr;
 
+    fn issue(w: &mut Window, members: usize, now: Instant) {
+        // A deterministic monotonic clock controls token refill in the caller.
+        let start = w.next();
+        for _ in 0..members {
+            w.add_new(vec![0; wire::MAX_CHILD].into(), now);
+        }
+        let pair = [start, start + 1];
+        w.dispatch(&pair[..members], now).unwrap();
+    }
     #[test]
-    fn controller_handles_stale_progress_karn_and_single_hole_recovery() {
+    fn physical_evidence_charge_pacing_and_one_fast_repair() {
         let t = Instant::now();
         let ms = |n| t + Duration::from_millis(n);
-        let mut w = Window::new(40);
-        assert!(w.can_send());
-        w.record_send(vec![0], t);
-        assert!(!w.can_send());
-        w.acknowledge(1, 1, 0, ms(100)).unwrap();
+        let mut w = Window::new(30, t);
+        assert_eq!(w.available(), 1);
+        issue(&mut w, 1, t);
+        assert_eq!((w.flight, w.available()), (472, 0));
+        w.acknowledge(1, 1, 30, &[], ms(100)).unwrap();
+        assert_eq!(w.cwnd, 12000.);
         assert_eq!(w.rto, Duration::from_millis(300));
-        assert_eq!(w.cwnd, 2.);
-        assert_eq!(w.pace(), Duration::from_millis(50));
-        assert_eq!(w.timer, None);
-        w.record_send(vec![1], ms(150));
-        w.record_send(vec![2], ms(200));
-        assert_eq!(w.timer, Some(ms(450)));
-        // Highest newly acknowledged eligible chunk, 2, took 200 ms.
-        w.acknowledge(3, 3, 0, ms(400)).unwrap();
-        assert!((w.srtt.unwrap() - 0.1125).abs() < 1e-12);
-        assert_eq!(w.rto, Duration::from_micros(362500));
-        assert_eq!(w.cwnd, 4.);
-        for index in 3..7 {
-            w.record_send(vec![index], ms(500));
+        for (at, members) in [(110, 2), (120, 2), (130, 2), (140, 1)] {
+            w.refill(ms(at));
+            issue(&mut w, members, ms(at));
         }
-        let due = w.timer.unwrap();
-        for attempt in 1..=2 {
-            assert_eq!(w.loss(due).unwrap(), [3]);
-            assert_eq!(w.threshold, 2.);
-            assert_eq!(w.recovery, Some(6));
-            assert_eq!(w.cwnd, 1.);
-            assert_eq!(w.rto, Duration::from_micros(362500 * (1 << attempt)));
-        }
+        assert_eq!(w.flight, 3 * 972 + 472);
+        let due = w.timer();
+        // Cells 3,4,5,6 establish two later physical writes.
+        w.acknowledge(5, 1, 30, &[0b111100], ms(150)).unwrap();
+        assert!(w.repairs.is_empty());
+        assert_eq!(w.timer(), due);
+        assert_eq!(w.flight, 972 + 472);
+        // Cell 7 is a third later physical write.
+        w.acknowledge(6, 1, 30, &[0b1111100], ms(160)).unwrap();
+        // Both holes have three later physical witnesses, so both charges expire immediately.
+        assert_eq!(w.repairs, BTreeSet::from([1, 2]));
+        assert_eq!(w.flight, 0);
+        let threshold = w.threshold;
         let srtt = w.srtt;
-        w.acknowledge(4, 4, 0, ms(1000)).unwrap();
-        assert_eq!(w.srtt, srtt); // retransmitted chunk has no unambiguous RTT.
-        assert_eq!(w.recovery, Some(6));
-        let timer = w.timer;
-        w.acknowledge(3, 3, 0, ms(1100)).unwrap();
-        assert_eq!(w.timer, timer);
-        w.acknowledge(7, 7, 0, ms(1200)).unwrap();
-        assert!(w.recovery.is_none());
-        assert_eq!(w.cwnd, 1.);
-        assert!(w.timer.is_none());
-        w.record_send(vec![7], ms(1300));
-        for _ in 1..6 {
-            let t = w.timer.unwrap();
-            assert_eq!(w.loss(t).unwrap(), [7]);
+        w.refill(ms(170));
+        w.dispatch(&[1], ms(170)).unwrap();
+        assert_eq!(w.flight, 472);
+        assert_eq!(w.repairs.first(), Some(&2));
+        assert!(w.fits(472) && w.tokens >= 472.);
+        w.dispatch(&[2], ms(170)).unwrap();
+        assert!(w.repairs.is_empty());
+        let due = w.timer();
+        w.acknowledge(6, 1, 20, &[0b1111100], ms(180)).unwrap();
+        assert_eq!(
+            (w.flight, w.threshold, w.timer(), w.grant),
+            (944, threshold, due, 30)
+        );
+        assert!(w.repairs.is_empty());
+        w.acknowledge(7, 2, 30, &[0b111110], ms(200)).unwrap();
+        assert_eq!(w.srtt, srtt); // Karn excludes repaired cell 1.
+        assert_eq!(w.threshold, threshold); // same recovery episode for cell 2
+        w.refill(ms(3000));
+        assert_eq!(w.tokens, 2400.);
+        assert_eq!(w.cwnd, threshold);
+    }
+    #[test]
+    fn oldest_hole_timeout_expires_charges_releases_one_repair_and_caps_attempts() {
+        let t = Instant::now();
+        let mut w = Window::new(12, t);
+        issue(&mut w, 1, t);
+        let at = t + Duration::from_millis(100);
+        w.acknowledge(1, 1, 12, &[], at).unwrap();
+        issue(&mut w, 2, at);
+        let due = w.timer().unwrap();
+        w.refill(due);
+        w.on_timeout();
+        assert_eq!(
+            (w.flight, w.rescue, w.cwnd, w.bundles),
+            (0, Some(1), 1200., false)
+        );
+        assert_eq!(w.timer(), None);
+        for attempt in 2..=6 {
+            let at = w.refilled;
+            w.dispatch(&[1], at).unwrap();
+            assert_eq!(w.cell(1).attempts, attempt);
+            assert_eq!(w.flight, 472);
+            assert_eq!(w.cell(2).attempts, 1);
+            assert_eq!(w.rescue, Some(1));
+            w.acknowledge(1, 1, 12, &[], at).unwrap();
+            assert_eq!(w.rescue, Some(1));
+            w.refill(w.timer().unwrap());
+            w.on_timeout();
         }
         assert_eq!(w.rto, Duration::from_secs(4));
         assert_eq!(
-            w.loss(w.timer.unwrap()).unwrap_err().kind(),
+            w.dispatch(&[1], w.refilled).unwrap_err().kind(),
             io::ErrorKind::TimedOut
         );
     }
-
     #[test]
-    fn lossless_300ms_window_converges_without_spurious_timeout() {
-        let start = Instant::now();
-        let rtt = Duration::from_millis(300);
-        let mut now = start;
-        let mut w = Window::new(96);
-        let mut arrivals = VecDeque::new();
-        let mut peak = 0;
-        loop {
-            let write = w
-                .can_send()
-                .then(|| w.last_write.map_or(now, |t| t + w.pace()).max(now));
-            let ack = arrivals.front().copied();
-            if let Some(due) = write
-                && ack.is_none_or(|(arrival, _)| due < arrival)
-            {
-                now = due;
-                let index = w.next();
-                w.record_send(vec![], now);
-                w.last_write = Some(now);
-                arrivals.push_back((now + rtt, index));
-                peak = peak.max(arrivals.len());
-            } else {
-                let (arrival, index) = arrivals.pop_front().expect("active transfer");
-                now = arrival;
-                assert!(w.timer.is_some_and(|timer| timer >= now));
-                if index + 1 == w.count {
-                    break;
-                }
-                w.acknowledge((index + 1) as u64, index + 1, 0, now)
-                    .unwrap();
-            }
+    fn rescue_ack_grows_charged_bytes_while_expired_and_duplicate_acks_cannot() {
+        let t = Instant::now();
+        let ms = |v| t + Duration::from_millis(v);
+        let mut w = Window::new(30, t);
+        issue(&mut w, 1, t);
+        w.acknowledge(1, 1, 30, &[], ms(100)).unwrap();
+        for i in 1..=5 {
+            w.refill(ms(100 + i * 10));
+            issue(&mut w, 2, ms(100 + i * 10));
         }
-        assert_eq!(peak, 16);
-        assert!((w.srtt.unwrap() - 0.3).abs() < 1e-12);
-        assert!(now - start < rtt * 20);
+        w.refill(ms(500));
+        w.on_timeout();
+        let boundary = w.recovery;
+        assert_eq!(w.flight, 0);
+        w.dispatch(&[1], ms(500)).unwrap();
+        // Delayed ACK for original cell 3. Its charge had already expired.
+        w.acknowledge(2, 1, 30, &[4], ms(510)).unwrap();
+        assert_eq!((w.cwnd, w.flight, w.rescue), (1200., 472, Some(1)));
+        w.acknowledge(3, 2, 30, &[2], ms(520)).unwrap();
+        assert_eq!(
+            (w.cwnd, w.flight, w.rescue, w.recovery),
+            (1672., 0, None, boundary)
+        );
+        w.acknowledge(3, 2, 30, &[2], ms(530)).unwrap();
+        assert_eq!(w.cwnd, 1672.);
+        // Another old ACK with no new charge, after the rescue gate opened.
+        w.acknowledge(4, 2, 30, &[0b110], ms(540)).unwrap();
+        assert_eq!(w.cwnd, 1672.);
+        w.refill(ms(600));
+        w.dispatch(&[2], ms(600)).unwrap();
+        w.dispatch(&[5], ms(600)).unwrap();
+        assert!(w.fits(472));
+        w.dispatch(&[6], ms(600)).unwrap();
+        assert!(!w.fits(472));
+        // A crossing ACK caps slow start at ssthresh and applies avoidance to the remainder.
+        w.threshold = 2400.;
+        w.acknowledge(7, 7, 30, &[], ms(700)).unwrap();
+        assert_eq!(w.cwnd, 2400. + 1200. * (1416. - 728.) / 2400.);
+        assert_eq!((w.flight, w.recovery), (0, boundary));
     }
 
     #[test]
-    fn position_span_and_invalid_ack_union_cannot_disarm_the_timer() {
+    fn uncharged_ack_before_rescue_dispatch_transfers_single_send_gate() {
         let t = Instant::now();
-        let mut w = Window::new(40);
-        w.record_send(vec![0], t);
-        w.acknowledge(1, 1, 0, t).unwrap();
-        w.cwnd = 16.;
-        for index in 1..=16 {
-            assert!(w.can_send());
-            w.record_send(vec![index], t);
+        let mut w = Window::new(10, t);
+        issue(&mut w, 1, t);
+        let later = t + Duration::from_millis(100);
+        w.acknowledge(1, 1, 10, &[], later).unwrap();
+        issue(&mut w, 2, later);
+        w.refill(later + Duration::from_secs(1));
+        w.on_timeout();
+        w.acknowledge(2, 2, 10, &[], w.refilled).unwrap();
+        assert_eq!((w.rescue, w.flight, w.cwnd), (Some(2), 0, 1200.));
+        w.dispatch(&[2], w.refilled).unwrap();
+        w.acknowledge(3, 3, 10, &[], w.refilled).unwrap();
+        assert_eq!((w.rescue, w.flight, w.cwnd), (None, 0, 1672.));
+    }
+
+    #[test]
+    fn canonical_credit_and_stale_ack_union_are_validated_before_mutation() {
+        let t = Instant::now();
+        let mut w = Window::new(2051, t);
+        issue(&mut w, 1, t);
+        w.acknowledge(1, 1, 3, &[], t).unwrap();
+        assert_eq!(w.available(), 2);
+        for bad in [&[0][..], &[1], &[2, 0], &[2], &[0xff; 257]] {
+            assert!(w.acknowledge(2, 1, 3, bad, t).is_err());
         }
-        w.acknowledge(16, 1, 0xfffe, t).unwrap();
-        assert!(!w.can_send()); // SACK does not slide past chunk 1
-        assert_eq!(w.base, 1);
-        let mut w = Window::new(5);
-        for index in 0..4 {
-            w.record_send(vec![index], t);
+        for limit in [0, 2050, 2052] {
+            assert!(w.acknowledge(1, 1, limit, &[], t).is_err());
         }
-        for (seq, base, mask) in [(1, 0, 1), (2, 1, 2 << 2), (3, 1, 2), (6, 6, 0), (0, 0, 0)] {
-            assert!(w.acknowledge(seq, base, mask, t).is_err());
+        w.acknowledge(1, 1, 2049, &[], t).unwrap();
+        w.cwnd = MAX_CWND;
+        for i in 1..=1024 {
+            let now = t + Duration::from_micros(i * 10);
+            w.refill(now);
+            issue(&mut w, 2, now);
         }
-        w.record_send(vec![4], t);
-        w.acknowledge(2, 1, 8, t).unwrap(); // chunks 0 and 4
-        let timer = w.timer;
-        assert!(w.acknowledge(4, 4, 0, t).is_err());
-        assert_eq!(w.base, 1);
-        assert_eq!(w.timer, timer);
-        assert_eq!(w.entries.iter().flatten().count(), 3);
+        let t = w.refilled;
+        assert_eq!(w.available(), 0);
+        let mut full = [0xff; 256];
+        full[0] = 0xfe;
+        assert!(w.acknowledge(2048, 1, 2048, &full, t).is_err());
+        w.acknowledge(2048, 1, 2049, &full, t).unwrap();
+        assert_eq!((w.base, w.outstanding, w.available()), (1, 1, 0));
+        w.acknowledge(1, 1, 2, &[], t).unwrap();
+        assert_eq!((w.outstanding, w.grant), (1, 2049));
+        let mut w = Window::new(5, t);
+        for i in 0..5 {
+            let now = t + Duration::from_millis(i * 10);
+            w.refill(now);
+            issue(&mut w, 1, now);
+        }
+        let t = w.refilled;
+        w.acknowledge(2, 1, 5, &[8], t).unwrap();
+        let before = (w.flight, w.grant, w.outstanding, w.timer());
+        assert!(w.acknowledge(4, 4, 5, &[], t).is_err());
+        assert_eq!((w.flight, w.grant, w.outstanding, w.timer()), before);
     }
 
     #[test]
@@ -1094,7 +1580,7 @@ mod tests {
         }
         let me = crypto::identity(&[41; 32]).unwrap();
         let server = crypto::identity(&[43; 32]).unwrap();
-        let addr = Address::new(Ipv4Addr::LOCALHOST, 17);
+        let addr = Address::new(Ipv4Addr::LOCALHOST.into(), 17);
         let script = Responder {
             server: &server,
             client: me.verifying_key(),
@@ -1122,6 +1608,36 @@ mod tests {
     }
 
     #[test]
+    fn fresh_and_cached_handshake_fragments_are_spaced() {
+        use std::cell::RefCell;
+        struct Writes(RefCell<Vec<Instant>>);
+        impl DatagramIo for Writes {
+            fn read(&self, _: Instant) -> io::Result<(Address, Vec<u8>)> {
+                unreachable!()
+            }
+            fn send(&self, _: Address, _: &[u8], _: Instant) -> io::Result<()> {
+                self.0.borrow_mut().push(Instant::now());
+                Ok(())
+            }
+        }
+        let addr = Address::new(Ipv4Addr::LOCALHOST.into(), 1);
+        let socket = Writes(RefCell::default());
+        let packets = vec![vec![0], vec![1], vec![2]];
+        let end = deadline(5.).unwrap();
+        send_flight(&socket, addr, &packets, end).unwrap();
+        CachedFlight::new(packets)
+            .transmit(&socket, addr, end)
+            .unwrap();
+        let writes = socket.0.borrow();
+        assert_eq!(writes.len(), 6);
+        for flight in writes.as_chunks::<3>().0 {
+            for pair in flight.windows(2) {
+                assert!(pair[1].duration_since(pair[0]) >= HANDSHAKE_SPACING);
+            }
+        }
+    }
+
+    #[test]
     fn cached_flight_partial_writes_continue_at_failed_fragment_and_charge() {
         use std::cell::{Cell, RefCell};
         struct Writes {
@@ -1142,7 +1658,7 @@ mod tests {
                 }
             }
         }
-        let dest = Address::new(Ipv4Addr::LOCALHOST, 1);
+        let dest = Address::new(Ipv4Addr::LOCALHOST.into(), 1);
         for failed_piece in [0u8, 1, 2, 4] {
             let socket = Writes {
                 failed_piece,
@@ -1191,7 +1707,7 @@ mod tests {
         let client = provisional.confirm(&established).unwrap().unwrap();
         (
             Session {
-                addr: Address::new(Ipv4Addr::LOCALHOST, 1),
+                addr: Address::new(Ipv4Addr::LOCALHOST.into(), 1),
                 sid,
                 records: server,
             },
@@ -1272,7 +1788,7 @@ mod tests {
         assert_eq!(replies.len(), 4);
         assert_eq!(replies[2], replies[3]);
         assert_eq!(authenticated_sequence(&replies[2]), 3);
-        for (i, expected) in [(0, 0u16), (1, 2u16)] {
+        for (i, expected) in [(0, &[][..]), (1, &[2][..])] {
             let ack = client.try_open(&replies[i]).unwrap().unwrap();
             assert_eq!(
                 ack,
@@ -1280,7 +1796,8 @@ mod tests {
                     &[ACK],
                     id.as_slice(),
                     &1u32.to_be_bytes(),
-                    &expected.to_be_bytes()
+                    &3u32.to_be_bytes(),
+                    expected
                 ]
                 .concat()
             );
@@ -1290,6 +1807,312 @@ mod tests {
             [&[RECEIPT], id.as_slice(), &total, &digest].concat()
         );
         assert!(io.packets.into_inner().is_empty());
+    }
+
+    #[test]
+    fn bundle_members_authenticate_independently_and_controls_require_standalone() {
+        use std::cell::RefCell;
+        struct Script {
+            packets: RefCell<VecDeque<Vec<u8>>>,
+            replies: RefCell<Vec<Vec<u8>>>,
+            addr: Address,
+        }
+        impl DatagramIo for Script {
+            fn read(&self, _: Instant) -> io::Result<(Address, Vec<u8>)> {
+                Ok((
+                    self.addr,
+                    self.packets
+                        .borrow_mut()
+                        .pop_front()
+                        .expect("unexpected read"),
+                ))
+            }
+            fn send(&self, _: Address, p: &[u8], _: Instant) -> io::Result<()> {
+                self.replies.borrow_mut().push(p.to_vec());
+                Ok(())
+            }
+        }
+        let (mut server, mut client) = record_pair();
+        let data = vec![21; wire::PIECE * 4];
+        let id = [7; 16];
+        let total = (data.len() as u32).to_be_bytes();
+        let digest: MessageDigest = Sha256::digest(&data).into();
+        let cells: Vec<_> = data
+            .chunks(wire::PIECE)
+            .enumerate()
+            .map(|(i, bytes)| {
+                client
+                    .seal(
+                        &[
+                            &[DATA],
+                            id.as_slice(),
+                            &((i * wire::PIECE) as u32).to_be_bytes(),
+                            &total,
+                            bytes,
+                        ]
+                        .concat(),
+                    )
+                    .unwrap()
+            })
+            .collect();
+        let mut changed = cells[2].clone();
+        *changed.last_mut().unwrap() ^= 1;
+        let close = client
+            .seal(&[&[CLOSE], id.as_slice(), &digest].concat())
+            .unwrap();
+        let frames = [
+            wire::bundle(&server.sid, &cells[1], &changed),
+            wire::bundle(&server.sid, &changed, &cells[3]),
+            wire::bundle(&server.sid, &cells[1], &close),
+            cells[2].clone(),
+            close,
+        ];
+        let io = Script {
+            packets: RefCell::new(frames.into()),
+            replies: Default::default(),
+            addr: server.addr,
+        };
+        let mut m = Message::default();
+        let complete = m
+            .append(0, &server.records.try_open(&cells[0]).unwrap().unwrap())
+            .unwrap();
+        assert_eq!(
+            receive_selected(
+                &io,
+                (server, cells[0].clone(), m, complete),
+                |p| {
+                    assert_eq!(p, data);
+                    Ok(())
+                },
+                deadline(2.).unwrap()
+            )
+            .unwrap(),
+            digest
+        );
+        assert!(io.packets.into_inner().is_empty());
+        let replies = io.replies.into_inner();
+        assert_eq!(
+            replies
+                .iter()
+                .map(|r| authenticated_sequence(r))
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(
+            client.try_open(replies.last().unwrap()).unwrap().unwrap()[0],
+            RECEIPT
+        );
+    }
+    #[test]
+    fn invalid_authenticated_bundle_cannot_retire_material_for_outstanding_cell() {
+        use std::cell::RefCell;
+        struct Script {
+            packets: RefCell<VecDeque<Vec<u8>>>,
+            replies: RefCell<Vec<Vec<u8>>>,
+            addr: Address,
+        }
+        impl DatagramIo for Script {
+            fn read(&self, _: Instant) -> io::Result<(Address, Vec<u8>)> {
+                Ok((
+                    self.addr,
+                    self.packets
+                        .borrow_mut()
+                        .pop_front()
+                        .expect("missing previous-epoch repair"),
+                ))
+            }
+            fn send(&self, _: Address, p: &[u8], _: Instant) -> io::Result<()> {
+                self.replies.borrow_mut().push(p.to_vec());
+                Ok(())
+            }
+        }
+        let (mut server, mut client) = record_pair();
+        let id = [7; 16];
+        let total = 4097 * wire::PIECE;
+        let data = |i: usize| {
+            [
+                &[DATA],
+                id.as_slice(),
+                &((i * wire::PIECE) as u32).to_be_bytes(),
+                &(total as u32).to_be_bytes(),
+                &[i as u8; wire::PIECE],
+            ]
+            .concat()
+        };
+        let mut message = Message::default();
+        let mut prior = Vec::new();
+        for i in 0..4095 {
+            prior = client.seal(&data(i)).unwrap();
+            let received = server.records.try_open(&prior).unwrap().unwrap();
+            assert!(!message.append(i as u64, &received).unwrap());
+            if i < 4094 {
+                server.records.seal(&message.ack()).unwrap();
+            }
+        }
+        let missing = client.seal(&data(4095)).unwrap();
+        let sibling = client.seal(&data(4096)).unwrap();
+        let expected: Vec<u8> = (0..4097).flat_map(|i| [i as u8; wire::PIECE]).collect();
+        let digest: MessageDigest = Sha256::digest(&expected).into();
+        let close = client
+            .seal(&[&[CLOSE], id.as_slice(), &digest].concat())
+            .unwrap();
+        for _ in 4098..6143 {
+            client.seal(b"skip").unwrap();
+        }
+        // Valid tag at the previous-key retirement offset, but beyond message extent and credit.
+        let invalid = client.seal(&data(6143)).unwrap();
+        for _ in 6144..8192 {
+            client.seal(b"skip").unwrap();
+        }
+        // A valid candidate-epoch tag for DATA whose encrypted offset disagrees with sequence 8192.
+        let future = client.seal(&data(4095)).unwrap();
+        let frames = [
+            wire::bundle(&server.sid, &sibling, &invalid),
+            wire::bundle(&server.sid, &invalid, &future),
+            missing,
+            close,
+        ];
+        let io = Script {
+            packets: RefCell::new(frames.into()),
+            replies: Default::default(),
+            addr: server.addr,
+        };
+        assert_eq!(
+            receive_selected(
+                &io,
+                (server, prior, message, false),
+                |bytes| {
+                    assert_eq!(bytes, expected);
+                    Ok(())
+                },
+                deadline(3.).unwrap()
+            )
+            .unwrap(),
+            digest
+        );
+        assert!(io.packets.into_inner().is_empty());
+        let replies = io.replies.into_inner();
+        assert_eq!(
+            replies
+                .iter()
+                .map(|r| authenticated_sequence(r))
+                .collect::<Vec<_>>(),
+            [4095, 4096, 4097]
+        );
+        let ack = client.try_open(&replies[1]).unwrap().unwrap();
+        assert_eq!(
+            &ack[17..],
+            &[
+                4095u32.to_be_bytes().as_slice(),
+                &4097u32.to_be_bytes(),
+                &[2]
+            ]
+            .concat()
+        );
+        assert_eq!(client.try_open(&replies[2]).unwrap().unwrap()[0], RECEIPT);
+    }
+
+    #[test]
+    fn bundle_emsgsize_and_black_hole_recover_with_identical_single_records() {
+        use std::cell::{Cell, RefCell};
+        struct Impaired<'a> {
+            real: &'a Carrier,
+            emsgsize: bool,
+            bundles: Cell<usize>,
+            failed: RefCell<BTreeMap<u64, Vec<u8>>>,
+            repaired: RefCell<BTreeSet<u64>>,
+        }
+        impl DatagramIo for Impaired<'_> {
+            fn read(&self, end: Instant) -> io::Result<(Address, Vec<u8>)> {
+                self.real.read(end)
+            }
+            fn poll_read(&self, end: Instant) -> io::Result<Option<(Address, Vec<u8>)>> {
+                self.real.poll_read(end)
+            }
+            fn send(&self, addr: Address, raw: &[u8], end: Instant) -> io::Result<()> {
+                let (kind, sid, body) = wire::parse(raw)?;
+                if kind == wire::BUNDLE {
+                    let count = self.bundles.get() + 1;
+                    self.bundles.set(count);
+                    if count >= 2 {
+                        assert!(self.repaired.borrow().is_empty() || !self.emsgsize);
+                        for cell in wire::bundle_members(&sid, body)? {
+                            self.failed
+                                .borrow_mut()
+                                .insert(authenticated_sequence(cell), cell.to_vec());
+                        }
+                        return if self.emsgsize {
+                            Err(io::Error::from_raw_os_error(
+                                rustix::io::Errno::MSGSIZE.raw_os_error(),
+                            ))
+                        } else {
+                            Ok(())
+                        };
+                    }
+                } else if kind == wire::RECORD {
+                    let seq = authenticated_sequence(raw);
+                    if let Some(original) = self.failed.borrow().get(&seq) {
+                        assert_eq!(raw, original);
+                        self.repaired.borrow_mut().insert(seq);
+                    }
+                }
+                self.real.send(addr, raw, end)
+            }
+        }
+        let local = Address::new(Ipv4Addr::LOCALHOST.into(), 0);
+        let client = crypto::identity(&[31; 32]).unwrap();
+        let server = crypto::identity(&[32; 32]).unwrap();
+        let cp = client.verifying_key();
+        let sp = server.verifying_key();
+        let data = vec![13; wire::PIECE * 100];
+        for emsgsize in [true, false] {
+            let mut rx = Carrier::bind(local, None).unwrap();
+            let tx = Carrier::bind(local, None).unwrap();
+            let dest = rx.local_addr().unwrap();
+            let io = Impaired {
+                real: &tx,
+                emsgsize,
+                bundles: Cell::new(0),
+                failed: Default::default(),
+                repaired: Default::default(),
+            };
+            let end = deadline(10.).unwrap();
+            std::thread::scope(|s| {
+                let receiver = s.spawn(|| {
+                    receive_with_credit(
+                        &mut rx,
+                        &server,
+                        &cp,
+                        |p| {
+                            assert_eq!(p, data);
+                            Ok(())
+                        },
+                        16,
+                        end,
+                    )
+                });
+                let digest = send_on(
+                    &io,
+                    1,
+                    dest,
+                    &client,
+                    &sp,
+                    &data,
+                    crypto::DEFAULT_SERVICE,
+                    end,
+                )
+                .unwrap();
+                assert_eq!(receiver.join().unwrap().unwrap(), digest);
+            });
+            if emsgsize {
+                assert_eq!(io.bundles.get(), 2);
+            }
+            assert!(!io.failed.borrow().is_empty());
+            assert_eq!(
+                io.failed.borrow().keys().copied().collect::<BTreeSet<_>>(),
+                *io.repaired.borrow()
+            );
+        }
     }
 
     #[test]
@@ -1345,7 +2168,7 @@ mod tests {
 
     #[test]
     fn different_service_times_out_before_data_with_reconcilable_diagnostics() {
-        let local = Address::new(Ipv4Addr::LOCALHOST, 0);
+        let local = Address::new(Ipv4Addr::LOCALHOST.into(), 0);
         let mut rx = Carrier::bind(local, None).unwrap();
         let mut tx = Carrier::bind(local, None).unwrap();
         let dest = rx.local_addr().unwrap();
@@ -1415,8 +2238,51 @@ mod tests {
     }
 
     #[test]
+    fn message_endpoints_reject_reserved_service_and_invalid_credit_before_io() {
+        let local = Address::new(Ipv4Addr::LOCALHOST.into(), 0);
+        let mut socket = Carrier::bind(local, None).unwrap();
+        let dest = socket.local_addr().unwrap();
+        let client = crypto::identity(&[8; 32]).unwrap();
+        let peer = crypto::identity(&[9; 32]).unwrap().verifying_key();
+        let end = deadline(1.).unwrap();
+        let send = send_for_service(
+            &mut socket,
+            dest,
+            &client,
+            &peer,
+            b"x",
+            crypto::OBJECT_SERVICE,
+            end,
+        )
+        .unwrap_err();
+        assert_eq!(send.outcome, SendOutcome::NotSent);
+        assert_eq!(send.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            receive_for_service(
+                &mut socket,
+                &client,
+                &peer,
+                |_| panic!(),
+                crypto::OBJECT_SERVICE,
+                end
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::InvalidData
+        );
+        for invalid in [0, WINDOW + 1] {
+            assert_eq!(
+                receive_with_credit(&mut socket, &client, &peer, |_| panic!(), invalid, end)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
     fn cookie_bound_to_source_and_expiry() {
-        let addr = Address::new(Ipv4Addr::LOCALHOST, 5000);
+        let addr = Address::new(Ipv4Addr::LOCALHOST.into(), 5000);
         let key = [9; 32];
         let sid = [4; 16];
         let p = cookie(&key, 1, &sid, addr, 20);
@@ -1429,7 +2295,7 @@ mod tests {
             &key,
             1,
             &sid,
-            Address::new(*addr.ip(), 5001),
+            Address::new(addr.ip(), 5001),
             &p,
             20
         ));
@@ -1440,7 +2306,7 @@ mod tests {
         for t in [0., -0.1, f64::NAN, f64::INFINITY] {
             assert!(deadline(t).is_err());
         }
-        let mut socket = Carrier::bind(Address::new(Ipv4Addr::LOCALHOST, 0), None).unwrap();
+        let mut socket = Carrier::bind(Address::new(Ipv4Addr::LOCALHOST.into(), 0), None).unwrap();
         let sk = crypto::identity(&[7; 32]).unwrap();
         let peer = crypto::identity(&[8; 32]).unwrap().verifying_key();
         let start = Instant::now();
@@ -1500,7 +2366,7 @@ mod tests {
                 Ok(())
             }
         }
-        let local = Address::new(Ipv4Addr::LOCALHOST, 0);
+        let local = Address::new(Ipv4Addr::LOCALHOST.into(), 0);
         let mut rx = Carrier::bind(local, None).unwrap();
         let tx = Carrier::bind(local, None).unwrap();
         let client = crypto::identity(&[8; 32]).unwrap();
@@ -1553,7 +2419,8 @@ mod tests {
     fn wildcard_receiver_and_self_pin_rejected_before_io() {
         let me = crypto::identity(&[1; 32]).unwrap();
         let pin = crypto::identity(&[2; 32]).unwrap().verifying_key();
-        let mut wildcard = Carrier::bind(Address::new(Ipv4Addr::UNSPECIFIED, 0), None).unwrap();
+        let mut wildcard =
+            Carrier::bind(Address::new(Ipv4Addr::UNSPECIFIED.into(), 0), None).unwrap();
         assert!(
             receive(
                 &mut wildcard,
@@ -1566,7 +2433,7 @@ mod tests {
             .to_string()
             .contains("concrete")
         );
-        let mut local = Carrier::bind(Address::new(Ipv4Addr::LOCALHOST, 0), None).unwrap();
+        let mut local = Carrier::bind(Address::new(Ipv4Addr::LOCALHOST.into(), 0), None).unwrap();
         assert!(
             receive(
                 &mut local,
@@ -1607,7 +2474,7 @@ mod tests {
                 self.real.send(addr, p, end)
             }
         }
-        let local = Address::new(Ipv4Addr::LOCALHOST, 0);
+        let local = Address::new(Ipv4Addr::LOCALHOST.into(), 0);
         let rx = Carrier::bind(local, None).unwrap();
         let mut tx = Carrier::bind(local, None).unwrap();
         let dest = rx.local_addr().unwrap();
@@ -1634,6 +2501,7 @@ mod tests {
                         Ok(())
                     },
                     crypto::DEFAULT_SERVICE,
+                    WINDOW,
                     end,
                 )
                 .unwrap();
@@ -1677,7 +2545,7 @@ mod tests {
 
     #[test]
     fn receiver_acceptance_survives_receipt_send_deadline() {
-        let local = Address::new(Ipv4Addr::LOCALHOST, 0);
+        let local = Address::new(Ipv4Addr::LOCALHOST.into(), 0);
         let mut rx = Carrier::bind(local, None).unwrap();
         let mut tx = Carrier::bind(local, None).unwrap();
         let addr = rx.local_addr().unwrap();
@@ -1776,7 +2644,7 @@ mod tests {
             }
         }
 
-        let local = Address::new(Ipv4Addr::LOCALHOST, 0);
+        let local = Address::new(Ipv4Addr::LOCALHOST.into(), 0);
         let rx = Carrier::bind(local, None).unwrap();
         let mut tx = Carrier::bind(local, None).unwrap();
         let dest = rx.local_addr().unwrap();
@@ -1813,6 +2681,7 @@ mod tests {
                         Ok(())
                     },
                     crypto::DEFAULT_SERVICE,
+                    WINDOW,
                     end,
                 );
                 (accepted, io.calls.get(), io.receipt_attempts.get())
@@ -1870,17 +2739,15 @@ mod tests {
 
     #[test]
     fn retries_reuse_ciphertext_and_deliver_once() {
-        use std::net::{SocketAddr, UdpSocket};
+        use std::net::UdpSocket;
 
-        let local = Address::new(Ipv4Addr::LOCALHOST, 0);
+        let local = Address::new(Ipv4Addr::LOCALHOST.into(), 0);
         let mut rx = Carrier::bind(local, None).unwrap();
         let mut tx = Carrier::bind(local, None).unwrap();
         let relay = UdpSocket::bind(local).unwrap();
-        let server_addr = SocketAddr::V4(rx.local_addr().unwrap());
-        let client_addr = SocketAddr::V4(tx.local_addr().unwrap());
-        let SocketAddr::V4(relay_addr) = relay.local_addr().unwrap() else {
-            unreachable!()
-        };
+        let server_addr = rx.local_addr().unwrap();
+        let client_addr = tx.local_addr().unwrap();
+        let relay_addr = relay.local_addr().unwrap();
         let client = crypto::identity(&[7; 32]).unwrap();
         let server = crypto::identity(&[8; 32]).unwrap();
         let cpin = crypto::pin(&crypto::public_key(&client)).unwrap();
@@ -1955,7 +2822,7 @@ mod tests {
     #[test]
     fn live_udp_delivery_and_empty_message() {
         for payload in [Vec::new(), (0..4097).map(|n| n as u8).collect()] {
-            let local = Address::new(Ipv4Addr::LOCALHOST, 0);
+            let local = Address::new(Ipv4Addr::LOCALHOST.into(), 0);
             let mut rx = Carrier::bind(local, None).unwrap();
             let mut tx = Carrier::bind(local, None).unwrap();
             let dest = rx.local_addr().unwrap();

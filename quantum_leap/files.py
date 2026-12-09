@@ -20,7 +20,8 @@
 
 Configured ancestors are trusted; the final output parent cannot be a symlink.
 An attacker with our UID, root, or control of the configured ancestors is outside
-the filesystem policy. A successful hard link commits a fully fsynced file.
+the filesystem policy. Publication requires syncing the file, linking it into
+the destination and syncing that directory.
 """
 
 from contextlib import contextmanager
@@ -165,5 +166,11 @@ def write_new(path, data, mode=0o600):
             try:
                 _write_synced(fd, data)
                 os.link("data", name, src_dir_fd=stage, dst_dir_fd=parent, follow_symlinks=False)
+                try:
+                    os.fsync(parent)
+                except OSError as exc:
+                    raise OSError(
+                        exc.errno, f"publication visible; durability unconfirmed: {exc}", path
+                    ) from exc
             finally:
                 _discard(os.unlink, "data", dir_fd=stage)

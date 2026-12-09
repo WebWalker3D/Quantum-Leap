@@ -1,107 +1,105 @@
-# Quantum Leap development roadmap
+# Quantum Leap development roadmap after V4
 
-These are future work items, not implemented features or promised results.
-Each milestone needs explicit evidence before its claim enters the README.
+V4 implements the bounded bulk-message and verified-object profile described in
+[PROTOCOL_V4.md](PROTOCOL_V4.md). This roadmap records remaining work, not promised
+features. [The V3 gap disposition](audits/V4_REMEDIATION.md) maps each prior item to
+an implemented improvement, a narrower supported scope or an explicit deferral.
 
-## 1. Independent security and state-machine review
+## 1. Independent security and implementation assurance
 
-- Review the exact authenticated key exchange against contemporary KEM guidance.
-- Model transcript agreement, replay, role confusion, state exhaustion, and
-  overlapping/repeated sessions. Analyze forward-secrecy assumptions explicitly.
-- Sustain fuzzing of wire parsing, bounds and authenticated transitions. Extend the
-  v3 adversarial regressions and public project vectors with externally authored
-  traces, concurrency models and longer campaigns.
-- Extend the existing Rust/Python interoperability checks with an independently
-  developed implementation and externally authored vectors, to reveal shared
-  design assumptions.
+Obtain an external review of the exact authenticated KEM exchange, both state
+machines, providers and application boundaries. Model transcript agreement,
+role/service/carrier confusion, replay, key retention, admission and acceptance
+uncertainty. Extend the bounded internal fuzz runs into sustained stateful
+campaigns with retained corpora, independently authored traces and triage.
 
-Exit evidence: independently reviewed construction, documented findings and
-fixes, interoperable transcripts, and sustained fuzzing results.
+A third independently developed implementation and externally generated vectors
+would test assumptions shared by this repository's Rust and Python versions.
+Assess compiler/provider/hardware side channels and secret erasure separately.
+Symmetric epoch rotation does not heal compromise of the traffic root or endpoint.
+Any fresh-entropy ratchet needs its own reviewed construction.
 
-## 2. A transport suitable for sustained WAN traffic
+Exit evidence: independent reports, resolved findings, interoperable transcripts
+and reproducible campaigns. Internal review does not meet this external gate.
 
-V3 implements a 16-position window, selective acknowledgements, RTT estimation,
-pacing and timeout congestion response. It remains a small bounded-message
-profile. Evaluate larger receiver credit separately from network congestion
-state, improve loss recovery only with reviewed rules, and assess the fixed
-RTO/progress limits and lack of PMTU discovery under realistic conditions.
+## 2. Sustained routed transport and fairness
 
-Compare goodput, latency, CPU, memory, and fairness against current TCP and
-QUIC under equal link conditions, with loss, jitter, reordering, bottleneck
-queues, and competing flows. Do not call a local throughput measurement a WAN
-advantage. All retransmissions and repair traffic must consume congestion budget.
+V4 separates receiver credit from one aggregate byte controller, expands the
+positional window to 2048 cells and repairs multiple independently proven holes.
+It introduces bounded coalescing and falls back to smaller sealed records after
+size failure or timeout. The [performance record](PERFORMANCE_V4.md) describes
+actual controlled experiments and their limits.
 
-Exit evidence: reproducible WAN-emulation experiments and bounded-resource
-tests; no unsubstantiated speed or fairness claims.
+Next, measure routed hosts and competing TCP/QUIC traffic under equal bottleneck,
+queue, loss, jitter and CPU conditions. Cover asymmetric links, short and long
+flows, differing RTTs, delayed feedback and receiver stalls. Two QL flows sharing
+a userspace FIFO are a contention test; they do not prove general fairness.
+Evaluate long transfers beyond the current 65 MiB encoded/64 MiB logical bounds
+before adding streaming or claiming sustained WAN suitability.
 
-## 3. Independent message channels and object delivery
+Validated PMTU discovery, probing and upward recovery remain separate work.
+The current smaller-datagram mechanism cannot rescue a path below the base record
+size and does not prove that a drop was caused by MTU. Keep repairs, probes and
+future coding overhead within congestion and pacing budgets.
 
-Add concurrently active channels with independent ordering rules, explicit
-message/object IDs, bounded receiver credit, cancellation, and priorities.
-Loss in one channel should not prevent delivery of complete messages on another.
+## 3. Durable objects and independent channels
 
-Applications should select reliable ordered, reliable unordered, or deadline
-delivery consciously. Object manifests can authenticate size, identity, and
-final digest. Resume and cross-session deduplication require persistent,
-application-visible state and cannot be inferred from packet replay protection.
+V4 provides a reserved object service, shard and final integrity checks, bounded
+RAW/ZERO/BASIS/REPEAT recipes and local no-replace publication with directory sync.
+Its operation ID is not a persistent transaction record. Partial resume and
+cross-session deduplication need a durable ledger, crash-recovery rules, identity
+and content binding, quotas, retention and explicit application reconciliation.
+Do not silently retry an unconfirmed external effect.
 
-Optional forward-error correction needs bounded coding windows and authenticated
-symbols before decoding. It trades bandwidth and computation for recovery; it
-does not remove congestion or the network's packet framing.
+Concurrent message channels need explicit ordering, scheduling, cancellation,
+priorities and separate receiver credit. New control records must preserve the
+relationship among sequence numbers, outstanding positions and key retention.
+General compression, shifted/content-defined delta and FEC need independent
+resource and information-leak analysis. None is currently implemented.
 
-## 4. Internet reachability and path changes
+## 4. Reachability and path changes
 
-- A direct Ethernet carrier using an appropriately scoped experimental link
-  identifier, explicit local neighbor addressing, and separate Layer 2 testing.
-  This would remove IP on the local link; it would not provide public Internet
-  reachability without a compatible network or another carrier.
-- IPv6 and mixed address-family interoperability where not already provided.
-- Probe-based path-MTU discovery and black-hole recovery instead of a fixed
-  1200-byte UDP payload requirement.
-- Authenticated path validation before connection migration or multipath use.
-- Explicit NAT traversal and, where needed, relaying. Retain end-to-end
-  authentication through relays and account for operational cost and metadata.
-- Decide explicitly whether TCP fallback is permitted in a future deployment
-  profile. The current protocol has none. A blocked UDP path requires a
-  permitted native-IP path or a different deployment arrangement; neither
-  carrier is a universal firewall traversal mechanism.
+IPv4 and IPv6 UDP and native protocol 253/254 are implemented. Families and carriers
+are explicit and transcript-bound; there is no mixed-family migration. Still open:
 
-Exit evidence: separate-network trials with documented NAT/firewall behavior,
-path changes, and packet-size limits. No promise of universal connectivity.
+- Routed NAT/firewall/provider trials and deployable path diagnostics.
+- Authenticated path validation before migration or multipath.
+- Explicit NAT traversal and optional relaying with end-to-end authentication,
+  bounded operational cost and documented metadata.
+- A local Ethernet carrier with an appropriately scoped identifier and neighbour
+  policy. It would not create public Internet routing without IP.
+- Any TCP compatibility mode requires a future explicit profile decision. V4 has
+  no TCP dependency or fallback and does not change router/firewall configuration.
 
-## 5. Long-lived identity and deployment
+Exit evidence: separate-network observations with configurations and failures
+recorded. No carrier promises universal reachability.
 
-Add authenticated naming, safe identity rotation, revocation, and recovery.
-Avoid reintroducing an RSA-only trust dependency into a claimed post-quantum
-authentication chain. Recovery needs its own threat model and administrative
-policy; a signed record cannot prove that an operator is honest.
+## 5. Identity lifecycle and deployment
 
-Fresh authenticated KEM exchanges can refresh session entropy, but the exact
-ratchet needs analysis before any claim of post-compromise security. Consider
-cryptographic diversity and algorithm agility only with authenticated,
-downgrade-resistant negotiation and tested migration rules.
+Implement authenticated naming, provisioning, rotation, revocation and recovery
+with an explicit administrative trust model. Do not add an RSA-only root to a
+post-quantum authentication chain. Algorithm agility must authenticate negotiation
+and test downgrade resistance before release. Current mutually pinned identities
+require trusted out-of-band distribution and manual lifecycle management.
 
-Maintain and harden the Rust implementation, add platform packaging, assess
-secret handling, and develop service APIs and application adapters. Existing
-browsers and arbitrary TCP applications need explicit integration.
+Improve packaging and platform support based on real deployment targets. Browser
+and existing TCP applications need adapters; this message/object protocol is not
+a transparent replacement for their APIs. Signing seeds remain plaintext at rest.
 
 ## 6. Identity-gated private services
 
-Build an explicit authorization policy mapping verified public keys to services
-and operations. Isolate backend listeners, enforce policy before opening an
-application connection, and provide revocation, recovery, observability and
-bounded per-peer resource limits. An authenticated peer is not automatically
-authorized to use every service.
+A gateway needs a policy mapping keys to particular services and operations,
+isolated backend listeners, safe adapters, revocation/recovery, logging and bounded
+per-peer resources. Verify authorization before any backend connection. A trusted
+peer signature alone does not authorize every operation, nor does the current
+receiver hide existing SSH, database or HTTP listeners.
 
-Exit evidence: tests that unauthorized identities cannot reach the backend,
-reviewed administration and recovery flows, and a deployment guide that accounts
-for existing listeners. The current message protocol does not provide this
-gateway or alter host firewall configuration.
+Exit evidence: unauthorized keys cannot reach the backend, reviewed administration
+and recovery, and deployment tests covering the existing listeners.
 
-## Project decisions still reserved to the owner
+## Owner-controlled decisions
 
-- Public project governance; the current license is CPAL-1.0.
-- Whether the primary goal is messages, bulk objects, interactive applications,
-  or a general transport; benchmarks and API choices depend on that goal.
-- Whether future versions may use compatibility fallbacks beyond UDP/IP.
-- The deployment and audit budget.
+The project remains CPAL-1.0. Governance, audit/deployment budget and the choice
+between broader streaming, interactive channels and a focused object service
+remain owner decisions. The implemented V4 scope is concrete and testable; these
+future items are not silently included in its security or speed claims.

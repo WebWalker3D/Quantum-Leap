@@ -1,0 +1,455 @@
+{
+  "schema_version": 2,
+  "environment": {
+    "python": "3.12.16 (main, Oct 26 2026, 14:08:45) [Clang 23.1.3 ]",
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "machine": "x86_64",
+    "cpu_count": 9,
+    "harness_sha256": "6df33186605de6e0171ddc83ddf5c1f2ccf7d79a6a0ab01b7a29c8fec24c4e4f",
+    "byte_accounting": "observed physical UDP payload and IPv4/UDP bytes (28 bytes per datagram)",
+    "cipher_accounting": "each observed inner RECORD after its 31-byte clear header, including tag and repairs; encrypted handshake subfields excluded",
+    "queue": "per-direction shared FIFO; occupancy until serialization departure",
+    "kernel_scope": "final Linux owned relay socket drops and unread queue; endpoint socket loss unobserved",
+    "timing": "flow goodput uses sender process launch to exit in its monitor; includes startup and receipt",
+    "cpu_scope": "harness process CPU during relay lifetime includes all harness threads; endpoint wait4 is separate",
+    "contention_scope": "two in-protocol flows; first to last observed DATA intervals; completion Jain includes startup",
+    "mtu_scope": "after 20 observed physical DATA writes per flow, drop serialized DATA payloads over 600 bytes",
+    "scope": "userspace IPv4 loopback emulation; no WAN, security, or TCP/QUIC fairness measurement"
+  },
+  "trials": [
+    {
+      "version": "v4",
+      "direction": "python-to-rust",
+      "repeat": 0,
+      "size": 400,
+      "flow_count": 1,
+      "conditions": {
+        "mbps": 10.0,
+        "rtt_ms": 100.0,
+        "queue_bytes": 3000,
+        "jitter_ms": 0.0,
+        "loss": 0.0,
+        "reverse_loss": 0.0,
+        "mtu_after": 0,
+        "mtu_payload": 600,
+        "seed": 20261209
+      },
+      "passed": false,
+      "errors": [],
+      "setup": [
+        {
+          "phase": "keygen server",
+          "exit": 0,
+          "monitor_exit": 0,
+          "elapsed_seconds": 0.33704907900028047,
+          "stdout": "",
+          "stderr": "",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.110816,
+          "system_cpu_seconds": 0.052315999999999994,
+          "peak_rss_kib": 25232,
+          "endpoint_elapsed_seconds": 0.16509937299997546
+        },
+        {
+          "phase": "keygen client",
+          "exit": 0,
+          "monitor_exit": 0,
+          "elapsed_seconds": 0.2822486469995056,
+          "stdout": "",
+          "stderr": "",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.11529099999999999,
+          "system_cpu_seconds": 0.040521,
+          "peak_rss_kib": 25196,
+          "endpoint_elapsed_seconds": 0.1564554220003629
+        }
+      ],
+      "senders": [
+        {
+          "exit": 1,
+          "monitor_exit": 1,
+          "elapsed_seconds": 4.288460660000055,
+          "stdout": "",
+          "stderr": "quantum-leap: not-sent: handshake write timed out\n",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.109383,
+          "system_cpu_seconds": 0.086425,
+          "peak_rss_kib": 25812,
+          "endpoint_elapsed_seconds": 4.194164918000752
+        }
+      ],
+      "receivers": [
+        {
+          "exit": 1,
+          "monitor_exit": 1,
+          "elapsed_seconds": 4.122416074000284,
+          "stdout": "Listening on 127.0.0.1:42292\n",
+          "stderr": "quantum-leap: Quantum Leap deadline expired\n",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.008458,
+          "system_cpu_seconds": 0.006807,
+          "peak_rss_kib": 16000,
+          "endpoint_elapsed_seconds": 4.039946695000253,
+          "sha256": null,
+          "published_bytes": null
+        }
+      ],
+      "flows": [
+        {
+          "c2s_packets": 13,
+          "c2s_qlp_bytes": 4698,
+          "c2s_ip_bytes": 5062,
+          "c2s_record_ciphertext_tag_bytes": 0,
+          "forwarded_c2s_packets": 13,
+          "forwarded_c2s_ip_bytes": 5062,
+          "max_relay_lateness_us": 2181,
+          "s2c_packets": 37,
+          "s2c_qlp_bytes": 14358,
+          "s2c_ip_bytes": 15394,
+          "s2c_record_ciphertext_tag_bytes": 0,
+          "forwarded_s2c_packets": 22,
+          "forwarded_s2c_ip_bytes": 8614,
+          "protocol_datagrams": {
+            "c2s": {
+              "v4": 13
+            },
+            "s2c": {
+              "v4": 37
+            }
+          },
+          "data_active_interval_seconds": [
+            null,
+            null
+          ],
+          "unique_data": 0,
+          "data_transmissions": 0,
+          "data_retransmissions": 0,
+          "forwarded_unique_data": 0,
+          "unique_cells_per_100ms": {},
+          "mtu_dropped_bundle_cells": 0,
+          "subsequent_standalone_repair_cells": 0,
+          "forwarded_standalone_repair_cells": 0,
+          "matched_mtu_repair_examples": [],
+          "completed": false,
+          "verified_logical_bytes": 0,
+          "expected_protocol_observed": true,
+          "goodput_mbps": null,
+          "goodput_elapsed_seconds": 4.194164918000752
+        }
+      ],
+      "goodput_mbps": [
+        null
+      ],
+      "completion_goodput_jain_index": null,
+      "elapsed_seconds": 4.29639553800007,
+      "links": {
+        "c2s": {
+          "offered_packets": 13,
+          "offered_ip_bytes": 5062,
+          "peak_queue_bytes": 1657,
+          "serialized_packets": 13,
+          "serialized_ip_bytes": 5062,
+          "scheduled_at_stop_packets": 0,
+          "scheduled_at_stop_ip_bytes": 0
+        },
+        "s2c": {
+          "offered_packets": 37,
+          "offered_ip_bytes": 15394,
+          "peak_queue_bytes": 2841,
+          "serialized_packets": 22,
+          "serialized_ip_bytes": 8614,
+          "queue_drop_packets": 15,
+          "queue_drop_ip_bytes": 6780,
+          "scheduled_at_stop_packets": 0,
+          "scheduled_at_stop_ip_bytes": 0
+        }
+      },
+      "relay_kernel_ingress": [
+        {
+          "flow": 0,
+          "direction": "c2s",
+          "receive_buffer_bytes": 8388608,
+          "kernel_drop_packets": 0,
+          "unread_queue_memory_bytes": 0,
+          "observation": "final owned socket inode before close"
+        },
+        {
+          "flow": 0,
+          "direction": "s2c",
+          "receive_buffer_bytes": 8388608,
+          "kernel_drop_packets": 0,
+          "unread_queue_memory_bytes": 0,
+          "observation": "final owned socket inode before close"
+        }
+      ],
+      "relay_link_accounting_eligible": true,
+      "modeled_loss_attribution_eligible": true,
+      "random_loss_exercised": false,
+      "observed_random_drops": {
+        "c2s": 0,
+        "s2c": 0
+      },
+      "contention_exercised": false,
+      "scenario": "clean",
+      "state": "finished",
+      "source_commit": "41e140cf4863235bd28c5a7dee6080ca1524f295",
+      "source_tree": "f1c2e19c283fe7c5eb562b1809c54c0c91516562",
+      "dirty_source": false,
+      "git_unavailable_reason": null,
+      "binary_sha256": "e3ab8e19ab54556a41ff9a2280c9f961127a5e70c9defa26b8b12d401bd4e5a1",
+      "source_files_sha256": {
+        "Cargo.lock": "53eab9e5a148e544c5f4115c1faad420dab6ed61f89010aa7d5cf76a432199a2",
+        "Cargo.toml": "faf49443de36f21b36f4a20a35bfcf7cbc1e350375e447c2e96561b0677f3479",
+        "pyproject.toml": "e6f658d14c4f3fbcee4a0fb430a5a230dc30c8b2b66cb132abbd28d66c7ccaf8",
+        "quantum_leap/__init__.py": "6ee66f2918760584d5b5a6cfd125746b9b0bf9983015ab35de0dd01eb880a37b",
+        "quantum_leap/__main__.py": "b563bc026c80fbf4f88bae958a68377bd57bae7b4f197c5e374cc243e5c788c5",
+        "quantum_leap/carriers.py": "bc51e735590d07ea5f8034fa968d5b107609e9d95a0f8671f8e926abb46d3393",
+        "quantum_leap/cli.py": "086e30e2ccf6af162686a85ab5f5cdc4fb7074d84c449934db97802ff660b3f4",
+        "quantum_leap/crypto.py": "7634f8db322bdbc954776962110895e2ae912fb6f609a6ea25d3e99f1523297e",
+        "quantum_leap/files.py": "070f81ed746ea47295ee5a73738989978890e4cb516b02ab92b8e5c61993f3eb",
+        "quantum_leap/objects.py": "7ddda4cddac5a30c630356c36b782c51f6bcad5501cfaf745eeeb9865874327c",
+        "quantum_leap/transport.py": "59054704d27082802fcb4b2920712cb3fbfc156c5f56f356ed7747904d510929",
+        "quantum_leap/wire.py": "f0a266bed351c73d1c4847d12f8f0c2e00feb5781f3ba839d09fefdd8499f9ee",
+        "rust-toolchain.toml": "f7163a5a739e325f2717901d851f6008bfcedfbe14236fbbc0f03f9f573be11b",
+        "src/admission.rs": "0de139d7fdebcfe22d019b3f90184ca8fb9cdc657f358a935ed2ee217b44c10d",
+        "src/carrier.rs": "33490a319dce557a5e65e7702ac6c352c5684d810a4b963654ab9c3c83f0f9b5",
+        "src/crypto.rs": "39cf588cdd3029fa85f935b0b97d9f53d8256461f584caf7219049e2bbc8db33",
+        "src/files.rs": "d4f84c538ea13e727eac7a10724fe28018e56e6844285bd2045ca20da63a4143",
+        "src/lib.rs": "af215cc7ff539e0b0fc28fe28463524f954117b2efa6862064fec8512127b772",
+        "src/main.rs": "643b45cc6e0fd8485b3c3ec702745b29c6a1a167d8af1ee9b42e335d772c96ab",
+        "src/message.rs": "5df499893d6c56465f67f51a1542c32ce8d4247b39cf7925a243ba25e6640123",
+        "src/object.rs": "37e7964979e526c8816f82ca7d540cf5b361fa1366f1a667d2767981d443c087",
+        "src/transport.rs": "3583333cf97e54fe4a1538bfaa02cf9e1570b09e3cd62137a26dbda9f48758be",
+        "src/wire.rs": "b11400fb5f0318dad872fc1f7d7e1e7c316d3f34bdb1cc73720cffb604c7258c"
+      },
+      "binary_build_source": "unverified; executable and current source hashed independently",
+      "sha256": "cbe7569cec8153f7d66c9ce78e5f9a3fbbf4af1326da8b03483828948ac408d5",
+      "harness_process_cpu_seconds": 0.070749,
+      "common_data_active_overlap_seconds": null,
+      "mixed_queue_admission_in_common_interval": false,
+      "failed_evidence_checks": [
+        "flow 0: verified_delivery",
+        "flow 0: unique_data_observed_and_forwarded"
+      ],
+      "trial_elapsed_seconds": 4.98793062599907,
+      "error": "flow 0: verified_delivery | flow 0: unique_data_observed_and_forwarded"
+    },
+    {
+      "version": "v4",
+      "direction": "rust-to-python",
+      "repeat": 0,
+      "size": 400,
+      "flow_count": 1,
+      "conditions": {
+        "mbps": 10.0,
+        "rtt_ms": 100.0,
+        "queue_bytes": 3000,
+        "jitter_ms": 0.0,
+        "loss": 0.0,
+        "reverse_loss": 0.0,
+        "mtu_after": 0,
+        "mtu_payload": 600,
+        "seed": 20261209
+      },
+      "passed": false,
+      "errors": [],
+      "setup": [
+        {
+          "phase": "keygen server",
+          "exit": 0,
+          "monitor_exit": 0,
+          "elapsed_seconds": 0.22831989400037855,
+          "stdout": "",
+          "stderr": "",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.120929,
+          "system_cpu_seconds": 0.016227,
+          "peak_rss_kib": 25256,
+          "endpoint_elapsed_seconds": 0.13795655900139536
+        },
+        {
+          "phase": "keygen client",
+          "exit": 0,
+          "monitor_exit": 0,
+          "elapsed_seconds": 0.2465742210006283,
+          "stdout": "",
+          "stderr": "",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.10875699999999999,
+          "system_cpu_seconds": 0.040472,
+          "peak_rss_kib": 25192,
+          "endpoint_elapsed_seconds": 0.14981285199974081
+        }
+      ],
+      "senders": [
+        {
+          "exit": 1,
+          "monitor_exit": 1,
+          "elapsed_seconds": 4.123441929999899,
+          "stdout": "",
+          "stderr": "quantum-leap: not-sent: Quantum Leap deadline expired\n",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.004122,
+          "system_cpu_seconds": 0.0,
+          "peak_rss_kib": 16000,
+          "endpoint_elapsed_seconds": 4.033747608998965
+        }
+      ],
+      "receivers": [
+        {
+          "exit": 1,
+          "monitor_exit": 1,
+          "elapsed_seconds": 4.264036521999515,
+          "stdout": "Listening on 127.0.0.1:54883\n",
+          "stderr": "quantum-leap: Quantum Leap deadline expired\n",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.13822399999999999,
+          "system_cpu_seconds": 0.047584,
+          "peak_rss_kib": 25696,
+          "endpoint_elapsed_seconds": 4.182071499999438,
+          "sha256": null,
+          "published_bytes": null
+        }
+      ],
+      "flows": [
+        {
+          "c2s_packets": 13,
+          "c2s_qlp_bytes": 4698,
+          "c2s_ip_bytes": 5062,
+          "c2s_record_ciphertext_tag_bytes": 0,
+          "forwarded_c2s_packets": 13,
+          "forwarded_c2s_ip_bytes": 5062,
+          "max_relay_lateness_us": 1374,
+          "s2c_packets": 37,
+          "s2c_qlp_bytes": 14358,
+          "s2c_ip_bytes": 15394,
+          "s2c_record_ciphertext_tag_bytes": 0,
+          "forwarded_s2c_packets": 22,
+          "forwarded_s2c_ip_bytes": 8614,
+          "protocol_datagrams": {
+            "c2s": {
+              "v4": 13
+            },
+            "s2c": {
+              "v4": 37
+            }
+          },
+          "data_active_interval_seconds": [
+            null,
+            null
+          ],
+          "unique_data": 0,
+          "data_transmissions": 0,
+          "data_retransmissions": 0,
+          "forwarded_unique_data": 0,
+          "unique_cells_per_100ms": {},
+          "mtu_dropped_bundle_cells": 0,
+          "subsequent_standalone_repair_cells": 0,
+          "forwarded_standalone_repair_cells": 0,
+          "matched_mtu_repair_examples": [],
+          "completed": false,
+          "verified_logical_bytes": 0,
+          "expected_protocol_observed": true,
+          "goodput_mbps": null,
+          "goodput_elapsed_seconds": 4.033747608998965
+        }
+      ],
+      "goodput_mbps": [
+        null
+      ],
+      "completion_goodput_jain_index": null,
+      "elapsed_seconds": 4.1296023290015,
+      "links": {
+        "c2s": {
+          "offered_packets": 13,
+          "offered_ip_bytes": 5062,
+          "peak_queue_bytes": 1657,
+          "serialized_packets": 13,
+          "serialized_ip_bytes": 5062,
+          "scheduled_at_stop_packets": 0,
+          "scheduled_at_stop_ip_bytes": 0
+        },
+        "s2c": {
+          "offered_packets": 37,
+          "offered_ip_bytes": 15394,
+          "peak_queue_bytes": 2841,
+          "serialized_packets": 22,
+          "serialized_ip_bytes": 8614,
+          "queue_drop_packets": 15,
+          "queue_drop_ip_bytes": 6780,
+          "scheduled_at_stop_packets": 0,
+          "scheduled_at_stop_ip_bytes": 0
+        }
+      },
+      "relay_kernel_ingress": [
+        {
+          "flow": 0,
+          "direction": "c2s",
+          "receive_buffer_bytes": 8388608,
+          "kernel_drop_packets": 0,
+          "unread_queue_memory_bytes": 0,
+          "observation": "final owned socket inode before close"
+        },
+        {
+          "flow": 0,
+          "direction": "s2c",
+          "receive_buffer_bytes": 8388608,
+          "kernel_drop_packets": 0,
+          "unread_queue_memory_bytes": 0,
+          "observation": "final owned socket inode before close"
+        }
+      ],
+      "relay_link_accounting_eligible": true,
+      "modeled_loss_attribution_eligible": true,
+      "random_loss_exercised": false,
+      "observed_random_drops": {
+        "c2s": 0,
+        "s2c": 0
+      },
+      "contention_exercised": false,
+      "scenario": "clean",
+      "state": "finished",
+      "source_commit": "41e140cf4863235bd28c5a7dee6080ca1524f295",
+      "source_tree": "f1c2e19c283fe7c5eb562b1809c54c0c91516562",
+      "dirty_source": false,
+      "git_unavailable_reason": null,
+      "binary_sha256": "e3ab8e19ab54556a41ff9a2280c9f961127a5e70c9defa26b8b12d401bd4e5a1",
+      "source_files_sha256": {
+        "Cargo.lock": "53eab9e5a148e544c5f4115c1faad420dab6ed61f89010aa7d5cf76a432199a2",
+        "Cargo.toml": "faf49443de36f21b36f4a20a35bfcf7cbc1e350375e447c2e96561b0677f3479",
+        "pyproject.toml": "e6f658d14c4f3fbcee4a0fb430a5a230dc30c8b2b66cb132abbd28d66c7ccaf8",
+        "quantum_leap/__init__.py": "6ee66f2918760584d5b5a6cfd125746b9b0bf9983015ab35de0dd01eb880a37b",
+        "quantum_leap/__main__.py": "b563bc026c80fbf4f88bae958a68377bd57bae7b4f197c5e374cc243e5c788c5",
+        "quantum_leap/carriers.py": "bc51e735590d07ea5f8034fa968d5b107609e9d95a0f8671f8e926abb46d3393",
+        "quantum_leap/cli.py": "086e30e2ccf6af162686a85ab5f5cdc4fb7074d84c449934db97802ff660b3f4",
+        "quantum_leap/crypto.py": "7634f8db322bdbc954776962110895e2ae912fb6f609a6ea25d3e99f1523297e",
+        "quantum_leap/files.py": "070f81ed746ea47295ee5a73738989978890e4cb516b02ab92b8e5c61993f3eb",
+        "quantum_leap/objects.py": "7ddda4cddac5a30c630356c36b782c51f6bcad5501cfaf745eeeb9865874327c",
+        "quantum_leap/transport.py": "59054704d27082802fcb4b2920712cb3fbfc156c5f56f356ed7747904d510929",
+        "quantum_leap/wire.py": "f0a266bed351c73d1c4847d12f8f0c2e00feb5781f3ba839d09fefdd8499f9ee",
+        "rust-toolchain.toml": "f7163a5a739e325f2717901d851f6008bfcedfbe14236fbbc0f03f9f573be11b",
+        "src/admission.rs": "0de139d7fdebcfe22d019b3f90184ca8fb9cdc657f358a935ed2ee217b44c10d",
+        "src/carrier.rs": "33490a319dce557a5e65e7702ac6c352c5684d810a4b963654ab9c3c83f0f9b5",
+        "src/crypto.rs": "39cf588cdd3029fa85f935b0b97d9f53d8256461f584caf7219049e2bbc8db33",
+        "src/files.rs": "d4f84c538ea13e727eac7a10724fe28018e56e6844285bd2045ca20da63a4143",
+        "src/lib.rs": "af215cc7ff539e0b0fc28fe28463524f954117b2efa6862064fec8512127b772",
+        "src/main.rs": "643b45cc6e0fd8485b3c3ec702745b29c6a1a167d8af1ee9b42e335d772c96ab",
+        "src/message.rs": "5df499893d6c56465f67f51a1542c32ce8d4247b39cf7925a243ba25e6640123",
+        "src/object.rs": "37e7964979e526c8816f82ca7d540cf5b361fa1366f1a667d2767981d443c087",
+        "src/transport.rs": "3583333cf97e54fe4a1538bfaa02cf9e1570b09e3cd62137a26dbda9f48758be",
+        "src/wire.rs": "b11400fb5f0318dad872fc1f7d7e1e7c316d3f34bdb1cc73720cffb604c7258c"
+      },
+      "binary_build_source": "unverified; executable and current source hashed independently",
+      "sha256": "cbe7569cec8153f7d66c9ce78e5f9a3fbbf4af1326da8b03483828948ac408d5",
+      "harness_process_cpu_seconds": 0.049149,
+      "common_data_active_overlap_seconds": null,
+      "mixed_queue_admission_in_common_interval": false,
+      "failed_evidence_checks": [
+        "flow 0: verified_delivery",
+        "flow 0: unique_data_observed_and_forwarded"
+      ],
+      "trial_elapsed_seconds": 4.826376943001378,
+      "error": "flow 0: verified_delivery | flow 0: unique_data_observed_and_forwarded"
+    }
+  ]
+}

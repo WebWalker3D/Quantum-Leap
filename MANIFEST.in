@@ -17,7 +17,8 @@
 # Contributor: none designated in this notice.
 
 include README.md SECURITY.md
-include docs/PROTOCOL_V3.md
-include docs/vectors/qlp3.txt
-include tools/check_vectors.py tools/fault_matrix.py tools/interop.py
+include docs/PROTOCOL_V3.md docs/PROTOCOL_V4.md
+include docs/vectors/qlp4.txt
+recursive-include docs/vectors object4*
+include tools/check_vectors.py tools/fault_matrix.py tools/interop.py tools/network_benchmark.py
 recursive-include tests *.py

@@ -53,7 +53,19 @@ class CLIOutcomes(unittest.TestCase):
             send = ["send", "--host", "127.0.0.1", "--input", "absent", *keys]
             receive = ["receive", "--output", "out", *keys]
             raw = ["--carrier", "raw-ip", "--ip-protocol", "253"]
-            for args in (["demo", "--carrier", "raw-ip"], ["demo", "--ip-protocol", "254"],
+            for args in (["demo", "--service", "quantum-leap/object/v4"],
+                         send + ["--port", "9", "--service", "quantum-leap/object/v4"],
+                         receive + ["--port", "0", "--service", "quantum-leap/object/v4"],
+                         ["send-object", *send[1:], "--port", "9", "--operation-id", "ab" * 15],
+                         ["send-object", *send[1:], "--port", "9", "--operation-id", "x" * 32],
+                         ["send-object", *send[1:], "--port", "9", "--service", "example/other"],
+                         ["receive-object", *receive[1:], "--port", "0", "--literal"],
+                         receive + ["--port", "0", "--credit", "0"],
+                         receive + ["--port", "0", "--credit", "2049"],
+                         send + raw + ["--local-ip", "::1"],
+                         receive + ["--port", "0", "--bind", "::ffff:127.0.0.1"],
+                         receive + ["--port", "0", "--bind", "fe80::1"],
+                         ["demo", "--carrier", "raw-ip"], ["demo", "--ip-protocol", "254"],
                          ["demo", "--no-such-option"], ["demo", "--service", "NO"],
                          send, receive, send + raw + ["--port", "5"], receive + raw + ["--port", "0"],
                          send + ["--port", "1", "--local-ip", "127.0.0.1"],
@@ -69,6 +81,13 @@ class CLIOutcomes(unittest.TestCase):
                          send + ["--port", "5", "--timeout", "-1"]):
                 with self.subTest(command=command, args=args):
                     invoke(args, 2)
+            object_id = "55" * 16
+            failure = subprocess.run([*command, "send-object", *send[1:], "--port", "9",
+                                      "--operation-id", object_id], cwd=directory, env=environment(),
+                                     capture_output=True, text=True, timeout=6)
+            self.assertEqual(failure.returncode, 1)
+            self.assertIn(object_id, failure.stderr)
+            self.assertEqual(failure.stdout, "")
             invoke(["export-public", "--private", "missing", "--public", "pin"], 1)
             invoke(receive + ["--port", "0"], 1)
             root = Path(directory)
@@ -93,6 +112,23 @@ class CLIOutcomes(unittest.TestCase):
     @unittest.skipUnless(RUST.is_file(), "cross-language CLI regression requires a built Rust binary")
     def test_rust_cli_arguments_and_publication(self):
         self.check_command([str(RUST.resolve())])
+
+    @unittest.skipUnless(RUST.is_file(), "requires the Rust CLI executable")
+    def test_rust_receivers_reject_self_pin_before_readiness(self):
+        with TemporaryDirectory() as directory:
+            binary = str(RUST.resolve())
+            subprocess.run([binary, "keygen", "--private", "seed", "--public", "pin"],
+                           cwd=directory, capture_output=True, check=True, timeout=6)
+            for verb in ("receive", "receive-object"):
+                with self.subTest(verb=verb):
+                    output = Path(directory, verb + ".out")
+                    proc = subprocess.run([binary, verb, "--identity", "seed", "--peer", "pin",
+                                           "--bind", "::1", "--port", "0", "--output", str(output)],
+                                          cwd=directory, capture_output=True, timeout=6)
+                    self.assertEqual(proc.returncode, 1, proc.stderr)
+                    self.assertIn(b"local and peer pins must differ", proc.stderr)
+                    self.assertFalse(output.exists())
+                    self.assertEqual(proc.stdout, b"")
 
     def check_output_fd(self, fd):
         absent = [sys.executable, "-m", "quantum_leap", "export-public",

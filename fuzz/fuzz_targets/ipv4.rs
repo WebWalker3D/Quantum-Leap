@@ -23,7 +23,7 @@ fuzz_target!(|data: &[u8]| {
     for proto in [253, 254] {
         // A positive witness prevents an always-reject parser from vacuously
         // satisfying only the conditional mutation checks below.
-        let mut payload = b"QLP3\x03\x01\x01".to_vec();
+        let mut payload = b"QLP4\x04\x01\x01".to_vec();
         payload.extend_from_slice(&[0; 56]); // SID[16] and PROBE body[40].
         let mut witness = vec![0u8; 24];
         witness[0] = 0x46; // IPv4 with four bytes of options.

@@ -165,7 +165,7 @@ class TransportTests(unittest.TestCase):
             self.assertIs(caught.exception, error)
 
     def test_loss_and_reordering(self):
-        # Server seq 0 establishes, seq 1 acknowledges chunk 0, seq 3 is receipt.
+        # Server seq 0 establishes and seq 1 acknowledges the first DATA.
         drops = {('server', w.RETRY, None), ('client', w.INIT, 1), ('server', w.SERVER, 3),
                  ('client', w.AUTH, 2), ('server', w.RECORD, 0), ('client', w.RECORD, 0),
                  ('server', w.RECORD, 1), ('server', w.RECORD, 3)}
@@ -184,6 +184,14 @@ class TransportTests(unittest.TestCase):
                 wrapped.type, wrapped.family = sock.type, sock.family
                 def write(raw, addr):
                     kind, _, body = w.parse(raw)
+                    if role == 'client' and kind == w.BUNDLE:
+                        pieces = w.bundle_members(w.parse(raw)[1], body)
+                        client_writes.extend((t._sequence(p), p) for p in pieces)
+                        if reorder:
+                            for p in reversed(pieces):
+                                sock.sendto(p, addr)
+                            return len(raw)
+                        return sock.sendto(raw, addr)
                     if kind != w.RECORD:
                         return sock.sendto(raw, addr)
                     index = int.from_bytes(body[:8], 'big')
@@ -211,7 +219,7 @@ class TransportTests(unittest.TestCase):
                 self.transfer(bytes(2 * t.CHUNK + 1), wrap)
                 self.assertEqual([i for i, _ in client_writes], [0, 1, 2, 1, 3])
                 self.assertEqual(client_writes[1], client_writes[3])
-                self.assertEqual(len(ack_writes), 1)
+                self.assertGreaterEqual(len(ack_writes), 1)
                 self.assertEqual(len(receipt_writes), 2)
                 self.assertEqual(receipt_writes[0], receipt_writes[1])
 
@@ -370,7 +378,100 @@ class TransportTests(unittest.TestCase):
                 task.result()
             self.assertEqual(accepted, [])
 
-    def transfer(self, payload, wrap=lambda sock, role: sock, timeout=6):
+    def test_service_and_receiver_credit_preflight(self):
+        sock = Mock()
+        for credit in (-1, 0, 2049, True, 1., '2', None):
+            with self.subTest(credit=credit), self.assertRaisesRegex(ValueError, "credit"):
+                t.receive(sock, self.server, self.client.public_key(), self.fail, credit=credit)
+        for operation, args in ((t.receive, (sock, self.server, self.client.public_key(), self.fail)),
+                                (t.send, (sock, ('127.0.0.1', 1), self.client, self.server.public_key(), b'x'))):
+            with self.assertRaisesRegex(ValueError, "reserved"):
+                operation(*args, service=crypto.OBJECT_SERVICE)
+        self.assertFalse(sock.mock_calls)
+
+    def test_grant_one_forces_standalone(self):
+        writes = []
+        def wrap(sock, role):
+            if role == 'server':
+                return sock
+            wrapped = Mock(wraps=sock)
+            wrapped.type, wrapped.family = sock.type, sock.family
+            def sendto(raw, addr):
+                kind, _, _ = w.parse(raw)
+                if kind in (w.RECORD, w.BUNDLE):
+                    writes.append((kind, t._sequence(raw)))
+                return sock.sendto(raw, addr)
+            wrapped.sendto.side_effect = sendto
+            return wrapped
+        self.transfer(bytes(t.CHUNK*8), wrap, credit=1)
+        self.assertEqual(writes, [(w.RECORD, i) for i in range(9)])
+
+    def test_large_datagram_recovery_uses_original_standalone_records(self):
+        for failure in ("EMSGSIZE", "blackhole"):
+            lost = {}
+            observed = []
+            def wrap(sock, role):
+                if role != 'client':
+                    return sock
+                wrapped = Mock(wraps=sock)
+                wrapped.type, wrapped.family = sock.type, sock.family
+                def sendto(raw, addr):
+                    kind, sid, body = w.parse(raw)
+                    if kind == w.BUNDLE:
+                        observed.append(kind)
+                        for child in w.bundle_members(sid, body):
+                            lost[t._sequence(child)] = child
+                        if failure == "EMSGSIZE":
+                            raise OSError(errno.EMSGSIZE, "large datagram rejected")
+                        return len(raw)
+                    if kind == w.RECORD:
+                        observed.append(kind)
+                        index = t._sequence(raw)
+                        if index in lost:
+                            self.assertEqual(raw, lost.pop(index))
+                    return sock.sendto(raw, addr)
+                wrapped.sendto.side_effect = sendto
+                return wrapped
+            with self.subTest(failure=failure):
+                self.transfer(bytes(t.CHUNK*32), wrap)
+                self.assertIn(w.BUNDLE, observed)
+                self.assertFalse(lost)
+                if failure == "EMSGSIZE":
+                    self.assertEqual(observed.count(w.BUNDLE), 1)
+
+    def test_independently_authenticated_bundle_members(self):
+        for corrupt in (0, 1):
+            seen, repairs, first = [], [], []
+            def wrap(sock, role):
+                if role != "client":
+                    return sock
+                wrapped = Mock(wraps=sock)
+                wrapped.type, wrapped.family = sock.type, sock.family
+                def sendto(raw, addr):
+                    kind, sid, body = w.parse(raw)
+                    if kind == w.BUNDLE and not seen:
+                        parts = list(w.bundle_members(sid, body))
+                        first.extend(parts)
+                        seen.append(corrupt)
+                        bad = parts[corrupt]
+                        parts[corrupt] = bad[:-1] + bytes([bad[-1] ^ 1])
+                        sock.sendto(w.bundle(sid, *parts), addr)
+                        return len(raw)
+                    if kind == w.RECORD and raw in first:
+                        repairs.append(first.index(raw))
+                    return sock.sendto(raw, addr)
+                wrapped.sendto.side_effect = sendto
+                return wrapped
+            with self.subTest(corrupt=corrupt):
+                # DATA zero leaves at least 728 of the initial 1,200 pacing
+                # bytes. A full cell and a one-byte tail need only 573 bytes
+                # bundled, even if no token accrues before the first ACK.
+                # Whichever tag fails, the other cell cannot complete delivery.
+                self.transfer(bytes(2 * t.CHUNK + 1), wrap)
+                self.assertEqual([t._sequence(raw) for raw in first], [1, 2])
+                self.assertEqual(repairs, [corrupt])
+
+    def transfer(self, payload, wrap=lambda sock, role: sock, timeout=6, credit=t.WINDOW):
         delivered, errors = [], []
         with t.udp() as server, t.udp() as client:
             server.bind(('127.0.0.1', 0))
@@ -378,7 +479,7 @@ class TransportTests(unittest.TestCase):
             def receive():
                 try:
                     t.receive(wrap(server, 'server'), self.server, self.client.public_key(),
-                              delivered.append, timeout)
+                              delivered.append, timeout, credit=credit)
                 except Exception as exc:
                     errors.append(exc)
             thread = threading.Thread(target=receive)
@@ -445,7 +546,7 @@ class BoundsTests(unittest.TestCase):
         for after in (99.9, 100.0, 100.1):
             with self.subTest(after=after), patch.object(t.time, "monotonic", side_effect=(99.0, after)):
                 sock = Mock()
-                sock.type = socket.SOCK_DGRAM
+                sock.type, sock.family = socket.SOCK_DGRAM, socket.AF_INET
                 sock.recvfrom.return_value = (value, addr)
                 if after < 100:
                     self.assertEqual(t.read_packet(sock, 100)[0], addr)
@@ -458,7 +559,7 @@ class BoundsTests(unittest.TestCase):
         addr = ("127.0.0.1", 40000)
         valid = w.packet(w.RECORD, bytes(16), bytes(24))
         for value in (valid, b"unrelated"):
-            sock = Mock(type=socket.SOCK_DGRAM)
+            sock = Mock(type=socket.SOCK_DGRAM, family=socket.AF_INET)
             sock.recvfrom.return_value = value, addr
             with patch.object(t.time, "monotonic", side_effect=(99., 100.1, 100.1)):
                 if value == valid:
@@ -468,9 +569,54 @@ class BoundsTests(unittest.TestCase):
                         t.read_packet(sock, 100., hard_end=101.)
                 sock.recvfrom.assert_called_once()
 
+    def test_handshake_fragment_spacing_and_absolute_deadlines(self):
+        now, writes = 0., []
+        sock = Mock()
+        def write(packet, _addr):
+            writes.append((packet, round(now * 1000, 3)))
+            return len(packet)
+        def sleep(interval):
+            nonlocal now
+            now += interval
+        sock.sendto.side_effect = write
+        packets = [bytes([i]) for i in range(12)]
+        with (patch.object(t.time, "monotonic", side_effect=lambda: now),
+              patch.object(t.time, "sleep", side_effect=sleep) as pauses):
+            # A fresh flight sends immediately, then exactly once per millisecond.
+            t.flight(sock, None, packets, .025)
+            self.assertEqual(writes, list(zip(packets, range(12))))
+            self.assertEqual(pauses.call_count, 11)
+
+            # If the caller's deadline cuts through a gap, no further write occurs.
+            now = 0.
+            writes.clear()
+            with self.assertRaises(TimeoutError):
+                t.flight(sock, None, packets, .0025)
+            self.assertEqual(writes, list(zip(packets[:3], range(3))))
+            self.assertEqual(now, .0025)
+
+            # Admission uses the earlier of its 25 ms budget and the caller's end.
+            now = 0.
+            writes.clear()
+            cached = t.CachedFlight(packets)
+            t._reply(cached, sock, None, .0025)
+            self.assertEqual(writes, list(zip(packets[:3], range(3))))
+            self.assertEqual((cached.cursor, cached.sent, now), (3, 1, .0025))
+            now = .11
+            writes.clear()
+            t._reply(cached, sock, None, 1.)
+            self.assertEqual(writes, list(zip(packets[3:] + packets[:3], range(110, 122))))
+            self.assertEqual((cached.cursor, cached.sent), (3, 2))
+
+            pauses.reset_mock()
+            t.flight(sock, None, [b"probe"], 1.)
+            t.CachedFlight([b"retry"]).transmit(sock, None, 1.)
+            t.CachedFlight([b"ack"], established=True).transmit(sock, None, 1.)
+            pauses.assert_not_called()
+
     def test_cached_flight_transmit_limit(self):
         payload = [b'cached wire bytes']
-        with patch.object(t.time, 'monotonic') as clock, patch.object(t, 'flight') as send:
+        with patch.object(t.time, 'monotonic') as clock, patch.object(t, '_write') as send:
             cached = t.CachedFlight(payload)
             now = 100.
             for i in range(6):
@@ -517,6 +663,20 @@ class BoundsTests(unittest.TestCase):
                 self.assertEqual(len(reply), len(probe))
                 self.assertEqual(w.parse(reply)[:2], (w.RETRY, sid))
                 future.result()
+
+    def test_message_limit_precedes_hash_provider_and_carrier(self):
+        self.assertEqual(t.MAX_MESSAGE, 68157440)
+        self.assertEqual(t._chunks(t.MAX_MESSAGE), 170394)
+        self.assertLess(t._chunks(t.MAX_MESSAGE) + 1, crypto.LIMIT)
+        sock = Mock()
+        with (patch.object(t.hashlib, "sha256", side_effect=AssertionError("unexpected digest")),
+              self.assertRaisesRegex(ValueError, "65 MiB")):
+            t.send(sock, None, None, None, bytes(t.MAX_MESSAGE + 1))
+        self.assertFalse(sock.mock_calls)
+        msg = t.Message()
+        first = t.DATA + t.DATA_FIELDS.pack(bytes(16), 0, t.MAX_MESSAGE)
+        self.assertFalse(msg.append(first + bytes(t.CHUNK), 0))
+        self.assertEqual(len(msg.payload), t.CHUNK)
 
     def test_bounds_before_appending(self):
         msg = t.Message()

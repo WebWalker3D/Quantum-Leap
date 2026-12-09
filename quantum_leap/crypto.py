@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Internal single-owner handshake and traffic state for wire version 3."""
+"""Internal single-owner handshake and traffic state for wire version 4."""
 from functools import wraps
 import hashlib
 import hmac
@@ -33,14 +33,16 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from . import wire as w
 
 LIMIT = 1 << 20
-RECORDS_PER_EPOCH = 1024
+RECORDS_PER_EPOCH = 4096
+REPLAY_WINDOW = 2048
 FAILED_TAG_LIMIT = 1024
-PREFIX = b"QLP3/"
+PREFIX = b"QLP4/"
 SIGN_C = PREFIX + b"client signature\0"
 SIGN_S = PREFIX + b"server signature\0"
 
 
-DEFAULT_SERVICE = "quantum-leap/file/v3"
+DEFAULT_SERVICE = "quantum-leap/file/v4"
+OBJECT_SERVICE = "quantum-leap/object/v4"
 
 
 def service_id(label):
@@ -197,10 +199,10 @@ class _ClientOffer(_Owned):
         super().__init__()
         if type(service_id) is not bytes or len(service_id) != 32:
             raise ValueError("service ID must be 32 bytes")
-        self._distinct(identity, peer)
         w.header(w.INIT, sid)
-        if type(cookie) is not bytes or len(cookie) != 40 or carrier not in (1, 2, 3):
+        if type(cookie) is not bytes or len(cookie) != 40 or type(carrier) is not int or not 1 <= carrier <= 6:
             raise ValueError("invalid cookie or carrier")
+        self._distinct(identity, peer)
         self.__identity, self.__peer, self.__sid = identity, peer, sid
         self.__ephemeral = self._provider(MLKEM768PrivateKey.generate)
         public = self._provider(self.__ephemeral.public_key)
@@ -267,13 +269,14 @@ class _PendingAuth(_Owned):
         if (type(hello) is not bytes or len(hello) != w.INIT_SIZE
                 or type(cookie) is not bytes or len(cookie) != 40
                 or not hmac.compare_digest(hello[:40], cookie) or hello[40] != carrier
-                or carrier not in (1, 2, 3) or not hmac.compare_digest(hello[41:73], service_id)):
+                or type(carrier) is not int or not 1 <= carrier <= 6
+                or not hmac.compare_digest(hello[41:73], service_id)):
             raise ValueError("invalid client offer")
+        encoded = hello[105:]
+        _check_kem_encoding(encoded)
         self._distinct(identity, peer)
         self.__sid, self.__peer = sid, peer
         self.__server_pin = self._pin(self._provider(identity.public_key))
-        encoded = hello[105:]
-        _check_kem_encoding(encoded)
         ephemeral = self._provider(MLKEM768PublicKey.from_public_bytes, encoded)
         self.__shared, ciphertext = self._provider(ephemeral.encapsulate)
         core = self._provider(os.urandom, 32) + ciphertext
@@ -376,7 +379,7 @@ class _Records(_Owned):
             raise
 
     @_exclusive
-    def open(self, data):
+    def open(self, data, *, validate=None):
         if self.__rx is None:
             raise SecurityLimitError("receiving is closed")
         if type(data) is not bytes:
@@ -387,7 +390,9 @@ class _Records(_Owned):
         number = body[:8]
         seq = int.from_bytes(number, "big")
         behind = self.__highest - seq
-        if seq >= LIMIT or behind >= 64 or (behind >= 0 and self.__bitmap & (1 << behind)):
+        slot = seq % REPLAY_WINDOW
+        if (seq >= LIMIT or behind >= REPLAY_WINDOW
+                or (behind >= 0 and self.__bitmap & (1 << slot))):
             raise ValueError("replayed or out-of-range record")
         epoch = seq // RECORDS_PER_EPOCH
         if epoch == self.__rx.number:
@@ -409,15 +414,24 @@ class _Records(_Owned):
                 self.__rx = self.__tx = self.__speculative = self.__previous = None
                 raise SecurityLimitError("record tag check limit reached") from None
             raise
+        if validate is not None:
+            validate(clear, seq)
+            self._check_owner()
         if epoch > self.__rx.number:
             self.__previous = self.__rx.material
             self.__rx, self.__speculative = self.__speculative, None
-        if behind >= 0:
-            self.__bitmap |= 1 << behind
-        else:
-            self.__bitmap = (1 if behind <= -64 else
-                             (self.__bitmap << -behind | 1) & ((1 << 64) - 1))
+        if seq > self.__highest:
+            advance = seq - self.__highest
+            if advance >= REPLAY_WINDOW:
+                self.__bitmap = 0
+            else:
+                # Recycle exactly the crossed circular slots, including wraps.
+                start = (self.__highest + 1) % REPLAY_WINDOW
+                run = min(advance, REPLAY_WINDOW - start)
+                self.__bitmap &= ~(((1 << run) - 1) << start)
+                self.__bitmap &= ~((1 << (advance - run)) - 1)
             self.__highest = seq
-            if seq % RECORDS_PER_EPOCH >= 63:
+            if seq % RECORDS_PER_EPOCH >= REPLAY_WINDOW - 1:
                 self.__previous = None
+        self.__bitmap |= 1 << slot
         return clear

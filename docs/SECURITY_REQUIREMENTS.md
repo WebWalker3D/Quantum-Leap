@@ -1,54 +1,42 @@
-# V3 security requirements and acceptance gates
+# V4 security requirements and acceptance gates
 
-The wire contract is [PROTOCOL_V3.md](PROTOCOL_V3.md). Evidence is separately
-recorded in [VALIDATION.md](VALIDATION.md). An implementation requirement does
-not imply independent proof that it holds for every execution.
+The binding wire contract is [PROTOCOL_V4.md](PROTOCOL_V4.md); completed evidence
+is in [VALIDATION.md](VALIDATION.md). Requirements are not proofs for every execution.
 
-| Requirement | Implementation / verification obligation |
+| Requirement | Implementation and verification obligation |
 |---|---|
-| Memory-safe primary application | Rust forbids unsafe code; dependency and OS internals remain separate assessment |
-| Mandatory content encryption | No plaintext application mode; callback accepts only mutually authenticated records |
-| Mutual pinned identities | Distinct configured ML-DSA pins; transcript/role/carrier/service binding, key confirmation |
-| Server first | No client signing/proof disclosure until pinned server signature and Finished verify |
-| Fresh ephemeral KEM | New SID, nonce and keypair each attempt; single-use activation and no reuse after fork/copy |
-| No fallback | Reject QLP1/QLP2, unknown suites and carrier mismatch; never silently adopt another profile |
-| Bounded unauthenticated work | 16 proof checks per send, plus 16 total/2 per-IP contexts, exact sizes, absolute lifetimes, aggregate/per-IP work budgets |
-| No nonce reuse | Private counters, consume-before-cipher, immutable cached retransmissions, no rollback on provider failure |
-| Traffic-key rotation | Separate roots, 1024-record epochs, 2^20 total direction cap, authenticate-before-commit |
-| Failed-tag bound | 1024 actual failed record verifications across lifetime; terminal error escapes packet-ignore paths |
-| Window integrity | 16 positions, canonical ACK bitmap/count, no unsent/complete ACK, DATAseq=index, receipt/CLOSEseq=N |
-| Reordered records | 64-bit replay bitmap, prior AES material only while in window, no unauthenticated epoch commit |
-| Progress and recovery | Invalid/duplicate traffic cannot refresh idle timers; fresh retries only before first DATA attempt |
-| Accurate acceptance | Receipt prepared before synchronous exact-result callback; any recent outstanding request can recover it; later failures preserve acceptance |
-| Uncertain delivery | Typed not-sent/unconfirmed phase, no automatic new session after DATA dispatch; CLI exit3 |
-| Packaging | Build sdist to wheel, include fixtures, assert installed provenance outside checkout and test entrypoints |
-| Safe local publication | Regular-file/no-follow reads, restricted seeds and integrity-protected public pins, private staging, atomic no-replace commit |
-| Interoperation | Fixed independent project vectors and two-way Rust/Python real transfers across epochs |
-| Fuzzing | Bounded reproducible campaigns with useful state assertions; count/duration/sanitizer limits disclosed |
-| Native coverage | Separate real Linux checks for 253 and 254; unprivileged skips are not native success evidence |
-| External audit | Outstanding; internal reviews and testing do not satisfy this production gate |
+| Memory-safe primary application | Rust forbids unsafe application code; providers and OS internals need separate assessment |
+| Mandatory encryption and mutual pins | ML-KEM-768, ML-DSA-65, AES-256-GCM; role, identity, carrier and service binding; no plaintext application mode |
+| Server first | Pinned server signature and Finished verify before client proof disclosure |
+| Fresh single-use KEM state | Fresh SID/nonce/keypair each attempt; no supported reuse after activation, copy or fork |
+| No silent fallback | Reject older versions, unknown suites and carrier/family mismatch; never change trust or transport automatically |
+| Bounded admission | Existing proof/work/context/lifetime caps persist across pre-DATA retries |
+| No nonce reuse | Consume before cipher calls; exact immutable ciphertext repairs; provider failure never rolls state back |
+| Key and forgery limits | 4096-record epochs, 2048-position replay, 2^20 direction cap, lifetime 1024 failed tags |
+| Authenticate before commitment | Tag and bundled DATA semantics pass before replay/epoch change; failed candidates cannot age valid old records out |
+| Credit and ACK validity | 2048-position aperture; independent 1..2048 receiver credit; canonical bounded bitmap; no unsent or complete ACK |
+| Congestion and repair | One aggregate byte budget/pacer; bundle overhead and repairs charged; independent physical-send loss evidence; bounded attempts |
+| Deadlines and uncertainty | Noise does not refresh progress; no new session after DATA dispatch; explicit not-sent/unconfirmed outcomes and exit 3 |
+| Verified objects | Separate reserved service; exact basis, shard and final hashes; 64 MiB decoded cap and bounded descriptors before publication |
+| Honest object semantics | Operation ID is not durable dedup; no partial resume, automatic retry or remote basis path selection |
+| Accurate acceptance | Receipt prepared before callback, transmitted only after successful synchronous verification/publication; known success survives later failure |
+| Durable local publication | Trusted regular-file reads and parents; private stage, file fsync, no-replace link, directory fsync; visible uncertain file preserved |
+| IPv4/IPv6 carriers | Explicit IDs, canonical addresses, rejected unsupported scopes/mapping; actual Linux fragmentation policy queries |
+| Packaging and interoperation | Independent vectors, two-way transfers across epochs, complete sdist-built wheel outside checkout, Cargo package |
+| Measurement | Physical datagrams preserved, finite shared queues, all failures kept, actual scenario exposure and source/binary provenance recorded |
+| Native coverage | Actual capable-host raw4/raw6 protocol 253/254 tests; local privilege skips are not success evidence |
+| External assurance | Independent construction/code audit, sustained fuzzing, third implementation, side-channel/erasure assessment remain open |
 
-Tests must distinguish locally injected failures, live loopback observations,
-provider checks and theoretical guarantees. They must exercise failure paths
-before and after application acceptance without pretending that a lost receipt
-can be resolved by network retry alone.
+Tests must distinguish injected failures, live loopback observations, provider
+checks and general guarantees. A lost receipt cannot be resolved by automatic
+network retry, and callback failure does not imply application rollback.
 
-## Private-service gateway remains separate
+## Production gates still open
 
-A future gateway could restrict backend services to explicitly authorized QLP
-identities. That requires policy mapping keys to services/operations, isolated
-backend listeners, revocation/recovery, safe adapters and operational tests.
-The present one-message receiver does not hide existing SSH/database listeners,
-configure host firewalls, provide an IP tunnel or authenticate application-level
-permissions beyond the configured callback peer.
-
-## Evidence still needed for production consideration
-
-- Independent cryptographic construction and full implementation audit, with
-  findings and verified fixes.
-- Sustained parser and authenticated-state fuzzing, retained corpora and triage,
-  including concurrency and platform/provider faults.
-- Independently developed interoperation, operational key provisioning/rotation
-  and revocation, provider/hardware side-channel and secret-lifecycle assessment.
-- WAN loss, congestion and fairness experiments; NAT/firewall/MTU trials; resource
-  exhaustion measurements and operational monitoring/recovery.
+Independent audit and formal modeling; sustained parser/authenticated-state
+fuzzing; independent interoperation; administrative key lifecycle; provider and
+hardware assessment; routed NAT/firewall/MTU trials; competing TCP/QUIC fairness;
+resource-exhaustion and operational recovery evidence. A future private-service
+gateway additionally needs per-operation authorization and backend isolation.
+The present receiver does not configure host firewalls, tunnel IP or protect other
+listeners. See [SECURITY.md](../SECURITY.md) for trust boundaries.

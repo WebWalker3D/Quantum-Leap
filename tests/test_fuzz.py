@@ -36,7 +36,7 @@ class ParserFuzzTests(unittest.TestCase):
             rng = random.Random(seed)
             for case in range(256):
                 with self.subTest(seed=seed, case=case):
-                    kind = rng.randrange(w.PROBE, w.RECORD + 1)
+                    kind = rng.randrange(w.PROBE, w.BUNDLE + 1)
                     sid = rng.randbytes(16)
                     raw = bytearray(w.header(kind, sid) + rng.randbytes(rng.randrange(1220)))
                     if case % 3 == 0:
@@ -44,8 +44,8 @@ class ParserFuzzTests(unittest.TestCase):
                     elif case % 3 == 1:
                         raw[rng.randrange(len(raw))] ^= 1 << rng.randrange(8)
                     raw = bytes(raw)
-                    valid = (23 <= len(raw) <= 1200 and raw[:6] == b'QLP3\x03\x01'
-                             and 1 <= raw[6] <= 6)
+                    valid = (23 <= len(raw) <= 1200 and raw[:6] == b'QLP4\x04\x01'
+                             and 1 <= raw[6] <= 7)
                     if valid:
                         self.assertEqual(w.packet(*w.parse(raw)), raw)
                     else:
@@ -66,7 +66,7 @@ class ParserFuzzTests(unittest.TestCase):
                         if choice == 1:
                             part = part[:rng.randrange(len(part))]
                         elif choice == 2:
-                            part = bytes([rng.randrange(5, 256)]) + part[1:]
+                            part = bytes([rng.randrange(len(good), 256)]) + part[1:]
                         elif choice == 3:
                             part += rng.randbytes(1)
                         if part in good:
@@ -123,7 +123,7 @@ class ParserFuzzTests(unittest.TestCase):
             client, server = rng.randbytes(48), rng.randbytes(48)
             tx = crypto._Records(sid, client, server)
             rx = crypto._Records(sid, server, client)
-            for _ in range(990):
+            for _ in range(4060):
                 tx.seal(b"warmup")
             for case in range(100):
                 with self.subTest(seed=seed, case=case):
@@ -158,7 +158,10 @@ class ParserFuzzTests(unittest.TestCase):
                 self.assertEqual(complete, base == len(pieces))
                 self.assertEqual(message.payload, payload[:base * t.CHUNK])
                 if not complete:
-                    _, first, mask = t.ACK_FIELDS.unpack(message.ack()[1:])
+                    ack = message.ack()
+                    _, first, limit = t.ACK_FIELDS.unpack_from(ack, 1)
+                    mask = int.from_bytes(ack[1+t.ACK_FIELDS.size:], "little")
+                    self.assertEqual(limit, min(base + t.WINDOW, len(pieces)))
                     self.assertEqual(first, base)
                     self.assertEqual(first + mask.bit_count(), len(saved))
                     self.assertEqual({base + k for k in range(16) if mask & (1 << k)},

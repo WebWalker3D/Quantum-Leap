@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import socket
 import struct
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, call, patch
@@ -73,10 +74,23 @@ class CarrierValidationTests(unittest.TestCase):
             create_socket.assert_not_called()
             self.assertEqual(output.getvalue(), "")
 
+    def test_socket_like_raw_adapters_preserve_protocol_family_binding(self):
+        class Adapter:
+            type = socket.SOCK_RAW
+            carrier_id = 3
+
+        adapter = Adapter()
+        self.assertEqual(transport._profile(adapter), 3)
+        adapter.family = socket.AF_INET6
+        with self.assertRaises(ValueError):
+            transport._profile(adapter)
+        adapter.carrier_id = 6
+        self.assertEqual(transport._profile(adapter), 6)
+
     def test_udp_profile_verifies_family_and_kernel_protocol(self):
         with carriers.udp() as udp:
             self.assertEqual(transport._profile(udp), 1)
-        wrong_family = Mock(type=socket.SOCK_DGRAM, family=socket.AF_INET6)
+        wrong_family = Mock(type=socket.SOCK_DGRAM, family=socket.AF_UNIX)
         with self.assertRaisesRegex(ValueError, "IPv4"):
             transport._profile(wrong_family)
         wrong_family.getsockopt.assert_not_called()
@@ -108,12 +122,89 @@ class CarrierValidationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'IPPROTO_UDP'):
                     transport._profile(adapter)
 
+    def test_ipv6_endpoints_family_cookie_and_lease(self):
+        family = socket.AF_INET6
+        expanded = "2001:0db8:0000:0000:0000:0000:0000:0021"
+        canonical = ("2001:db8::21", 49999)
+        self.assertEqual(carriers.endpoint((expanded, 49999, 0, 0), family), canonical)
+        for address in (("::", 1), ("::ffff:127.0.0.1", 1), ("fe80::1", 1), ("ff02::1", 1),
+                        ("::1%1", 1), ("::1", 1, 0, 3), ("::1", 1, 1, 0), ("127.0.0.1", 1)):
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                carriers.endpoint(address, family)
+        self.assertEqual(carriers.endpoint(("::", 0, 0, 0), family, bind=True), ("::", 0))
+        with self.assertRaises(ValueError):
+            carriers.endpoint(("127.0.0.1", 5, 0, 0), socket.AF_INET)
+        key, sid = bytes(range(32)), bytes(range(16))
+        proof = transport.cookie(key, sid, canonical, 1800000000, 4)
+        self.assertEqual(proof[8:].hex(), "ad7b743a6e85b4bd1d8cab42f1a31fe2c0a542d5f9427e80fea57f4c34ec8f05")
+        self.assertEqual(transport.cookie(key, sid, (expanded, 49999), 1800000000, 4), proof)
+        self.assertNotEqual(transport.cookie(key, sid, canonical, 1800000000, 5), proof)
+        me, peer = MLDSA65PrivateKey.generate(), MLDSA65PrivateKey.generate().public_key()
+        with carriers.udp(family) as sock, patch.object(transport, "_handshake") as start:
+            sock.settimeout(0.7)
+            for addr in (("127.0.0.1", 17), ("::1", 17, 1, 0), ("::1", 17, 0, 1)):
+                with self.assertRaises(ValueError):
+                    transport.send(sock, addr, me, peer, b"")
+                self.assertEqual(sock.gettimeout(), 0.7)
+            start.assert_not_called()
+            sock.bind(("::", 0))
+            with patch.object(transport, "_admit") as admit, self.assertRaises(ValueError):
+                transport.receive(sock, me, peer, self.fail)
+            admit.assert_not_called()
+        with carriers.udp() as sock, patch.object(transport, "_handshake") as start, self.assertRaises(ValueError):
+            transport.send(sock, ("::1", 9), me, peer, b"")
+        start.assert_not_called()
+
+    def test_borrowed_udp6_requires_v6only_and_kernel_domain(self):
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_UDP) as dual:
+            dual.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            with self.assertRaisesRegex(ValueError, "IPV6_V6ONLY"):
+                transport._profile(dual)
+        with carriers.udp(socket.AF_INET6) as actual:
+            self.assertEqual(transport._profile(actual), 4)
+            if hasattr(socket, "SO_DOMAIN"):
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP,
+                                   fileno=os.dup(actual.fileno())) as misleading:
+                    with self.assertRaisesRegex(ValueError, "domain"):
+                        transport._profile(misleading)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux path MTU policy")
+    def test_udp_df_policy_and_borrowed_option_restoration(self):
+        for family, option in ((socket.AF_INET, (socket.IPPROTO_IP, 10)),
+                               (socket.AF_INET6, (socket.IPPROTO_IPV6, 23))):
+            with self.subTest(family=family), carriers.udp(family) as sock:
+                self.assertEqual(sock.getsockopt(*option), 2)
+                sock.setsockopt(*option, 0)
+                with transport._lease(sock, lambda: None):
+                    self.assertEqual(sock.getsockopt(*option), 2)
+                self.assertEqual(sock.getsockopt(*option), 0)
+
+    def test_udp6_poll_reads_one_packet_and_restores_previous_mode(self):
+        with carriers.udp(socket.AF_INET6) as receiver, carriers.udp(socket.AF_INET6) as sender:
+            receiver.bind(("::1", 0))
+            for original in (None, 0., 0.42):
+                receiver.settimeout(original)
+                sender.sendto(b"noise", receiver.getsockname())
+                sender.sendto(PAYLOAD, receiver.getsockname())
+                wrapped = Mock(wraps=receiver, type=receiver.type, family=receiver.family)
+                with self.assertRaises(TimeoutError):
+                    transport.read_packet(wrapped, transport.deadline(1), poll=True)
+                wrapped.recvfrom.assert_called_once()
+                self.assertEqual(receiver.gettimeout(), original)
+                src, *_, data = transport.read_packet(wrapped, transport.deadline(1), poll=True)
+                self.assertEqual(src, ("::1", sender.getsockname()[1]))
+                self.assertEqual(data, PAYLOAD)
+                self.assertEqual(receiver.gettimeout(), original)
+                with self.assertRaises(TimeoutError):
+                    transport.read_packet(wrapped, transport.deadline(1), poll=True)
+                self.assertEqual(receiver.gettimeout(), original)
+
     def test_zero_port_belongs_to_the_native_carrier(self):
         endpoints = [(SOURCE, 0), (SOURCE, 2048)]
         for medium, expected in ((socket.SOCK_DGRAM, endpoints[1]), (socket.SOCK_RAW, endpoints[0])):
             with self.subTest(medium=medium), patch.object(carriers.socket, "socket") as factory:
                 sock = factory.return_value
-                sock.type = medium
+                sock.type, sock.family = medium, socket.AF_INET
                 sock.recvfrom.side_effect = [(PAYLOAD, addr) for addr in endpoints]
                 addr, *_ = transport.read_packet(sock, transport.deadline(1))
                 self.assertEqual(addr, expected)
@@ -135,8 +226,18 @@ class RawIPUnitTests(unittest.TestCase):
         self.create_socket.assert_called_once_with(socket.AF_INET, socket.SOCK_RAW, 254)
         self.kernel.bind.assert_called_once_with(("127.0.0.1", 0))
         self.kernel.sendto.assert_called_once_with(PAYLOAD, (SOURCE, 0))
-        self.kernel.setsockopt.assert_not_called()
+        self.kernel.setsockopt.assert_called_once_with(socket.IPPROTO_IP, 10, 2)
         self.kernel.close.assert_called_once_with()
+
+    def test_raw6_receives_payload_and_validates_kernel_source_scope(self):
+        self.kernel.recvfrom.side_effect = [(PAYLOAD, ("::1", 0, 0, 1)),
+                                          (ipv4(PAYLOAD), ("::1", 0, 0, 0)),
+                                          (PAYLOAD, ("::1", 0, 0, 0))]
+        with carriers.raw_ip(253, socket.AF_INET6) as sock:
+            self.assertEqual(transport._profile(sock), 5)
+            self.assertEqual(sock.recvfrom(1201), (PAYLOAD, ("::1", 0)))
+            self.assertEqual(self.kernel.recvfrom.call_count, 3)
+            self.kernel.setsockopt.assert_called_once_with(socket.IPPROTO_IPV6, 23, 2)
 
     def test_invalid_protocol_rejected_before_socket_creation(self):
         for protocol in (None, 6, 17, 255, 253.0, "253"):
@@ -242,7 +343,7 @@ class CarrierLoopbackTests(unittest.TestCase):
         client, server = MLDSA65PrivateKey.generate(), MLDSA65PrivateKey.generate()
         payload = b"loopback through the selected carrier" * 90
         delivered = []
-        receiver.bind(("127.0.0.1", 0))
+        receiver.bind(("::1" if receiver.family == socket.AF_INET6 else "127.0.0.1", 0))
         with ThreadPoolExecutor(max_workers=1) as pool:
             accepting = pool.submit(
                 transport.receive, receiver, server, client.public_key(), delivered.append, 5
@@ -257,6 +358,23 @@ class CarrierLoopbackTests(unittest.TestCase):
         with carriers.udp() as receiver, carriers.udp() as sender:
             self.transfer(receiver, sender)
 
+    def test_udp6_loopback(self):
+        with carriers.udp(socket.AF_INET6) as receiver, carriers.udp(socket.AF_INET6) as sender:
+            self.transfer(receiver, sender)
+
+    def test_raw6_loopback(self):
+        for protocol in (253, 254):
+            with self.subTest(protocol=protocol):
+                try:
+                    receiver = self.enterContext(carriers.raw_ip(protocol, socket.AF_INET6))
+                    sender = self.enterContext(carriers.raw_ip(protocol, socket.AF_INET6))
+                except PermissionError as exc:
+                    self.skipTest(f"raw IPv6 loopback requires CAP_NET_RAW ({exc})")
+                self.assertEqual(sender._socket.getsockopt(socket.IPPROTO_IPV6, 23), 2)
+                self.assertEqual(transport._profile(sender), 5 if protocol == 253 else 6)
+                sender.bind(("::1", 0))
+                self.transfer(receiver, sender)
+
     def test_raw_ip_loopback(self):
         for protocol in (253, 254):
             try:
@@ -265,6 +383,7 @@ class CarrierLoopbackTests(unittest.TestCase):
             except PermissionError as exc:
                 self.skipTest(f"raw loopback requires CAP_NET_RAW or equivalent privileges ({exc})")
             with self.subTest(protocol=protocol):
+                self.assertEqual(sender._socket.getsockopt(socket.IPPROTO_IP, 10), 2)
                 sender.bind(("127.0.0.2", 0))
                 self.transfer(receiver, sender)
 
@@ -301,7 +420,8 @@ class CarrierCLITests(unittest.TestCase):
         options = ["--carrier", "raw-ip", "--ip-protocol", "254",
                    "--identity", "identity.key", "--peer", "peer.pub"]
 
-        def receive(_sock, _identity, _peer, deliver, _timeout, *, service):
+        def receive(_sock, _identity, _peer, deliver, _timeout, *, service, credit):
+            self.assertEqual(credit, transport.WINDOW)
             self.assertEqual(service, cli.crypto.DEFAULT_SERVICE)
             deliver(payload)
             return digest
@@ -325,7 +445,7 @@ class CarrierCLITests(unittest.TestCase):
             self.assertEqual(cli.main(["receive", "--bind", local, "--output", str(output)]
                                       + options), 0)
             self.assertEqual(output.read_bytes(), payload)
-        self.assertEqual(raw_ip.call_args_list, [call(254), call(254)])
+        self.assertEqual(raw_ip.call_args_list, [call(254, socket.AF_INET), call(254, socket.AF_INET)])
         self.assertEqual(sock.bind.call_args_list, [call((local, 0)), call((local, 0))])
         self.assertEqual(send.call_args.args[:2], (sock, (local, 0)))
         self.assertEqual(send.call_args.args[4], payload)

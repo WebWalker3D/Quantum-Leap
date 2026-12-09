@@ -19,8 +19,10 @@
 from contextlib import redirect_stderr
 import importlib.util
 from io import StringIO
+import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -48,3 +50,49 @@ class InteropArguments(unittest.TestCase):
                 tempdir.assert_not_called()
                 spawn.assert_not_called()
                 open_socket.assert_not_called()
+
+    def test_selected_payload_size_bounds_before_setup(self):
+        from quantum_leap import objects, transport
+        for mode, limit in (([], transport.MAX_MESSAGE), (["--object"], objects.MAX_OBJECT)):
+            for value in (0, limit):
+                with self.subTest(mode=mode, value=value):
+                    args = interop.parse_args([*mode, "--size", str(value)])
+                    self.assertEqual((args.size, args.object), (value, bool(mode)))
+            for value in (-1, limit + 1):
+                with (self.subTest(mode=mode, value=value),
+                      patch.object(sys, "argv", ["interop.py", *mode, "--size", str(value)]),
+                      patch.object(interop.tempfile, "TemporaryDirectory") as tempdir,
+                      redirect_stderr(StringIO()) as stderr):
+                    with self.assertRaises(SystemExit) as result:
+                        interop.main()
+                    self.assertEqual(result.exception.code, 2)
+                    self.assertIn(f"--size must be between 0 and {limit} bytes", stderr.getvalue())
+                    tempdir.assert_not_called()
+
+    def test_object_fixture_exercises_all_four_shard_encodings(self):
+        from quantum_leap import objects
+        payload, basis = interop.fixture(4 * interop.SHARD + 17, True)
+        pack = objects.encode(payload, basis, bytes.fromhex(interop.OPERATION))
+        offset = 112
+        for kind, extra in ((0, 65536), (1, 0), (3, 4), (2, 0), (0, 17)):
+            self.assertEqual(pack[offset], kind)
+            offset += 33 + extra
+        self.assertEqual(offset, len(pack))
+        self.assertEqual(offset, 65834)
+
+
+RUST = Path(os.environ.get("QLP_TEST_RUST_BINARY", script.parents[1] / "target/debug/quantum-leap"))
+
+
+@unittest.skipUnless(RUST.is_file(), "build the Rust binary for cross-language CLI tests")
+class IPv6ObjectInterop(unittest.TestCase):
+    def test_receive_publish_and_receipt_in_both_directions(self):
+        for options, deadline in (([], 20), (["--literal"], 20), (["--wrong-basis"], 4)):
+            with self.subTest(options=options):
+                proc = subprocess.run([sys.executable, str(script), "--binary", str(RUST.resolve()),
+                                       "--ipv6", "--object", "--size", "262161",
+                                       "--timeout", str(deadline), *options],
+                                      capture_output=True, text=True, timeout=2 * deadline + 20)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn("python-to-rust", proc.stdout)
+                self.assertIn("rust-to-python", proc.stdout)

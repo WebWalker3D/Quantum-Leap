@@ -184,12 +184,12 @@ class CryptoTests(unittest.TestCase):
 
     def test_service_binding_grammar_and_mismatch_before_provider(self):
         for valid in ("9", "a._/-", "0" * 64):
-            expected = hashlib.sha256(b"QLP3/service\0" + valid.encode()).digest()
+            expected = hashlib.sha256(b"QLP4/service\0" + valid.encode()).digest()
             self.assertEqual(c.service_id(valid), expected)
         for bad in ("", ".a", "A", "a" * 65, "a\n", "a\0", "é", b"abc", None):
             with self.subTest(label=bad), self.assertRaises(ValueError):
                 c.service_id(bad)
-        service = c.service_id("example/v3")
+        service = c.service_id("example/v4")
         offer = c._ClientOffer(self.a, self.b.public_key(), self.sid, self.cookie, 1, service)
         self.assertEqual(offer.hello[41:73], service)
         with patch.object(c, "MLKEM768PublicKey") as provider:
@@ -343,7 +343,7 @@ class RotationTests(unittest.TestCase):
         self.tx, self.rx = c._Records(self.sid, root, rev), c._Records(self.sid, rev, root)
 
     def test_fixed_agreement_and_epoch_vectors(self):
-        path = Path(__file__).resolve().parents[1] / "docs/vectors/qlp3.txt"
+        path = Path(__file__).resolve().parents[1] / "docs/vectors/qlp4.txt"
         v = {k: bytes.fromhex(value) for line in path.read_text().splitlines() if not line.startswith('#')
              for k, value in [line.split('=', 1)]}
         client = MLDSA65PrivateKey.from_seed_bytes(v['client_seed'])
@@ -362,60 +362,60 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(auth, v['auth'])
         rx = c._Records(v['sid'], v['server_root_0'], v['client_root_0'])
         tx = waiting.confirm(rx.seal(t.ESTABLISHED))
-        for seq in range(2049):
-            record = tx.seal(b'QLP3 public vector')
-            if seq in (0, 1022, 1023, 1024, 1086, 1087, 2048):
+        for seq in range(8193):
+            record = tx.seal(b'QLP4 public vector')
+            if seq in (0, 4094, 4095, 4096, 6142, 6143, 8192):
                 self.assertEqual(record, v[f'record_{seq}'])
-                self.assertEqual(rx.open(record), b'QLP3 public vector')
+                self.assertEqual(rx.open(record), b'QLP4 public vector')
 
     def test_previous_material_and_exact_replay_window_edge(self):
         packets = {}
-        for seq in range(2049):
+        for seq in range(8193):
             record = self.tx.seal(seq.to_bytes(8, "big"))
-            if seq in (1022, 1023, 1024, 1086, 1087, 2048):
+            if seq in (4094, 4095, 4096, 6142, 6143, 8192):
                 packets[seq] = record
-        for seq in (1024, 1022):
+        for seq in (4096, 4094):
             self.assertEqual(self.rx.open(packets[seq]), seq.to_bytes(8, "big"))
             with self.assertRaises(ValueError):
                 self.rx.open(packets[seq])
         with self.assertRaises(InvalidTag):
-            self.rx.open(damage(packets[2048]))
-        self.assertEqual(self.rx.open(packets[1086]), (1086).to_bytes(8, "big"))
+            self.rx.open(damage(packets[8192]))
+        self.assertEqual(self.rx.open(packets[6142]), (6142).to_bytes(8, "big"))
         self.assertIsInstance(self.rx._Records__previous, c._Material)
-        self.assertEqual(self.rx.open(packets[1023]), (1023).to_bytes(8, "big"))
-        self.assertEqual(self.rx.open(packets[1087]), (1087).to_bytes(8, "big"))
+        self.assertEqual(self.rx.open(packets[4095]), (4095).to_bytes(8, "big"))
+        self.assertEqual(self.rx.open(packets[6143]), (6143).to_bytes(8, "big"))
         self.assertIsNone(self.rx._Records__previous)
         with self.assertRaises(ValueError):
-            self.rx.open(damage(packets[1023]))
+            self.rx.open(damage(packets[4095]))
         self.assertEqual(self.rx._Records__failed, 1)
-        self.assertEqual(self.rx.open(packets[2048]), (2048).to_bytes(8, "big"))
+        self.assertEqual(self.rx.open(packets[8192]), (8192).to_bytes(8, "big"))
 
-        # A fresh receiver never saw 1023. At distance 64 the valid tag is
+        # A fresh receiver never saw 4095. At distance 2048 the valid tag is
         # dropped before AEAD, even after a failed speculative successor tag.
         root = bytes(range(48))
         delayed = c._Records(self.sid, root[::-1], root)
-        delayed.open(packets[1024])
+        delayed.open(packets[4096])
         with self.assertRaises(InvalidTag):
-            delayed.open(damage(packets[2048]))
-        delayed.open(packets[1087])
+            delayed.open(damage(packets[8192]))
+        delayed.open(packets[6143])
         with self.assertRaises(ValueError):
-            delayed.open(packets[1023])
+            delayed.open(packets[4095])
         self.assertEqual(delayed._Records__failed, 1)
 
         across = c._Records(self.sid, root[::-1], root)
-        across.open(packets[1024])
-        for seq in [2048, 1023] + [1086] * 1021:
+        across.open(packets[4096])
+        for seq in [8192, 4095] + [6142] * 1021:
             with self.assertRaises(InvalidTag):
                 across.open(damage(packets[seq]))
-        across.open(packets[1086])
+        across.open(packets[6142])
         with self.assertRaises(c.SecurityLimitError):
-            across.open(damage(packets[1023]))
+            across.open(damage(packets[4095]))
         with self.assertRaises(c.SecurityLimitError):
-            across.open(packets[2048])
+            across.open(packets[8192])
 
     def test_preconditions_epoch_rejection_and_exhaustion(self):
-        with patch.object(c, 'LIMIT', 1025):
-            for _ in range(1023):
+        with patch.object(c, 'LIMIT', 4097):
+            for _ in range(4095):
                 self.tx.seal(b'warmup')
             last = self.tx.seal(b'current')
             for bad, error in ((bytearray(b'x'), TypeError), (bytes(w.MAX_UDP), ValueError)):
@@ -427,7 +427,7 @@ class RotationTests(unittest.TestCase):
         with self.assertRaises(InvalidTag):
             self.rx.open(damage(first))
         with patch.object(c, 'derive', side_effect=AssertionError("unexpected KDF")):
-            for seq in (2048, c.LIMIT - 1, c.LIMIT):
+            for seq in (8192, c.LIMIT - 1, c.LIMIT):
                 far = first[:w.HEADER.size] + seq.to_bytes(8, 'big') + first[w.HEADER.size + 8:]
                 with self.assertRaises(ValueError):
                     self.rx.open(far)
@@ -440,7 +440,7 @@ class RotationTests(unittest.TestCase):
 
     def test_tag_limit_persists_across_success_and_epoch(self):
         one = self.tx.seal(b'zero')
-        for _ in range(1023):
+        for _ in range(4095):
             self.tx.seal(b'advance')
         two = self.tx.seal(b'new epoch')
         for _ in range(1023):
@@ -473,7 +473,7 @@ class RotationTests(unittest.TestCase):
 
     def test_udp_transfer_through_rotation(self):
         sender, receiver = MLDSA65PrivateKey.generate(), MLDSA65PrivateKey.generate()
-        payload = bytes(range(256)) * 5120
+        payload = bytes(range(256)) * 6800
         accepted = []
         with t.udp() as server, t.udp() as client, ThreadPoolExecutor(max_workers=1) as pool:
             server.bind(('127.0.0.1', 0))

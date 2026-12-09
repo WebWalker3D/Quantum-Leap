@@ -1,0 +1,449 @@
+{
+  "schema_version": 2,
+  "environment": {
+    "python": "3.12.16 (main, Oct 26 2026, 14:08:45) [Clang 23.1.3 ]",
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "machine": "x86_64",
+    "cpu_count": 9,
+    "harness_sha256": "6df33186605de6e0171ddc83ddf5c1f2ccf7d79a6a0ab01b7a29c8fec24c4e4f",
+    "byte_accounting": "observed physical UDP payload and IPv4/UDP bytes (28 bytes per datagram)",
+    "cipher_accounting": "each observed inner RECORD after its 31-byte clear header, including tag and repairs; encrypted handshake subfields excluded",
+    "queue": "per-direction shared FIFO; occupancy until serialization departure",
+    "kernel_scope": "final Linux owned relay socket drops and unread queue; endpoint socket loss unobserved",
+    "timing": "flow goodput uses sender process launch to exit in its monitor; includes startup and receipt",
+    "cpu_scope": "harness process CPU during relay lifetime includes all harness threads; endpoint wait4 is separate",
+    "contention_scope": "two in-protocol flows; first to last observed DATA intervals; completion Jain includes startup",
+    "mtu_scope": "after 20 observed physical DATA writes per flow, drop serialized DATA payloads over 600 bytes",
+    "scope": "userspace IPv4 loopback emulation; no WAN, security, or TCP/QUIC fairness measurement"
+  },
+  "trials": [
+    {
+      "version": "v4",
+      "direction": "python-to-rust",
+      "repeat": 0,
+      "size": 400,
+      "flow_count": 1,
+      "conditions": {
+        "mbps": 10.0,
+        "rtt_ms": 100.0,
+        "queue_bytes": 3000,
+        "jitter_ms": 0.0,
+        "loss": 0.0,
+        "reverse_loss": 0.0,
+        "mtu_after": 0,
+        "mtu_payload": 600,
+        "seed": 20261209
+      },
+      "passed": true,
+      "errors": [],
+      "setup": [
+        {
+          "phase": "keygen server",
+          "exit": 0,
+          "monitor_exit": 0,
+          "elapsed_seconds": 0.342250071998933,
+          "stdout": "",
+          "stderr": "",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.10796,
+          "system_cpu_seconds": 0.027282999999999998,
+          "peak_rss_kib": 25328,
+          "endpoint_elapsed_seconds": 0.1362342489992443
+        },
+        {
+          "phase": "keygen client",
+          "exit": 0,
+          "monitor_exit": 0,
+          "elapsed_seconds": 0.2277927750001254,
+          "stdout": "",
+          "stderr": "",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.100809,
+          "system_cpu_seconds": 0.008524,
+          "peak_rss_kib": 25280,
+          "endpoint_elapsed_seconds": 0.10992407200137677
+        }
+      ],
+      "senders": [
+        {
+          "exit": 0,
+          "monitor_exit": 0,
+          "elapsed_seconds": 0.7071702119992551,
+          "stdout": "Received authenticated receipt. SHA-256 cbe7569cec8153f7d66c9ce78e5f9a3fbbf4af1326da8b03483828948ac408d5\n",
+          "stderr": "",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.094625,
+          "system_cpu_seconds": 0.075788,
+          "peak_rss_kib": 26724,
+          "endpoint_elapsed_seconds": 0.6103456460004963
+        }
+      ],
+      "receivers": [
+        {
+          "exit": 0,
+          "monitor_exit": 0,
+          "elapsed_seconds": 0.8336699520004913,
+          "stdout": "Listening on 127.0.0.1:57835\nAccepted message. SHA-256 cbe7569cec8153f7d66c9ce78e5f9a3fbbf4af1326da8b03483828948ac408d5\n",
+          "stderr": "",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.005157999999999999,
+          "system_cpu_seconds": 0.0,
+          "peak_rss_kib": 16000,
+          "endpoint_elapsed_seconds": 0.7407191649999731,
+          "sha256": "cbe7569cec8153f7d66c9ce78e5f9a3fbbf4af1326da8b03483828948ac408d5",
+          "published_bytes": 400
+        }
+      ],
+      "flows": [
+        {
+          "c2s_packets": 16,
+          "c2s_qlp_bytes": 5765,
+          "c2s_ip_bytes": 6213,
+          "c2s_record_ciphertext_tag_bytes": 506,
+          "forwarded_c2s_packets": 16,
+          "forwarded_c2s_ip_bytes": 6213,
+          "max_relay_lateness_us": 3220,
+          "s2c_packets": 15,
+          "s2c_qlp_bytes": 4976,
+          "s2c_ip_bytes": 5396,
+          "s2c_record_ciphertext_tag_bytes": 86,
+          "forwarded_s2c_packets": 15,
+          "forwarded_s2c_ip_bytes": 5396,
+          "data_datagrams": 1,
+          "protocol_datagrams": {
+            "c2s": {
+              "v4": 16
+            },
+            "s2c": {
+              "v4": 15
+            }
+          },
+          "data_active_interval_seconds": [
+            0.5622271970005386,
+            0.5622271970005386
+          ],
+          "unique_data": 1,
+          "data_transmissions": 1,
+          "data_retransmissions": 0,
+          "forwarded_unique_data": 1,
+          "unique_cells_per_100ms": {
+            "6": 1
+          },
+          "mtu_dropped_bundle_cells": 0,
+          "subsequent_standalone_repair_cells": 0,
+          "forwarded_standalone_repair_cells": 0,
+          "matched_mtu_repair_examples": [],
+          "completed": true,
+          "verified_logical_bytes": 400,
+          "expected_protocol_observed": true,
+          "goodput_mbps": 0.0052429308228364065,
+          "goodput_elapsed_seconds": 0.6103456460004963
+        }
+      ],
+      "goodput_mbps": [
+        0.0052429308228364065
+      ],
+      "completion_goodput_jain_index": null,
+      "elapsed_seconds": 0.7344397639990348,
+      "links": {
+        "c2s": {
+          "offered_packets": 16,
+          "offered_ip_bytes": 6213,
+          "peak_queue_bytes": 500,
+          "serialized_packets": 16,
+          "serialized_ip_bytes": 6213,
+          "scheduled_at_stop_packets": 0,
+          "scheduled_at_stop_ip_bytes": 0
+        },
+        "s2c": {
+          "offered_packets": 15,
+          "offered_ip_bytes": 5396,
+          "peak_queue_bytes": 452,
+          "serialized_packets": 15,
+          "serialized_ip_bytes": 5396,
+          "scheduled_at_stop_packets": 0,
+          "scheduled_at_stop_ip_bytes": 0
+        }
+      },
+      "relay_kernel_ingress": [
+        {
+          "flow": 0,
+          "direction": "c2s",
+          "receive_buffer_bytes": 8388608,
+          "kernel_drop_packets": 0,
+          "unread_queue_memory_bytes": 0,
+          "observation": "final owned socket inode before close"
+        },
+        {
+          "flow": 0,
+          "direction": "s2c",
+          "receive_buffer_bytes": 8388608,
+          "kernel_drop_packets": 0,
+          "unread_queue_memory_bytes": 0,
+          "observation": "final owned socket inode before close"
+        }
+      ],
+      "relay_link_accounting_eligible": true,
+      "modeled_loss_attribution_eligible": true,
+      "random_loss_exercised": false,
+      "observed_random_drops": {
+        "c2s": 0,
+        "s2c": 0
+      },
+      "contention_exercised": false,
+      "scenario": "clean",
+      "state": "finished",
+      "source_commit": "85ff69974ee9c2e70aba1242e5bbea39fe9d3f4f",
+      "source_tree": "dab95e20a1643f741a114c50ba783e23e14f73b9",
+      "dirty_source": true,
+      "git_unavailable_reason": null,
+      "binary_sha256": "8e797bebf829fa5381837a3dc327fc6dc94fdc7d665d869d74b23cd9d316cdf8",
+      "source_files_sha256": {
+        "Cargo.lock": "53eab9e5a148e544c5f4115c1faad420dab6ed61f89010aa7d5cf76a432199a2",
+        "Cargo.toml": "faf49443de36f21b36f4a20a35bfcf7cbc1e350375e447c2e96561b0677f3479",
+        "pyproject.toml": "e6f658d14c4f3fbcee4a0fb430a5a230dc30c8b2b66cb132abbd28d66c7ccaf8",
+        "quantum_leap/__init__.py": "6ee66f2918760584d5b5a6cfd125746b9b0bf9983015ab35de0dd01eb880a37b",
+        "quantum_leap/__main__.py": "b563bc026c80fbf4f88bae958a68377bd57bae7b4f197c5e374cc243e5c788c5",
+        "quantum_leap/carriers.py": "bc51e735590d07ea5f8034fa968d5b107609e9d95a0f8671f8e926abb46d3393",
+        "quantum_leap/cli.py": "086e30e2ccf6af162686a85ab5f5cdc4fb7074d84c449934db97802ff660b3f4",
+        "quantum_leap/crypto.py": "7634f8db322bdbc954776962110895e2ae912fb6f609a6ea25d3e99f1523297e",
+        "quantum_leap/files.py": "070f81ed746ea47295ee5a73738989978890e4cb516b02ab92b8e5c61993f3eb",
+        "quantum_leap/objects.py": "ed08fb7333138be2cfe3fc6764a4fc326ec37b30150ddc746596037d7a970152",
+        "quantum_leap/transport.py": "274898ce59bf17f228bc989a57f667003cb6376a27da72244c57bfdeeaba7f49",
+        "quantum_leap/wire.py": "f0a266bed351c73d1c4847d12f8f0c2e00feb5781f3ba839d09fefdd8499f9ee",
+        "rust-toolchain.toml": "f7163a5a739e325f2717901d851f6008bfcedfbe14236fbbc0f03f9f573be11b",
+        "src/admission.rs": "0de139d7fdebcfe22d019b3f90184ca8fb9cdc657f358a935ed2ee217b44c10d",
+        "src/carrier.rs": "33490a319dce557a5e65e7702ac6c352c5684d810a4b963654ab9c3c83f0f9b5",
+        "src/crypto.rs": "39cf588cdd3029fa85f935b0b97d9f53d8256461f584caf7219049e2bbc8db33",
+        "src/files.rs": "d4f84c538ea13e727eac7a10724fe28018e56e6844285bd2045ca20da63a4143",
+        "src/lib.rs": "af215cc7ff539e0b0fc28fe28463524f954117b2efa6862064fec8512127b772",
+        "src/main.rs": "643b45cc6e0fd8485b3c3ec702745b29c6a1a167d8af1ee9b42e335d772c96ab",
+        "src/message.rs": "5df499893d6c56465f67f51a1542c32ce8d4247b39cf7925a243ba25e6640123",
+        "src/object.rs": "37e7964979e526c8816f82ca7d540cf5b361fa1366f1a667d2767981d443c087",
+        "src/transport.rs": "b23612160552205048f938b6a0fcf742bf7b81b5af0a2b5878d384c5b88c08c6",
+        "src/wire.rs": "b11400fb5f0318dad872fc1f7d7e1e7c316d3f34bdb1cc73720cffb604c7258c"
+      },
+      "binary_build_source": "unverified; executable and current source hashed independently",
+      "sha256": "cbe7569cec8153f7d66c9ce78e5f9a3fbbf4af1326da8b03483828948ac408d5",
+      "harness_process_cpu_seconds": 0.019098,
+      "common_data_active_overlap_seconds": null,
+      "mixed_queue_admission_in_common_interval": false,
+      "failed_evidence_checks": [],
+      "trial_elapsed_seconds": 1.4101166279997415
+    },
+    {
+      "version": "v4",
+      "direction": "rust-to-python",
+      "repeat": 0,
+      "size": 400,
+      "flow_count": 1,
+      "conditions": {
+        "mbps": 10.0,
+        "rtt_ms": 100.0,
+        "queue_bytes": 3000,
+        "jitter_ms": 0.0,
+        "loss": 0.0,
+        "reverse_loss": 0.0,
+        "mtu_after": 0,
+        "mtu_payload": 600,
+        "seed": 20261209
+      },
+      "passed": true,
+      "errors": [],
+      "setup": [
+        {
+          "phase": "keygen server",
+          "exit": 0,
+          "monitor_exit": 0,
+          "elapsed_seconds": 0.21136948499952268,
+          "stdout": "",
+          "stderr": "",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.096664,
+          "system_cpu_seconds": 0.016871999999999998,
+          "peak_rss_kib": 25332,
+          "endpoint_elapsed_seconds": 0.11407585600136372
+        },
+        {
+          "phase": "keygen client",
+          "exit": 0,
+          "monitor_exit": 0,
+          "elapsed_seconds": 0.29811997399883694,
+          "stdout": "",
+          "stderr": "",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.139005,
+          "system_cpu_seconds": 0.058474,
+          "peak_rss_kib": 25124,
+          "endpoint_elapsed_seconds": 0.20967158200073754
+        }
+      ],
+      "senders": [
+        {
+          "exit": 0,
+          "monitor_exit": 0,
+          "elapsed_seconds": 0.566913595999722,
+          "stdout": "Received authenticated receipt. SHA-256 cbe7569cec8153f7d66c9ce78e5f9a3fbbf4af1326da8b03483828948ac408d5\n",
+          "stderr": "",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.006873,
+          "system_cpu_seconds": 0.0,
+          "peak_rss_kib": 16000,
+          "endpoint_elapsed_seconds": 0.44149610200111056
+        }
+      ],
+      "receivers": [
+        {
+          "exit": 0,
+          "monitor_exit": 0,
+          "elapsed_seconds": 0.8032288940012222,
+          "stdout": "Listening on 127.0.0.1:36131\nAccepted message. SHA-256 cbe7569cec8153f7d66c9ce78e5f9a3fbbf4af1326da8b03483828948ac408d5\n",
+          "stderr": "",
+          "termination_reason": null,
+          "user_cpu_seconds": 0.100946,
+          "system_cpu_seconds": 0.014565,
+          "peak_rss_kib": 26028,
+          "endpoint_elapsed_seconds": 0.7151171329987847,
+          "sha256": "cbe7569cec8153f7d66c9ce78e5f9a3fbbf4af1326da8b03483828948ac408d5",
+          "published_bytes": 400
+        }
+      ],
+      "flows": [
+        {
+          "c2s_packets": 16,
+          "c2s_qlp_bytes": 5765,
+          "c2s_ip_bytes": 6213,
+          "c2s_record_ciphertext_tag_bytes": 506,
+          "forwarded_c2s_packets": 16,
+          "forwarded_c2s_ip_bytes": 6213,
+          "max_relay_lateness_us": 1099,
+          "s2c_packets": 15,
+          "s2c_qlp_bytes": 4976,
+          "s2c_ip_bytes": 5396,
+          "s2c_record_ciphertext_tag_bytes": 86,
+          "forwarded_s2c_packets": 15,
+          "forwarded_s2c_ip_bytes": 5396,
+          "data_datagrams": 1,
+          "protocol_datagrams": {
+            "c2s": {
+              "v4": 16
+            },
+            "s2c": {
+              "v4": 15
+            }
+          },
+          "data_active_interval_seconds": [
+            0.4497213089998695,
+            0.4497213089998695
+          ],
+          "unique_data": 1,
+          "data_transmissions": 1,
+          "data_retransmissions": 0,
+          "forwarded_unique_data": 1,
+          "unique_cells_per_100ms": {
+            "5": 1
+          },
+          "mtu_dropped_bundle_cells": 0,
+          "subsequent_standalone_repair_cells": 0,
+          "forwarded_standalone_repair_cells": 0,
+          "matched_mtu_repair_examples": [],
+          "completed": true,
+          "verified_logical_bytes": 400,
+          "expected_protocol_observed": true,
+          "goodput_mbps": 0.007248082113286587,
+          "goodput_elapsed_seconds": 0.44149610200111056
+        }
+      ],
+      "goodput_mbps": [
+        0.007248082113286587
+      ],
+      "completion_goodput_jain_index": null,
+      "elapsed_seconds": 0.6415835730003892,
+      "links": {
+        "c2s": {
+          "offered_packets": 16,
+          "offered_ip_bytes": 6213,
+          "peak_queue_bytes": 500,
+          "serialized_packets": 16,
+          "serialized_ip_bytes": 6213,
+          "scheduled_at_stop_packets": 0,
+          "scheduled_at_stop_ip_bytes": 0
+        },
+        "s2c": {
+          "offered_packets": 15,
+          "offered_ip_bytes": 5396,
+          "peak_queue_bytes": 452,
+          "serialized_packets": 15,
+          "serialized_ip_bytes": 5396,
+          "scheduled_at_stop_packets": 0,
+          "scheduled_at_stop_ip_bytes": 0
+        }
+      },
+      "relay_kernel_ingress": [
+        {
+          "flow": 0,
+          "direction": "c2s",
+          "receive_buffer_bytes": 8388608,
+          "kernel_drop_packets": 0,
+          "unread_queue_memory_bytes": 0,
+          "observation": "final owned socket inode before close"
+        },
+        {
+          "flow": 0,
+          "direction": "s2c",
+          "receive_buffer_bytes": 8388608,
+          "kernel_drop_packets": 0,
+          "unread_queue_memory_bytes": 0,
+          "observation": "final owned socket inode before close"
+        }
+      ],
+      "relay_link_accounting_eligible": true,
+      "modeled_loss_attribution_eligible": true,
+      "random_loss_exercised": false,
+      "observed_random_drops": {
+        "c2s": 0,
+        "s2c": 0
+      },
+      "contention_exercised": false,
+      "scenario": "clean",
+      "state": "finished",
+      "source_commit": "85ff69974ee9c2e70aba1242e5bbea39fe9d3f4f",
+      "source_tree": "dab95e20a1643f741a114c50ba783e23e14f73b9",
+      "dirty_source": true,
+      "git_unavailable_reason": null,
+      "binary_sha256": "8e797bebf829fa5381837a3dc327fc6dc94fdc7d665d869d74b23cd9d316cdf8",
+      "source_files_sha256": {
+        "Cargo.lock": "53eab9e5a148e544c5f4115c1faad420dab6ed61f89010aa7d5cf76a432199a2",
+        "Cargo.toml": "faf49443de36f21b36f4a20a35bfcf7cbc1e350375e447c2e96561b0677f3479",
+        "pyproject.toml": "e6f658d14c4f3fbcee4a0fb430a5a230dc30c8b2b66cb132abbd28d66c7ccaf8",
+        "quantum_leap/__init__.py": "6ee66f2918760584d5b5a6cfd125746b9b0bf9983015ab35de0dd01eb880a37b",
+        "quantum_leap/__main__.py": "b563bc026c80fbf4f88bae958a68377bd57bae7b4f197c5e374cc243e5c788c5",
+        "quantum_leap/carriers.py": "bc51e735590d07ea5f8034fa968d5b107609e9d95a0f8671f8e926abb46d3393",
+        "quantum_leap/cli.py": "086e30e2ccf6af162686a85ab5f5cdc4fb7074d84c449934db97802ff660b3f4",
+        "quantum_leap/crypto.py": "7634f8db322bdbc954776962110895e2ae912fb6f609a6ea25d3e99f1523297e",
+        "quantum_leap/files.py": "070f81ed746ea47295ee5a73738989978890e4cb516b02ab92b8e5c61993f3eb",
+        "quantum_leap/objects.py": "ed08fb7333138be2cfe3fc6764a4fc326ec37b30150ddc746596037d7a970152",
+        "quantum_leap/transport.py": "274898ce59bf17f228bc989a57f667003cb6376a27da72244c57bfdeeaba7f49",
+        "quantum_leap/wire.py": "f0a266bed351c73d1c4847d12f8f0c2e00feb5781f3ba839d09fefdd8499f9ee",
+        "rust-toolchain.toml": "f7163a5a739e325f2717901d851f6008bfcedfbe14236fbbc0f03f9f573be11b",
+        "src/admission.rs": "0de139d7fdebcfe22d019b3f90184ca8fb9cdc657f358a935ed2ee217b44c10d",
+        "src/carrier.rs": "33490a319dce557a5e65e7702ac6c352c5684d810a4b963654ab9c3c83f0f9b5",
+        "src/crypto.rs": "39cf588cdd3029fa85f935b0b97d9f53d8256461f584caf7219049e2bbc8db33",
+        "src/files.rs": "d4f84c538ea13e727eac7a10724fe28018e56e6844285bd2045ca20da63a4143",
+        "src/lib.rs": "af215cc7ff539e0b0fc28fe28463524f954117b2efa6862064fec8512127b772",
+        "src/main.rs": "643b45cc6e0fd8485b3c3ec702745b29c6a1a167d8af1ee9b42e335d772c96ab",
+        "src/message.rs": "5df499893d6c56465f67f51a1542c32ce8d4247b39cf7925a243ba25e6640123",
+        "src/object.rs": "37e7964979e526c8816f82ca7d540cf5b361fa1366f1a667d2767981d443c087",
+        "src/transport.rs": "b23612160552205048f938b6a0fcf742bf7b81b5af0a2b5878d384c5b88c08c6",
+        "src/wire.rs": "b11400fb5f0318dad872fc1f7d7e1e7c316d3f34bdb1cc73720cffb604c7258c"
+      },
+      "binary_build_source": "unverified; executable and current source hashed independently",
+      "sha256": "cbe7569cec8153f7d66c9ce78e5f9a3fbbf4af1326da8b03483828948ac408d5",
+      "harness_process_cpu_seconds": 0.016693,
+      "common_data_active_overlap_seconds": null,
+      "mixed_queue_admission_in_common_interval": false,
+      "failed_evidence_checks": [],
+      "trial_elapsed_seconds": 1.3243287479999708
+    }
+  ]
+}

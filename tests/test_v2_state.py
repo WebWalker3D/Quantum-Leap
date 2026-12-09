@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""QLP3 admission and application-state regressions with synthetic time."""
+"""QLP4 admission and application-state regressions with synthetic time."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
@@ -93,6 +93,8 @@ class AdmissionTests(unittest.TestCase):
             self.apply(second, w.INIT, s2, bad)
             self.assertEqual(ctx.offer.parts, original)
         self.apply(second, w.INIT, s2, parts2[0])
+        for part in parts2[2:]:
+            self.apply(second, w.INIT, s2, part)
         saved = ctx.pending
         self.apply(second, w.INIT, s2, parts2[0])
         self.assertIs(ctx.pending, saved)
@@ -274,7 +276,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertNotIn((addr, sid), self.table.contexts)
 
     def test_admission_reply_has_short_deadline_and_charges_failed_send(self):
-        with patch.object(t, "flight", side_effect=TimeoutError) as send:
+        with patch.object(t, "_write", side_effect=TimeoutError) as send:
             cached = t.CachedFlight([b"x"])
             self.real_reply(cached, None, None, 11.)
             self.assertAlmostEqual(send.call_args.args[-1], 10.025)
@@ -322,9 +324,11 @@ class ApplicationTests(unittest.TestCase):
         with t.udp() as sock:
             wrapped = Mock(wraps=sock)
             wrapped.type, wrapped.family = sock.type, sock.family
+            records = Mock()
+            records.seal.return_value = bytes(73)
             for failure in (t._FlightTimeout("write timeout"), OSError("uncertain send")):
                 wrapped.sendto.side_effect = failure
-                with (patch.object(t, '_handshake', return_value=(bytes(16), Mock())) as start,
+                with (patch.object(t, '_handshake', return_value=(bytes(16), records)) as start,
                       self.assertRaises(t.SendError) as caught):
                     t.send(wrapped, ('127.0.0.1', 1), self.a, self.b.public_key(), b'x')
                 self.assertEqual(caught.exception.outcome, 'unconfirmed')
@@ -430,7 +434,7 @@ class ApplicationTests(unittest.TestCase):
             self.assertTrue(t.exchange(sock, addr, sid, [own], verify, t.deadline(1)))
             verify.assert_called_once_with(w.RECORD, bytes(25), peer)
         with (patch.object(t, "read_packet", side_effect=[packet(own), packet(peer)]),
-              patch.object(t, "flight")):
+              patch.object(t, "_write")):
             records = Mock()
             self.assertEqual(t.incoming_record(sock, addr, sid, records, [b'request'], own, [], t.deadline(1))[0], peer)
             records.open.assert_called_once_with(peer)
@@ -440,7 +444,7 @@ class ApplicationTests(unittest.TestCase):
         key = bytes(48)
         for error in (ValueError, crypto.SecurityLimitError):
             message = t.Message()
-            payload = t.DATA + t.DATA_FIELDS.pack(bytes(16), 0, 1101) + bytes(1100)
+            payload = t.DATA + t.DATA_FIELDS.pack(bytes(16), 0, t.CHUNK + 1) + bytes(t.CHUNK)
             self.assertFalse(message.append(payload, 0))
             records = crypto._Records(sid, key, key[::-1])
             prior = (addr, sid, records, b'authenticated first record', message, False)
@@ -449,28 +453,144 @@ class ApplicationTests(unittest.TestCase):
             if error is crypto.SecurityLimitError:
                 data = data[:-1] + bytes([data[-1] ^ 1])
             with (t.udp() as sock, patch.object(t, '_admit', return_value=prior),
-                  patch.object(t, 'flight'), patch.object(crypto, 'FAILED_TAG_LIMIT', 1),
+                  patch.object(t, '_write'), patch.object(crypto, 'FAILED_TAG_LIMIT', 1),
                   patch.object(t, 'read_packet', return_value=(addr, *w.parse(data), data)),
                   self.assertRaises(error)):
                 sock.bind(('127.0.0.1', 0))
                 t.receive(sock, self.a, self.b.public_key(), self.fail)
+
+    def test_authenticated_nondata_bundle_member_cannot_cancel_valid_sibling(self):
+        from collections import deque
+        sid, mid, secret = bytes(16), bytes(16), bytes(48)
+        addr = ('127.0.0.1', 1)
+        for bad_index in (1, 2):
+            tx = crypto._Records(sid, secret, secret[::-1])
+            rx = crypto._Records(sid, secret[::-1], secret)
+            msg = t.Message()
+            def cell(index):
+                return t.DATA + t.DATA_FIELDS.pack(mid, index * t.CHUNK, 4*t.CHUNK) + bytes(t.CHUNK)
+            zero = tx.seal(cell(0))
+            msg.append(rx.open(zero), 0)
+            records = [tx.seal(t.CLOSE if i == bad_index else cell(i)) for i in (1, 2)]
+            outer = w.bundle(sid, *records)
+            incoming = [(addr, *w.parse(outer), outer), TimeoutError("idle")]
+            replies, siblings = [], deque()
+            def emit(_sock, _addr, raw, _end):
+                replies.append(raw)
+            with (patch.object(t, 'read_packet', side_effect=incoming), patch.object(t, '_write', emit)):
+                actual, _ = t.incoming_record(None, addr, sid, rx, [zero], b"ack0", [], t.deadline(1),
+                                              siblings=siblings, message=msg)
+                self.assertEqual(actual, records[1 if bad_index == 1 else 0])
+                with self.assertRaises(TimeoutError):
+                    t.incoming_record(None, addr, sid, rx, [zero, actual], b"ack1", [], t.deadline(1),
+                                      siblings=siblings, message=msg)
+            self.assertEqual(replies, [b"ack0", b"ack1"])
+            self.assertEqual(msg.base + msg.mask.bit_count(), 2)
+
+    def test_bad_bundle_data_cannot_retire_material_for_outstanding_cell(self):
+        from collections import deque
+        sid, mid, secret = bytes(16), bytes(16), bytes(48)
+        addr, total = ('127.0.0.1', 1), 6144 * t.CHUNK
+        tx = crypto._Records(sid, secret, secret[::-1])
+        rx = crypto._Records(sid, secret[::-1], secret)
+        msg = t.Message()
+        images = {}
+        body = bytes(t.CHUNK)
+        for index in range(6144):
+            clear = t.DATA + t.DATA_FIELDS.pack(mid, index * t.CHUNK, total) + body
+            raw = tx.seal(clear)
+            if index < 4095 or index == 4096:
+                msg.append(rx.open(raw), index)
+            if index in (4095, 4097, 6143):
+                images[index] = raw
+        self.assertEqual(msg.base, 4095)
+        self.assertEqual(rx._Records__rx.number, 1)
+        previous = rx._Records__previous
+        self.assertIsNotNone(previous)
+        # 6143 authenticates at the exact previous-material retirement offset.
+        # Its extent is canonical, but the current grant excludes it.
+        bundle = w.bundle(sid, images[4097], images[6143])
+        siblings, replies = deque(), []
+        former_bitmap = None
+        def packet(_sock, _end):
+            if not replies or replies[-1] == before:
+                raw = bundle
+            else:
+                self.assertEqual(rx._Records__highest, 4097)
+                self.assertEqual(rx._Records__bitmap, former_bitmap)
+                self.assertIs(rx._Records__previous, previous)
+                self.assertEqual(rx._Records__failed, 0)
+                raw = images[4095]
+            return addr, *w.parse(raw), raw
+        before = msg.ack()
+        def emit(_sock, _addr, raw, _end):
+            replies.append(raw)
+        with (patch.object(t, 'read_packet', side_effect=packet), patch.object(t, '_write', emit)):
+            raw, _ = t.incoming_record(None, addr, sid, rx, [], before, [], t.deadline(2),
+                                       siblings=siblings, message=msg)
+            self.assertEqual(raw, images[4097])
+            former_bitmap = rx._Records__bitmap
+            next_ack = msg.ack()
+            self.assertEqual(t._decode_ack(next_ack, mid), (4095, 6143, 0b110))
+            raw, _ = t.incoming_record(None, addr, sid, rx, [raw], next_ack, [], t.deadline(2),
+                                       siblings=siblings, message=msg)
+        self.assertEqual(raw, images[4095])
+        self.assertEqual(replies, [before, next_ack])
+        self.assertEqual(msg.base, 4098)
+        self.assertEqual(msg.payload, bytes(4098 * t.CHUNK))
+        self.assertFalse(msg.saved)
+        self.assertEqual(t._decode_ack(msg.ack(), mid), (4098, 6144, 0))
+
+    def test_bundled_identity_extent_and_sequence_gate_replay_commit(self):
+        sid, mid, secret = bytes(16), bytes(16), bytes(48)
+        size = 6 * t.CHUNK
+        msg = t.Message()
+        def cell(which, start, total, length):
+            return t.DATA + t.DATA_FIELDS.pack(which, start, total) + bytes(length)
+        tx = crypto._Records(sid, secret, secret[::-1])
+        rx = crypto._Records(sid, secret[::-1], secret)
+        zero = tx.seal(cell(mid, 0, size, t.CHUNK))
+        msg.append(rx.open(zero), 0)
+        for invalid in (cell(bytes(range(16)), t.CHUNK, size, t.CHUNK),
+                        cell(mid, 2*t.CHUNK, size+1, t.CHUNK),
+                        cell(mid, 3*t.CHUNK + 1, size, t.CHUNK),
+                        cell(mid, 4*t.CHUNK, size, t.CHUNK-1)):
+            with self.assertRaises(ValueError):
+                rx.open(tx.seal(invalid), validate=msg.validate)
+            self.assertEqual(rx._Records__highest, 0)
+            self.assertEqual(rx._Records__bitmap, 1)
+            self.assertEqual(msg.base, 1)
+            self.assertFalse(msg.saved)
+
+        for _ in range(5, 4096):
+            tx.seal(b"unused")
+        invalid_next = tx.seal(cell(mid, 4096 * t.CHUNK, size, t.CHUNK))
+        with self.assertRaises(ValueError):
+            rx.open(invalid_next, validate=msg.validate)
+        self.assertEqual(rx._Records__rx.number, 0)
+        self.assertIsNone(rx._Records__previous)
+        self.assertEqual(rx._Records__highest, 0)
+        self.assertEqual(rx._Records__bitmap, 1)
+        self.assertEqual(rx._Records__failed, 0)
 
     def test_active_idle_deadline_uses_only_advancing_data(self):
         sid, addr = bytes(16), ('127.0.0.1', 1234)
         first = w.packet(w.RECORD, sid, bytes(24))
         second = w.packet(w.RECORD, sid, (1).to_bytes(8, "big") + bytes(16))
         records, message = Mock(), t.Message()
-        mid, total = bytes(16), 2201
-        self.assertFalse(message.append(t.DATA + t.DATA_FIELDS.pack(mid, 0, total) + bytes(1100), 0))
+        mid, total = bytes(16), 2 * t.CHUNK + 1
+        self.assertFalse(message.append(t.DATA + t.DATA_FIELDS.pack(mid, 0, total) + bytes(t.CHUNK), 0))
         selected = (addr, sid, records, first, message, False)
-        expected = t.DATA + t.DATA_FIELDS.pack(mid, 1100, total) + bytes(1100)
+        expected = t.DATA + t.DATA_FIELDS.pack(mid, t.CHUNK, total) + bytes(t.CHUNK)
         deadlines = []
-        def next_record(_sock, _addr, _sid, _records, req, _ack, _echoes, end):
+        def next_record(_sock, _addr, _sid, _records, req, _ack, _echoes, end, *, siblings, message):
             deadlines.append(end)
-            if req[-1] == first:
+            if second not in req:
+                self.assertIn(first, req)
+                message.append(expected, 1)
                 clock.return_value = 104.
                 return second, expected
-            self.assertEqual(req[-1], second)
+            self.assertIn(second, req)
             raise TimeoutError
         with (t.udp() as sock, patch.object(t, '_admit', return_value=selected),
               patch.object(t.time, 'monotonic', return_value=100.) as clock,
@@ -530,80 +650,206 @@ class ApplicationTests(unittest.TestCase):
 
 
 class WindowTests(unittest.TestCase):
-    def test_ack_geometry_stale_merges_karn_and_recovery(self):
-        state = t._Window(24)
-        state.sent = 1
-        state.pending[0] = t._Chunk(b'zero', 1, 10.)
-        self.assertFalse(state.may_send())
-        state.acknowledge(1, 1, 0, 10.2)
-        self.assertEqual(state.cwnd, 2)
+    def stock(self, state, indices, now):
+        for i in indices:
+            self.assertEqual(i, state.sent)
+            state.pending[i] = t._Chunk(bytes(472))
+            state.sent += 1
+        state.dispatch(indices, now)
+
+    def test_bytes_physical_sack_evidence_karn_and_pacing(self):
+        with patch.object(t.time, 'monotonic', return_value=10.):
+            state = t._Window(2050)
+        self.assertEqual(state.choose(2050 * t.CHUNK, 10.)[0], (0,))
+        self.stock(state, [0], 10.)
+        self.assertEqual(state.choose(2050 * t.CHUNK, 10.)[0], ())
+        state.acknowledge(1, 1, 2049, 0, 10.2)
+        self.assertEqual((state.cwnd, state.flight, state.limit), (12000, 0, 2049))
         self.assertAlmostEqual(state.srtt, .2)
         self.assertAlmostEqual(state.rto, .6)
-        self.assertTrue(state.may_send())
+        state.refresh(11.)
+        self.assertEqual(state.tokens, 2400)
+        self.stock(state, [1, 2], 11.)
+        self.stock(state, [3, 4], 11.)
+        self.assertEqual(state.flight, 1944)
+        self.assertEqual(state.tokens, 456)
+        self.assertEqual(state.choose(2050 * t.CHUNK, 11.)[0], ())
+        self.assertEqual(state.choose(2050 * t.CHUNK, 11.0004)[0], (5,))
+        self.stock(state, [5], 11.0004)
+        state.refresh(11.1)
+        self.stock(state, [6], 11.1)
+        first_deadline = state.timer
+        state.acknowledge(5, 1, 2049, 0b11110, 11.15)
+        # Four SACKed cells, but the sibling of the hole cannot count as a
+        # later datagram. Records 3+4 were also one physical transmission.
+        state.fast_loss()
+        self.assertFalse(state.repairs)
+        self.assertEqual(state.flight, 486 + 472)
+        self.assertEqual(state.cwnd, 12000 + 3 * 486 + 472)
+        stale = (state.cwnd, state.flight, state.srtt, state.timer)
+        state.acknowledge(2, 1, 7, 0b10, 11.2)
+        self.assertEqual((state.cwnd, state.flight, state.srtt, state.timer), stale)
+        self.assertEqual(state.limit, 2049)
+        self.assertEqual(state.timer, first_deadline)
+        state.acknowledge(6, 1, 2049, 0b111110, 11.21)
+        before = state.cwnd
+        state.fast_loss()
+        self.assertEqual((state.flight, state.recover_through), (0, 6))
+        self.assertEqual(state.ssthresh, before / 2)
+        self.assertEqual(list(state.repairs), [1])
+        state.dispatch((1,), 11.3)
+        rtt = state.srtt
+        self.assertEqual(state.flight, 472)
+        state.fast_loss()
+        self.assertFalse(state.repairs)
+        state.acknowledge(7, 7, 2050, 0, 11.4)
+        self.assertEqual(state.srtt, rtt)
+        self.assertEqual(state.flight, 0)
+        self.assertEqual(state.cwnd, state.ssthresh)
 
-        state.sent = 5
-        state.pending = {i: t._Chunk(bytes([i]), 1, 11.) for i in range(1, 5)}
-        state.pending[4].attempts = 2
-        state.pending[2].first_sent = 11.2
-        state.acknowledge(3, 1, 0b1010, 11.3)
-        self.assertAlmostEqual(state.srtt, .1875)
-        self.assertAlmostEqual(state.rttvar, .1)
-        self.assertEqual(set(state.pending), {1, 3})
-        self.assertEqual(state.cwnd, 4)
-        keep = (state.timer, state.cwnd, state.srtt)
-        state.acknowledge(2, 1, 0b1000, 20.)
-        self.assertEqual((state.timer, state.cwnd, state.srtt), keep)
-        state.loss()
-        self.assertEqual((state.cwnd, state.ssthresh, state.recover_through), (1, 2, 4))
-        first_backoff = state.rto
-        state.loss()
-        self.assertAlmostEqual(state.rto, 2 * first_backoff)
-        self.assertEqual((state.ssthresh, state.recover_through), (2, 4))
-        for i in state.pending:
-            state.pending[i].attempts = 2
-        state.acknowledge(5, 5, 0, 20.)
-        self.assertIsNone(state.recover_through)
-        self.assertEqual(state.cwnd, 1)
-        self.assertEqual(state.srtt, keep[-1])
-        self.assertEqual(state.timer, float('inf'))
+    def test_timeout_frees_stalled_flight_and_schedules_one_repair(self):
+        with patch.object(t.time, "monotonic", return_value=10.):
+            state = t._Window(12)
+        self.stock(state, [0], 10.)
+        state.acknowledge(1, 1, 12, 0, 10.1)
+        self.stock(state, [1, 2], 10.2)
+        self.stock(state, [3, 4], 10.21)
+        deadline = state.timer
+        self.assertEqual(state.choose(12*t.CHUNK, deadline)[0], (1,))
+        self.assertEqual((state.cwnd, state.flight, state.bundling), (1200, 0, False))
+        state.dispatch((1,), deadline)
+        state.acknowledge(2, 1, 12, 0b1000, deadline+.005)
+        self.assertEqual(state.choose(12*t.CHUNK, deadline+.005)[0], ())
+        state.acknowledge(2, 2, 12, 0, deadline+.01)
+        self.assertEqual(state.choose(12*t.CHUNK, deadline+.01)[0], (2,))
+        self.assertEqual(state.pending[2].attempts, 1)
+
+    def test_multiple_independent_losses_repaired_without_waiting_for_ack(self):
+        size = 20 * t.CHUNK
+        with patch.object(t.time, 'monotonic', return_value=10.):
+            state = t._Window(20)
+        self.stock(state, [0], 10.)
+        state.acknowledge(1, 1, 20, 0, 10.1)
+        for indices in ([1, 2], [3, 4], [5], [6], [7]):
+            self.stock(state, indices, 10.2)
+        # 1, 2 and 3 are missing. The sibling of 3 and three additional
+        # physical writes were saved. Each hole qualifies independently.
+        state.acknowledge(5, 1, 20, 0b1111000, 10.3)
+        original = state.cwnd
+        for hole in (1, 2, 3):
+            now = 10.35 + hole * .005
+            self.assertEqual(state.choose(size, now)[0], (hole,))
+            self.assertEqual(state.ssthresh, original / 2)
+            self.assertEqual(state.flight, (hole - 1) * 472)
+            state.dispatch((hole,), now)
+        self.assertEqual(state.flight, 3 * 472)
+        self.assertFalse(state.repairs)
+        state.acknowledge(5, 1, 20, 0b1111000, 10.4)
+        state.fast_loss()
+        self.assertFalse(state.repairs)
+        self.assertEqual([state.pending[i].attempts for i in (1, 2, 3)], [2, 2, 2])
+        self.assertEqual(state.cwnd, original / 2)
+
+    def test_post_timeout_growth_uses_only_currently_charged_sends(self):
+        size = 20 * t.CHUNK
+        with patch.object(t.time, 'monotonic', return_value=10.):
+            state = t._Window(20)
+        self.stock(state, [0], 10.)
+        state.acknowledge(1, 1, 20, 0, 10.1)
+        for indices in ([1, 2], [3, 4], [5, 6], [7, 8]):
+            self.stock(state, indices, 10.2)
+        due = state.timer
+        self.assertEqual(state.choose(size, due)[0], (1,))
+        self.assertEqual((state.flight, state.cwnd, state.rescue), (0, 1200, 1))
+        # A delayed ACK gets here before the first rescue dispatch.
+        state.acknowledge(2, 2, 20, 0, due+.001)
+        self.assertEqual((state.flight, state.cwnd, state.rescue), (0, 1200, 2))
+        self.assertEqual(state.choose(size, due+.002)[0], (2,))
+        state.dispatch((2,), due+.002)
+        state.acknowledge(3, 2, 20, 0b100000, due+.003)  # 7's old charge is gone.
+        self.assertEqual(state.choose(size, due+.004)[0], ())
+        self.assertEqual((state.flight, state.cwnd, state.rescue), (472, 1200, 2))
+        state.acknowledge(4, 3, 20, 0b10000, due+.01)
+        self.assertEqual((state.flight, state.cwnd, state.rescue), (0, 1672, None))
+        state.acknowledge(5, 3, 20, 0b110000, due+.02)
+        state.acknowledge(5, 3, 20, 0b110000, due+.03)
+        self.assertEqual((state.cwnd, state.flight), (1672, 0))
+        for i in (3, 4, 5):
+            now = due+.05 + i * .001
+            self.assertEqual(state.choose(size, now)[0], (i,))
+            state.dispatch((i,), now)
+        self.assertLessEqual(state.flight, state.cwnd)
+        state.acknowledge(8, 6, 20, 0b110, due+.08)
+        self.assertEqual(state.cwnd, 1672 + 3 * 472)
+        self.assertEqual((state.flight, state.base, state.recover_through), (0, 6, 8))
+
+    def test_first_cell_rescue_and_slow_start_threshold_crossing(self):
+        with patch.object(t.time, 'monotonic', return_value=10.):
+            state = t._Window(12)
+        self.stock(state, [0], 10.)
+        self.assertEqual(state.choose(12*t.CHUNK, 11.)[0], (0,))
+        state.dispatch((0,), 11.)
+        state.acknowledge(1, 1, 12, 0, 11.1)
+        self.assertEqual((state.cwnd, state.ssthresh), (1672, 2400))
+        self.assertEqual(state.choose(12*t.CHUNK, 11.2)[0], (1, 2))
+        self.stock(state, [1, 2], 11.2)
+        state.acknowledge(3, 3, 12, 0, 11.3)
+        # Of 972 physical bytes, 728 earn slow-start growth and the
+        # remainder earn additive growth at the 2,400-byte threshold.
+        self.assertEqual(state.cwnd, 2400 + 1200 * 244 / 2400)
 
     def test_ack_cannot_overrun_span_claim_unsent_or_merge_to_complete(self):
-        state = t._Window(22)
-        state.cwnd = 16
-        state.sent = 17
+        state = t._Window(2100)
+        state.sent = 2049
+        state.base = 1
+        state.limit = state.count
         state.pending[1] = t._Chunk(b'x', 1, 10.)
-        self.assertFalse(state.may_send())
-        for seq, base, mask in ((17, 18, 0), (16, 1, 1), (18, 16, 2), (15, 16, 0), (22, 22, 0)):
-            with self.subTest(seq=seq, base=base, mask=mask), self.assertRaises(crypto.ProtocolError):
-                state.acknowledge(seq, base, mask, 10.)
+        self.assertEqual(state.choose(2100*t.CHUNK, 10.)[0], ())
+        for seq, base, limit, mask in ((2, 2049, 2048, 0), (1, 1, 2050, 0), (2, 1, 10, 1),
+                                      (2, 1, 5, 1 << 4), (2049, 2049, 2100, 2),
+                                      (2, 1, 2049, 0), (2100, 2100, 2100, 0)):
+            with self.subTest(seq=seq, base=base, limit=limit), self.assertRaises(crypto.ProtocolError):
+                state.acknowledge(seq, base, limit, mask, 10.)
             self.assertEqual(set(state.pending), {1})
         state.sent = state.count
         with self.assertRaisesRegex(crypto.ProtocolError, 'without RECEIPT'):
-            state.acknowledge(2, 2, 0, 10.)
+            state.acknowledge(2, 2, 2100-50, 0, 10.)
         self.assertEqual(set(state.pending), {1})
 
     def test_canonical_sequence_window_and_reassembly(self):
         msg = t.Message()
-        mid, n = bytes(16), 19
+        mid, n = bytes(16), 2051
         def piece(i):
-            return t.DATA + t.DATA_FIELDS.pack(mid, i * t.CHUNK, n * t.CHUNK) + bytes([i]) * t.CHUNK
+            return t.DATA + t.DATA_FIELDS.pack(mid, i * t.CHUNK, n * t.CHUNK) + bytes([i % 251]) * t.CHUNK
         with self.assertRaises(ValueError):
             msg.append(piece(1), 1)
         msg.append(piece(0), 0)
+        self.assertEqual(msg.ack(), t.ACK + t.ACK_FIELDS.pack(mid, 1, 2049))
         with self.assertRaises(ValueError):
             msg.append(piece(2), 1)
         with self.assertRaises(ValueError):
-            msg.append(piece(17), 17)
-        for i in range(16, 1, -1):
+            msg.append(piece(2049), 2049)
+        for i in range(2048, 1, -1):
             self.assertFalse(msg.append(piece(i), i))
-        self.assertEqual(msg.ack(), t.ACK + t.ACK_FIELDS.pack(mid, 1, 0xfffe))
-        self.assertEqual(len(msg.saved), 15)
+        self.assertEqual(msg.ack(), t.ACK + t.ACK_FIELDS.pack(mid, 1, 2049) + b'\xfe' + b'\xff' * 255)
+        self.assertEqual(len(msg.saved), 2047)
         msg.append(piece(1), 1)
         self.assertFalse(msg.saved)
-        self.assertEqual(msg.base, 17)
-        for i in (18, 17):
-            self.assertEqual(msg.append(piece(i), i), i == 17)
-        self.assertEqual(msg.payload, b''.join(bytes([i]) * t.CHUNK for i in range(n)))
+        self.assertEqual(msg.base, 2049)
+        for i in (2050, 2049):
+            self.assertEqual(msg.append(piece(i), i), i == 2049)
+        self.assertEqual(msg.payload, b''.join(bytes([i % 251]) * t.CHUNK for i in range(n)))
+
+    def test_ack_encoding_must_be_minimal_and_in_range(self):
+        mid = bytes(range(16))
+        fields = t.ACK + t.ACK_FIELDS.pack(mid, 1, 2049)
+        self.assertEqual(t._decode_ack(fields, mid), (1, 2049, 0))
+        widest = bytes(255) + b"\x80"
+        self.assertEqual(t._decode_ack(fields + widest, mid), (1, 2049, 1 << 2047))
+        for bad in (fields[:-1], fields + b"\0", fields + b"\x02\0", fields + widest + b"\x01",
+                    t.RECEIPT + fields[1:], t.ACK + t.ACK_FIELDS.pack(bytes(16), 1, 2049)):
+            with self.subTest(length=len(bad)), self.assertRaises(crypto.ProtocolError):
+                t._decode_ack(bad, mid)
 
     def test_six_writes_of_identical_oldest_hole_then_stop(self):
         now, writes = [0.], []
@@ -625,7 +871,7 @@ class WindowTests(unittest.TestCase):
         records.seal.assert_called_once()
         self.assertEqual(marked.call_count, 6)
         self.assertEqual([b for b, _ in writes], [b'sealed-zero'] * 6)
-        self.assertEqual([round(stamp, 3) for _, stamp in writes], [.001, 1.001, 3.001, 7.001, 11.001, 15.001])
+        self.assertEqual([round(stamp, 3) for _, stamp in writes], [0., 1., 3., 7., 11., 15.])
 
     def test_premature_receipt_and_wrong_sequence(self):
         sid, mid, digest = bytes(16), bytes(16), bytes(32)
@@ -653,12 +899,12 @@ class WindowTests(unittest.TestCase):
 class ProofAndResponseTests(unittest.TestCase):
     def test_rotation_resumes_at_first_failed_fragment(self):
         cached, attempts = t.CachedFlight([b'a', b'b', b'c']), []
-        def write(_sock, _addr, packets, _end):
-            attempts.extend(packets)
+        def write(_sock, _addr, packet, _end):
+            attempts.append(packet)
             if len(attempts) == 2:
                 raise TimeoutError
         with (patch.object(t.time, 'monotonic', return_value=1.) as clock,
-              patch.object(t, 'flight', side_effect=write)):
+              patch.object(t, '_write', side_effect=write)):
             t._reply(cached, None, None, 10.)
             self.assertEqual((cached.sent, cached.cursor), (1, 1))
             t._reply(cached, None, None, 10.)
@@ -668,7 +914,7 @@ class ProofAndResponseTests(unittest.TestCase):
             self.assertEqual(attempts, [b'a', b'b', b'b', b'c', b'a'])
             self.assertEqual((cached.sent, cached.cursor), (2, 1))
             clock.return_value = 1.4
-            with patch.object(t, 'flight', side_effect=PermissionError), self.assertRaises(PermissionError):
+            with patch.object(t, '_write', side_effect=PermissionError), self.assertRaises(PermissionError):
                 t._reply(cached, None, None, 10.)
 
     def test_shared_proof_budget_accepts_valid_sixteenth_or_stops_on_invalid(self):

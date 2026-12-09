@@ -29,7 +29,7 @@ use crate::{
 use std::{
     collections::{HashMap, VecDeque},
     io,
-    net::{Ipv4Addr, SocketAddrV4},
+    net::{IpAddr, SocketAddr},
     time::{Duration, Instant},
 };
 
@@ -69,7 +69,7 @@ enum Work {
 }
 struct Budgets {
     global: [Bucket; 3],
-    ips: VecDeque<(Ipv4Addr, [Bucket; 3], Instant)>,
+    ips: VecDeque<(IpAddr, [Bucket; 3], Instant)>,
 }
 impl Budgets {
     fn new(now: Instant) -> Self {
@@ -86,7 +86,7 @@ impl Budgets {
         self.ips
             .retain(|(_, _, at)| now.duration_since(*at) < CACHE_IDLE);
     }
-    fn allow(&mut self, work: Work, ip: Ipv4Addr, now: Instant) -> bool {
+    fn allow(&mut self, work: Work, ip: IpAddr, now: Instant) -> bool {
         let i = work as usize;
         let local = if let Some(index) = self.ips.iter().position(|(k, _, _)| *k == ip) {
             self.ips.remove(index).unwrap().1
@@ -165,7 +165,7 @@ struct Listener<'a> {
     key: &'a [u8],
     service: [u8; 32],
     end: Instant,
-    contexts: HashMap<(SocketAddrV4, Sid), Context<'a>>,
+    contexts: HashMap<(SocketAddr, Sid), Context<'a>>,
     budgets: Budgets,
 }
 fn admission_write(result: io::Result<()>) -> io::Result<()> {
@@ -200,22 +200,22 @@ impl Listener<'_> {
     fn response_end(&self) -> Instant {
         self.end.min(Instant::now() + RESPONSE)
     }
-    fn ready_for(&self, ip: Ipv4Addr) -> bool {
+    fn ready_for(&self, ip: IpAddr) -> bool {
         self.contexts.len() < 16
             && self
                 .contexts
                 .keys()
-                .filter(|(a, _)| *a.ip() == ip)
+                .filter(|(a, _)| a.ip() == ip)
                 .take(2)
                 .count()
                 < 2
     }
-    fn packet(&mut self, addr: SocketAddrV4, raw: Vec<u8>) -> io::Result<Option<Accepted>> {
+    fn packet(&mut self, addr: SocketAddr, raw: Vec<u8>) -> io::Result<Option<Accepted>> {
         self.packet_with_clock(addr, raw, Instant::now)
     }
     fn packet_with_clock(
         &mut self,
-        addr: SocketAddrV4,
+        addr: SocketAddr,
         raw: Vec<u8>,
         clock: impl Fn() -> Instant,
     ) -> io::Result<Option<Accepted>> {
@@ -229,7 +229,7 @@ impl Listener<'_> {
         };
         let now = checked_now()?;
         self.expire(now);
-        let ip = *addr.ip();
+        let ip = addr.ip();
         let id = (addr, sid);
         if kind == wire::PROBE && body == [0; 40] {
             if self.budgets.allow(Work::Retry, ip, now) {
@@ -473,15 +473,16 @@ mod tests {
     use super::*;
     use ml_dsa::Keypair;
     use std::cell::{Cell, RefCell};
+    use std::net::Ipv4Addr;
     struct Capture {
         sent: RefCell<Vec<Vec<u8>>>,
         fail: Cell<bool>,
     }
     impl DatagramIo for Capture {
-        fn read(&self, _: Instant) -> io::Result<(SocketAddrV4, Vec<u8>)> {
+        fn read(&self, _: Instant) -> io::Result<(SocketAddr, Vec<u8>)> {
             unreachable!()
         }
-        fn send(&self, _: SocketAddrV4, p: &[u8], end: Instant) -> io::Result<()> {
+        fn send(&self, _: SocketAddr, p: &[u8], end: Instant) -> io::Result<()> {
             assert!(end <= Instant::now() + RESPONSE);
             self.sent.borrow_mut().push(p.to_vec());
             if self.fail.get() {
@@ -513,7 +514,7 @@ mod tests {
     #[test]
     fn atomic_work_buckets_global_per_ip_lru_and_expiry() {
         let now = Instant::now();
-        let ip = Ipv4Addr::LOCALHOST;
+        let ip = Ipv4Addr::LOCALHOST.into();
         let mut b = Budgets::new(now);
         for _ in 0..2 {
             assert!(b.allow(Work::Offer, ip, now));
@@ -522,13 +523,13 @@ mod tests {
         assert_eq!(b.global[1].tokens, 6.);
         assert!(b.allow(Work::Verify, ip, now));
         for i in 0..6 {
-            assert!(b.allow(Work::Offer, Ipv4Addr::from(i + 1), now));
+            assert!(b.allow(Work::Offer, Ipv4Addr::from(i + 1).into(), now));
         }
         for i in 0..180 {
-            assert!(!b.allow(Work::Offer, Ipv4Addr::from(i + 1), now));
+            assert!(!b.allow(Work::Offer, Ipv4Addr::from(i + 1).into(), now));
         }
         assert_eq!(b.ips.len(), 128);
-        assert_eq!(b.ips.front().unwrap().0, Ipv4Addr::from(53u32));
+        assert_eq!(b.ips.front().unwrap().0, IpAddr::V4(Ipv4Addr::from(53u32)));
         assert!(!b.allow(Work::Offer, ip, now));
         assert_eq!(b.ips.back().unwrap().1[1].tokens, 2.);
         assert!(b.allow(Work::Offer, ip, now + Duration::from_millis(250)));
@@ -543,7 +544,7 @@ mod tests {
         let server = crypto::identity(&[21; 32]).unwrap();
         let client = crypto::identity(&[22; 32]).unwrap();
         let cp = client.verifying_key();
-        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5011);
+        let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 5011);
         let sid = [11; 16];
         let key = [8; 32];
         for deferred in [false, true] {
@@ -643,7 +644,7 @@ mod tests {
         let peer = client.verifying_key();
         let key = [13; 32];
         let sid = [8; 16];
-        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5008);
+        let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 5008);
         let start = Instant::now();
         let parent_end = start + PENDING_AUTH;
         let mut listener = Listener {
@@ -709,7 +710,7 @@ mod tests {
             contexts: HashMap::new(),
             budgets: Budgets::new(now),
         };
-        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5010);
+        let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 5010);
         let sid = [7; 16];
         let proof = cookie(&key, 1, &sid, addr, seconds().unwrap());
         let mut offer = crypto::ClientOffer::new(sid, &proof, 1).unwrap();
@@ -782,7 +783,7 @@ mod tests {
             contexts: HashMap::new(),
             budgets: Budgets::new(now),
         };
-        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5019);
+        let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 5019);
         let mut confirm = |sid: Sid| {
             capture.sent.borrow_mut().clear();
             let proof = cookie(&key, 1, &sid, addr, seconds().unwrap());
@@ -862,7 +863,7 @@ mod tests {
             contexts: HashMap::new(),
             budgets: Budgets::new(now),
         };
-        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5000);
+        let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 5000);
         let sid = [1; 16];
         let proof = cookie(&key, 1, &sid, addr, seconds().unwrap());
         let mut offer = crypto::ClientOffer::new(sid, &proof, 1).unwrap();
@@ -880,11 +881,11 @@ mod tests {
         listener.packet(addr, conflict).unwrap();
         assert_eq!(listener.contexts[&(addr, sid)].expires, init_end);
         for i in 1..=18u8 {
-            let other = SocketAddrV4::new(
+            let other = SocketAddr::new(
                 if i <= 2 {
-                    *addr.ip()
+                    addr.ip()
                 } else {
-                    Ipv4Addr::new(127, 0, 0, i)
+                    Ipv4Addr::new(127, 0, 0, i).into()
                 },
                 6000 + u16::from(i),
             );
@@ -904,7 +905,9 @@ mod tests {
                 .count(),
             2
         );
-        listener.packet(addr, init[1].clone()).unwrap();
+        for fragment in &init[1..] {
+            listener.packet(addr, fragment.clone()).unwrap();
+        }
         let sh = capture
             .sent
             .borrow()

@@ -20,7 +20,7 @@ use crate::{invalid, wire};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket},
     time::{Duration, Instant},
 };
 
@@ -53,9 +53,12 @@ pub fn decode_ipv4(packet: &[u8], protocol: u8) -> io::Result<(SocketAddrV4, &[u
 }
 
 pub(crate) trait DatagramIo {
-    fn send(&self, addr: SocketAddrV4, data: &[u8], end: Instant) -> io::Result<()>;
-    fn read(&self, end: Instant) -> io::Result<(SocketAddrV4, Vec<u8>)>;
-    fn read_until(&self, wake: Instant, hard_end: Instant) -> io::Result<(SocketAddrV4, Vec<u8>)> {
+    fn send(&self, addr: SocketAddr, data: &[u8], end: Instant) -> io::Result<()>;
+    fn read(&self, end: Instant) -> io::Result<(SocketAddr, Vec<u8>)>;
+    fn poll_read(&self, _hard_end: Instant) -> io::Result<Option<(SocketAddr, Vec<u8>)>> {
+        Ok(None)
+    }
+    fn read_until(&self, wake: Instant, hard_end: Instant) -> io::Result<(SocketAddr, Vec<u8>)> {
         let datagram = self.read(wake.min(hard_end))?;
         remaining(hard_end)?;
         Ok(datagram)
@@ -77,16 +80,49 @@ fn check_write(result: io::Result<usize>, expected: usize) -> io::Result<()> {
     Ok(())
 }
 
-fn udp_source(addr: SocketAddr) -> Option<SocketAddrV4> {
-    match addr {
-        SocketAddr::V4(v4) if v4.port() != 0 && usable(*v4.ip()) => Some(v4),
-        _ => None,
+/// QLP endpoints use unicast, unscoped addresses in a single IP family.
+pub fn usable_ip(ip: IpAddr, allow_unspecified: bool) -> bool {
+    if ip.is_unspecified() {
+        return allow_unspecified;
     }
+    match ip {
+        IpAddr::V4(v4) => usable(v4),
+        IpAddr::V6(v6) => {
+            !v6.is_multicast() && !v6.is_unicast_link_local() && v6.to_ipv4_mapped().is_none()
+        }
+    }
+}
+
+fn usable_address(addr: SocketAddr, allow_unspecified: bool) -> bool {
+    !matches!(addr, SocketAddr::V6(v6) if v6.flowinfo() != 0 || v6.scope_id() != 0)
+        && usable_ip(addr.ip(), allow_unspecified)
+}
+
+fn decode_datagram(
+    data: &[u8],
+    addr: SocketAddr,
+    ipv6: bool,
+    protocol: Option<u8>,
+) -> Option<(SocketAddr, Vec<u8>)> {
+    if addr.is_ipv6() != ipv6 {
+        return None;
+    }
+    if let (false, Some(p)) = (ipv6, protocol) {
+        return decode_ipv4(data, p)
+            .ok()
+            .map(|(source, payload)| (source.into(), payload.to_vec()));
+    }
+    if !usable_address(addr, false) || (addr.port() == 0) != protocol.is_some() {
+        return None;
+    }
+    wire::parse(data).ok()?;
+    Some((addr, data.to_vec()))
 }
 
 pub struct Carrier {
     socket: UdpSocket,
     protocol: Option<u8>,
+    ipv6: bool,
 }
 
 pub(crate) fn remaining(end: Instant) -> io::Result<Duration> {
@@ -111,99 +147,142 @@ pub fn deadline(seconds: f64) -> io::Result<Instant> {
 }
 
 impl Carrier {
-    pub fn bind(address: SocketAddrV4, protocol: Option<u8>) -> io::Result<Self> {
-        if !address.ip().is_unspecified() && !usable(*address.ip()) {
-            return Err(invalid("unusable local IPv4 address"));
+    pub fn bind(address: impl Into<SocketAddr>, protocol: Option<u8>) -> io::Result<Self> {
+        let address = address.into();
+        if !usable_address(address, true) {
+            return Err(invalid("unusable local IP address"));
         }
+        let ipv6 = address.is_ipv6();
+        let domain = if ipv6 { Domain::IPV6 } else { Domain::IPV4 };
         let socket = match protocol {
-            None => UdpSocket::bind(address)?,
+            None => Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?,
             Some(p @ (253 | 254)) if address.port() == 0 => {
                 if !cfg!(target_os = "linux") {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "raw IPv4 requires Linux",
+                        "raw IP requires Linux",
                     ));
                 }
-                let s = Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::from(i32::from(p))))
-                    .map_err(|e| {
-                        if e.kind() == io::ErrorKind::PermissionDenied {
-                            io::Error::new(
-                                e.kind(),
-                                "raw IPv4 requires CAP_NET_RAW or equivalent privileges",
-                            )
-                        } else {
-                            e
-                        }
-                    })?;
-                s.bind(&SocketAddr::V4(address).into())?;
-                UdpSocket::from(s)
+                Socket::new(domain, Type::RAW, Some(Protocol::from(i32::from(p)))).map_err(|e| {
+                    if e.kind() == io::ErrorKind::PermissionDenied {
+                        io::Error::new(
+                            e.kind(),
+                            "raw IP requires CAP_NET_RAW or equivalent privileges",
+                        )
+                    } else {
+                        e
+                    }
+                })?
             }
-            _ => {
-                return Err(invalid(
-                    "raw IPv4 requires protocol 253 or 254 and port zero",
-                ));
-            }
+            _ => return Err(invalid("raw IP requires protocol 253 or 254 and port zero")),
         };
-        Ok(Self { socket, protocol })
+        // Linux RAWv6 is intrinsically IPv6-only and has its protocol bound
+        // at creation. IPV6_V6ONLY is the pre-bind control for UDP6 sockets.
+        if ipv6 && protocol.is_none() {
+            socket.set_only_v6(true)?;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::net::sockopt::*;
+            if ipv6 {
+                set_ipv6_mtu_discover(&socket, Ipv6PathMtuDiscovery::DO)?;
+            } else {
+                set_ip_mtu_discover(&socket, Ipv4PathMtuDiscovery::DO)?;
+            }
+        }
+        socket.bind(&address.into())?;
+        Ok(Self {
+            socket: socket.into(),
+            protocol,
+            ipv6,
+        })
     }
 
     pub(crate) fn id(&self) -> u8 {
-        match self.protocol {
+        let v4_id = match self.protocol {
             None => 1,
             Some(253) => 2,
             Some(254) => 3,
             _ => unreachable!(),
-        }
+        };
+        v4_id + if self.ipv6 { 3 } else { 0 }
     }
-    pub(crate) fn check_peer(&self, addr: SocketAddrV4) -> io::Result<()> {
-        if !usable(*addr.ip()) || (addr.port() == 0) != self.protocol.is_some() {
+    pub(crate) fn check_peer(&self, addr: SocketAddr) -> io::Result<()> {
+        if addr.is_ipv6() != self.ipv6
+            || !usable_address(addr, false)
+            || (addr.port() == 0) != self.protocol.is_some()
+        {
             return Err(invalid("unusable peer endpoint"));
         }
         Ok(())
     }
-    pub fn local_addr(&self) -> io::Result<SocketAddrV4> {
-        match self.socket.local_addr()? {
-            SocketAddr::V4(mut addr) => {
-                if self.protocol.is_some() {
-                    addr.set_port(0);
-                }
-                Ok(addr)
-            }
-            _ => Err(invalid("expected IPv4 socket")),
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        let mut addr = self.socket.local_addr()?;
+        if self.protocol.is_some() {
+            addr.set_port(0);
         }
+        Ok(addr)
     }
 }
 
 impl DatagramIo for Carrier {
-    fn send(&self, addr: SocketAddrV4, data: &[u8], end: Instant) -> io::Result<()> {
+    fn send(&self, addr: SocketAddr, data: &[u8], end: Instant) -> io::Result<()> {
         self.check_peer(addr)?;
         if data.len() > wire::MAX {
             return Err(invalid("invalid datagram or endpoint"));
         }
-        std::thread::sleep(Duration::from_millis(1).min(remaining(end)?));
         self.socket.set_write_timeout(Some(remaining(end)?))?;
         check_write(self.socket.send_to(data, addr), data.len())
     }
 
-    fn read(&self, end: Instant) -> io::Result<(SocketAddrV4, Vec<u8>)> {
+    fn read(&self, end: Instant) -> io::Result<(SocketAddr, Vec<u8>)> {
         self.read_until(end, end)
     }
 
-    fn read_until(&self, wake: Instant, hard_end: Instant) -> io::Result<(SocketAddrV4, Vec<u8>)> {
-        read_datagram(self.protocol, wake, hard_end, Instant::now, |buf, wait| {
-            self.socket.set_read_timeout(Some(wait))?;
-            self.socket.recv_from(buf)
-        })
+    fn poll_read(&self, hard_end: Instant) -> io::Result<Option<(SocketAddr, Vec<u8>)>> {
+        remaining(hard_end)?;
+        let mut buf = [0u8; wire::MAX + 60 + 1];
+        self.socket.set_nonblocking(true)?;
+        let received = self.socket.recv_from(&mut buf);
+        self.socket.set_nonblocking(false)?;
+        remaining(hard_end)?;
+        match received {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+            Ok((n, addr)) => Ok(decode_datagram(&buf[..n], addr, self.ipv6, self.protocol)),
+        }
+    }
+
+    fn read_until(&self, wake: Instant, hard_end: Instant) -> io::Result<(SocketAddr, Vec<u8>)> {
+        read_datagram(
+            self.ipv6,
+            self.protocol,
+            wake,
+            hard_end,
+            Instant::now,
+            |buf, wait| {
+                self.socket.set_read_timeout(Some(wait))?;
+                self.socket.recv_from(buf)
+            },
+        )
     }
 }
 
 fn read_datagram(
+    ipv6: bool,
     protocol: Option<u8>,
     wake: Instant,
     hard_end: Instant,
     clock: impl Fn() -> Instant,
     mut recv: impl FnMut(&mut [u8], Duration) -> io::Result<(usize, SocketAddr)>,
-) -> io::Result<(SocketAddrV4, Vec<u8>)> {
+) -> io::Result<(SocketAddr, Vec<u8>)> {
     // An extra byte rejects kernel-truncated oversized datagrams.
     let mut buf = [0u8; wire::MAX + 60 + 1];
     loop {
@@ -212,15 +291,8 @@ fn read_datagram(
             result => result.map_err(socket_timeout)?,
         };
         remaining_at(hard_end, clock())?;
-        let data = &buf[..n];
-        if let Some(p) = protocol {
-            if let Ok((addr, body)) = decode_ipv4(data, p) {
-                return Ok((addr, body.to_owned()));
-            }
-        } else if let Some(v4) = udp_source(addr)
-            && wire::parse(data).is_ok()
-        {
-            return Ok((v4, data.to_owned()));
+        if let Some(packet) = decode_datagram(&buf[..n], addr, ipv6, protocol) {
+            return Ok(packet);
         }
     }
 }
@@ -228,6 +300,91 @@ fn read_datagram(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ipv6_endpoint_and_payload_validation() {
+        use std::net::{Ipv6Addr, SocketAddrV6};
+        let carrier = Carrier::bind("[::1]:0".parse::<SocketAddr>().unwrap(), None).unwrap();
+        assert_eq!(carrier.id(), 4);
+        let source = "[::1]:9".parse::<SocketAddr>().unwrap();
+        assert!(carrier.check_peer(source).is_ok());
+        for bad in [
+            "[::ffff:127.0.0.1]:9",
+            "[ff02::1]:9",
+            "[fe80::1]:9",
+            "[::]:9",
+            "127.0.0.1:9",
+            "[::1]:0",
+        ] {
+            assert!(carrier.check_peer(bad.parse().unwrap()).is_err());
+        }
+        for (flow, scope) in [(3, 0), (0, 3)] {
+            let bad = SocketAddrV6::new(Ipv6Addr::LOCALHOST, 9, flow, scope);
+            assert!(carrier.check_peer(bad.into()).is_err());
+            assert!(Carrier::bind(bad, None).is_err());
+        }
+        let body = wire::packet(wire::PROBE, &[1; 16], &[0; 40]);
+        let raw: SocketAddr = "[::1]:0".parse().unwrap();
+        assert_eq!(
+            decode_datagram(&body, raw, true, Some(253)),
+            Some((raw, body.clone()))
+        );
+        assert!(decode_datagram(&body, source, true, Some(253)).is_none());
+        assert!(decode_datagram(&body, raw, true, None).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_df(protocol: Option<u8>) {
+        use rustix::net::sockopt::*;
+        for local in ["127.0.0.1:0", "[::1]:0"] {
+            let carrier = Carrier::bind(local.parse::<SocketAddr>().unwrap(), protocol).unwrap();
+            if carrier.ipv6 {
+                assert_eq!(
+                    ipv6_mtu_discover(&carrier.socket).unwrap(),
+                    Ipv6PathMtuDiscovery::DO
+                );
+                if protocol.is_none() {
+                    assert!(socket2::SockRef::from(&carrier.socket).only_v6().unwrap());
+                }
+            } else {
+                assert_eq!(
+                    ip_mtu_discover(&carrier.socket).unwrap(),
+                    Ipv4PathMtuDiscovery::DO
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn udp_fragmentation_policy() {
+        check_df(None);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "requires CAP_NET_RAW"]
+    fn raw_fragmentation_policy() {
+        for protocol in [253, 254] {
+            check_df(Some(protocol));
+        }
+    }
+
+    #[test]
+    fn canonical_ipv6_cookie() {
+        let address = "[2001:db8::21]:49999".parse().unwrap();
+        let key: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let sid = std::array::from_fn(|i| i as u8);
+        let proof = crate::transport::cookie(&key, 4, &sid, address, 1800000000);
+        assert_eq!(
+            &proof[8..],
+            &[
+                0xad, 0x7b, 0x74, 0x3a, 0x6e, 0x85, 0xb4, 0xbd, 0x1d, 0x8c, 0xab, 0x42, 0xf1, 0xa3,
+                0x1f, 0xe2, 0xc0, 0xa5, 0x42, 0xd5, 0xf9, 0x42, 0x7e, 0x80, 0xfe, 0xa5, 0x7f, 0x4c,
+                0x34, 0xec, 0x8f, 0x05
+            ]
+        );
+    }
+
     #[test]
     fn already_read_datagrams_survive_soft_wakes_but_not_hard_expiry() {
         let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3456);
@@ -256,6 +413,7 @@ mod tests {
                 };
                 let mut calls = 0;
                 let result = read_datagram(
+                    false,
                     raw.then_some(253),
                     wake,
                     end,
@@ -279,6 +437,7 @@ mod tests {
 
     #[test]
     fn unusable_udp_source_and_os_write_timeout() {
+        let frame = wire::packet(wire::PROBE, &[3; 16], &[0; 40]);
         for ip in [
             Ipv4Addr::UNSPECIFIED,
             Ipv4Addr::new(0, 1, 2, 3),
@@ -286,7 +445,10 @@ mod tests {
             Ipv4Addr::BROADCAST,
         ] {
             assert!(!usable(ip));
-            assert_eq!(udp_source(SocketAddrV4::new(ip, 1234).into()), None);
+            assert_eq!(
+                decode_datagram(&frame, SocketAddrV4::new(ip, 1234).into(), false, None),
+                None
+            );
         }
         for ip in [
             Ipv4Addr::LOCALHOST,
@@ -296,9 +458,12 @@ mod tests {
             assert!(usable(ip));
         }
         let zero = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
-        assert_eq!(udp_source(zero.into()), None);
+        assert_eq!(decode_datagram(&frame, zero.into(), false, None), None);
         let routable = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 44000);
-        assert_eq!(udp_source(routable.into()), Some(routable));
+        assert_eq!(
+            decode_datagram(&frame, routable.into(), false, None),
+            Some((routable.into(), frame))
+        );
         assert_eq!(
             check_write(Err(io::ErrorKind::WouldBlock.into()), 63)
                 .unwrap_err()

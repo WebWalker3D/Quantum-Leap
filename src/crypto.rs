@@ -42,9 +42,11 @@ type Ephemeral = DecapsulationKey<MlKem768>;
 type Material = Zeroizing<[u8; 36]>;
 pub(crate) type Finished = [u8; 48];
 const LIMIT: u64 = 1 << 20;
-const EPOCH: u64 = 1024;
+const EPOCH: u64 = 4096;
+const REPLAY: u64 = 2048;
+pub const OBJECT_SERVICE: &str = "quantum-leap/object/v4";
 
-pub const DEFAULT_SERVICE: &str = "quantum-leap/file/v3";
+pub const DEFAULT_SERVICE: &str = "quantum-leap/file/v4";
 
 pub fn service_id(label: &str) -> io::Result<[u8; 32]> {
     let alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
@@ -60,7 +62,7 @@ pub fn service_id(label: &str) -> io::Result<[u8; 32]> {
         ));
     }
     Ok(Sha256::new()
-        .chain_update(b"QLP3/service\0")
+        .chain_update(b"QLP4/service\0")
         .chain_update(bytes)
         .finalize()
         .into())
@@ -129,9 +131,10 @@ fn transcript(sid: &Sid, hello: &[u8], server_core: &[u8]) -> Finished {
 }
 
 type Root = Zeroizing<[u8; 48]>;
-const AUTH_SIGN: &[u8] = b"QLP3/client signature\0";
+const AUTH_SIGN: &[u8] = b"QLP4/client signature\0";
 
-pub(crate) fn distinct(me: &Identity, peer: &Pin) -> io::Result<()> {
+/// Check that the configured peer pin belongs to a different identity.
+pub fn distinct(me: &Identity, peer: &Pin) -> io::Result<()> {
     if equal(&public_key(me), &peer.to_bytes()) {
         return Err(invalid("local and peer pins must differ"));
     }
@@ -149,8 +152,8 @@ impl Handshake {
     fn new(sid: Sid, secret: &[u8], t0: &Finished, sig: &[u8]) -> Self {
         let th = digest(&[t0, sig]);
         let sf = mac(
-            derive::<48>(secret, &th, b"QLP3/server finished").as_ref(),
-            &[b"QLP3/SF\0", &th],
+            derive::<48>(secret, &th, b"QLP4/server finished").as_ref(),
+            &[b"QLP4/SF\0", &th],
         );
         Self {
             sid,
@@ -161,8 +164,8 @@ impl Handshake {
     }
     fn client_finished(&self, sig: &[u8]) -> Finished {
         mac(
-            derive::<48>(self.secret.as_ref(), &self.th, b"QLP3/client finished").as_ref(),
-            &[b"QLP3/CF\0", &self.th, sig],
+            derive::<48>(self.secret.as_ref(), &self.th, b"QLP4/client finished").as_ref(),
+            &[b"QLP4/CF\0", &self.th, sig],
         )
     }
     fn auth_key(&self) -> Aes256Gcm {
@@ -170,7 +173,7 @@ impl Handshake {
             derive::<32>(
                 self.secret.as_ref(),
                 &self.th,
-                b"QLP3/client authentication",
+                b"QLP4/client authentication",
             )
             .as_ref(),
         )
@@ -184,12 +187,12 @@ impl Handshake {
         let c = derive(
             self.secret.as_ref(),
             &final_hash,
-            b"QLP3/client traffic secret",
+            b"QLP4/client traffic secret",
         );
         let s = derive(
             self.secret.as_ref(),
             &final_hash,
-            b"QLP3/server traffic secret",
+            b"QLP4/server traffic secret",
         );
         let (tx, rx) = if server { (s, c) } else { (c, s) };
         Records::new(self.sid, tx, rx)
@@ -198,7 +201,7 @@ impl Handshake {
 
 fn server_signed(t0: &Finished, server: &[u8]) -> Vec<u8> {
     [
-        b"QLP3/server signature\0".as_slice(),
+        b"QLP4/server signature\0".as_slice(),
         t0,
         &digest(&[server]),
     ]
@@ -227,7 +230,7 @@ impl ClientOffer {
         carrier: u8,
         service_id: &[u8; 32],
     ) -> io::Result<Self> {
-        if !(1..=3).contains(&carrier) {
+        if !(1..=6).contains(&carrier) {
             return Err(invalid("invalid carrier"));
         }
         let dk = Ephemeral::try_generate().map_err(io::Error::other)?;
@@ -350,7 +353,7 @@ pub(crate) fn server_hello_for_service<'pin>(
 ) -> io::Result<(Vec<u8>, PendingAuth<'pin>)> {
     if hello.len() != wire::CLIENT_SIZE
         || !equal(&hello[..40], proof)
-        || !(1..=3).contains(&carrier)
+        || !(1..=6).contains(&carrier)
         || hello[40] != carrier
         || !equal(&hello[41..73], service_id)
     {
@@ -452,7 +455,7 @@ struct Direction {
 
 impl Direction {
     fn new(root: Root, epoch: u64) -> Self {
-        let material = derive(root.as_ref(), &epoch.to_be_bytes(), b"QLP3/aead key and iv");
+        let material = derive(root.as_ref(), &epoch.to_be_bytes(), b"QLP4/aead key and iv");
         Self {
             epoch,
             root,
@@ -464,7 +467,7 @@ impl Direction {
         let root = derive(
             self.root.as_ref(),
             &epoch.to_be_bytes(),
-            b"QLP3/traffic update",
+            b"QLP4/traffic update",
         );
         Self::new(root, epoch)
     }
@@ -486,7 +489,7 @@ pub(crate) struct Records {
     rx: Direction,
     candidate: Option<Direction>,
     previous: Option<Material>,
-    bitmap: u64,
+    bitmap: [u64; REPLAY as usize / 64],
     next: u64,
     highest: Option<u64>,
     failures: u16,
@@ -501,7 +504,7 @@ impl Records {
             rx: Direction::new(rx, 0),
             candidate: None,
             previous: None,
-            bitmap: 0,
+            bitmap: [0; REPLAY as usize / 64],
             next: 0,
             highest: None,
             failures: 0,
@@ -547,6 +550,13 @@ impl Records {
     }
     // None is unauthenticated noise. Errors are terminal and must propagate to the transfer.
     pub(crate) fn try_open(&mut self, packet: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        self.open_if(packet, |_| true)
+    }
+    pub(crate) fn open_if(
+        &mut self,
+        packet: &[u8],
+        accept: impl FnOnce(&[u8]) -> bool,
+    ) -> io::Result<Option<Vec<u8>>> {
         if self.failures >= FAILURES {
             return Err(io::Error::other("record authentication limit"));
         }
@@ -562,7 +572,7 @@ impl Records {
             return Ok(None);
         }
         if let Some(behind) = self.highest.and_then(|h| h.checked_sub(n))
-            && (behind >= 64 || self.bitmap & (1 << behind) != 0)
+            && (behind >= REPLAY || self.bitmap[(n % REPLAY / 64) as usize] & (1 << (n % 64)) != 0)
         {
             return Ok(None);
         }
@@ -590,26 +600,35 @@ impl Records {
             },
         ) {
             Ok(plain) => {
+                if !accept(&plain) {
+                    return Ok(None);
+                }
                 if epoch > self.rx.epoch {
                     let next = self.candidate.take().expect("speculative epoch");
                     let old = std::mem::replace(&mut self.rx, next);
                     self.previous = Some(old.material);
                 }
-                match self.highest {
-                    Some(h) if h >= n => self.bitmap |= 1 << (h - n),
-                    old => {
-                        let advance = old.map_or(64, |h| n - h);
-                        self.bitmap = if advance >= 64 {
-                            1
-                        } else {
-                            (self.bitmap << advance) | 1
-                        };
-                        self.highest = Some(n);
-                        if n % EPOCH >= 63 {
-                            self.previous = None;
+                if self.highest.is_none_or(|h| n > h) {
+                    match self.highest {
+                        Some(h) if n - h < REPLAY => {
+                            // Clear only slots newly entering the circular window.
+                            let mut start = h + 1;
+                            while start <= n {
+                                let offset = start % 64;
+                                let width = (64 - offset).min(n - start + 1);
+                                let mask = (u64::MAX >> (64 - width)) << offset;
+                                self.bitmap[(start % REPLAY / 64) as usize] &= !mask;
+                                start += width;
+                            }
                         }
+                        _ => self.bitmap.fill(0),
+                    }
+                    self.highest = Some(n);
+                    if n % EPOCH >= REPLAY - 1 {
+                        self.previous = None;
                     }
                 }
+                self.bitmap[(n % REPLAY / 64) as usize] |= 1 << (n % 64);
                 Ok(Some(plain))
             }
             Err(_) => {
@@ -644,8 +663,9 @@ fn run_record_commands(commands: &[u8]) -> (std::collections::BTreeSet<u64>, u16
     let mut issued = Vec::new();
     let mut accepted = BTreeSet::new();
     let mut failures = 0;
-    // Each operation is followed by an independent eight-bit lookback distance.
-    for &[command, distance] in commands.as_chunks::<2>().0.iter().take(128) {
+    // Each operation is followed by an big-endian 16-bit lookback distance.
+    for &[command, hi, lo] in commands.as_chunks::<3>().0.iter().take(3072) {
+        let distance = u16::from_be_bytes([hi, lo]);
         let op = command % 8;
         if issued.is_empty() || op <= 2 {
             let n = tx.next;
@@ -662,7 +682,9 @@ fn run_record_commands(commands: &[u8]) -> (std::collections::BTreeSet<u64>, u16
             continue; // hold this packet in the network
         }
         let mut packet = original.clone();
-        let in_window = accepted.last().is_none_or(|highest| seq + 64 > *highest);
+        let in_window = accepted
+            .last()
+            .is_none_or(|highest| seq + REPLAY > *highest);
         let unseen = in_window && !accepted.contains(seq);
         let mut authentic = false;
         match op {
@@ -676,6 +698,10 @@ fn run_record_commands(commands: &[u8]) -> (std::collections::BTreeSet<u64>, u16
             5 => packet[wire::HEADER..wire::HEADER + 8].copy_from_slice(&LIMIT.to_be_bytes()),
             6 => packet.truncate(wire::HEADER),
             _ => packet[wire::HEADER..wire::HEADER + 8].copy_from_slice(&(4 * EPOCH).to_be_bytes()),
+        }
+        if failures == FAILURES {
+            assert!(rx.try_open(&packet).is_err());
+            break;
         }
         let opened = rx.try_open(&packet).unwrap();
         if authentic {
@@ -699,7 +725,7 @@ mod tests {
     };
 
     fn fixture() -> HashMap<&'static str, Vec<u8>> {
-        include_str!("../docs/vectors/qlp3.txt")
+        include_str!("../docs/vectors/qlp4.txt")
             .lines()
             .filter_map(|l| {
                 let (name, hex) = l.split_once('=')?;
@@ -734,7 +760,8 @@ mod tests {
         let spub = public_key(&server);
         let cpub = public_key(&client);
         let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 49371);
-        let cookie = crate::transport::cookie(&v["cookie_key"], 1, &sid, address, 1800000000);
+        let cookie =
+            crate::transport::cookie(&v["cookie_key"], 1, &sid, address.into(), 1800000000);
         assert_eq!(cookie.as_slice(), v["cookie"]);
         let ek = dk.encapsulation_key().to_bytes();
         let service = service_id(DEFAULT_SERVICE).unwrap();
@@ -783,13 +810,13 @@ mod tests {
             }
         }
         let mut client = Records::new(sid, record.rx.root.clone(), record.tx.root.clone());
-        for n in [0, 1022, 1023, 1024, 1086, 1087, 2048] {
+        for n in [0, 4094, 4095, 4096, 6142, 6143, 8192] {
             client.next = n;
-            let sealed = client.seal(b"QLP3 public vector").unwrap();
+            let sealed = client.seal(b"QLP4 public vector").unwrap();
             assert_eq!(sealed, v[format!("record_{n}").as_str()]);
             assert_eq!(
                 record.try_open(&sealed).unwrap().unwrap(),
-                b"QLP3 public vector"
+                b"QLP4 public vector"
             );
         }
     }
@@ -807,7 +834,7 @@ mod tests {
         let client = identity(&[1; 32]).unwrap();
         let server = identity(&[2; 32]).unwrap();
         let pin = client.verifying_key();
-        let label = service_id("example/v3").unwrap();
+        let label = service_id("example/v4").unwrap();
         let mut offer = ClientOffer::new_for_service(sid, &cookie, 1, &label).unwrap();
         assert_eq!(&offer.hello[41..73], label.as_slice());
         assert!(server_hello(&server, &pin, sid, &cookie, 1, offer.hello()).is_err());
@@ -840,47 +867,47 @@ mod tests {
             )
         };
         let mut rx = receiver();
-        for seq in [1024, 1022] {
+        for seq in [4096, 4094] {
             let record = &v[format!("record_{seq}").as_str()];
-            assert_eq!(rx.try_open(record).unwrap().unwrap(), b"QLP3 public vector");
+            assert_eq!(rx.try_open(record).unwrap().unwrap(), b"QLP4 public vector");
             assert!(rx.try_open(record).unwrap().is_none());
         }
-        let mut false_future = v["record_2048"].clone();
+        let mut false_future = v["record_8192"].clone();
         *false_future.last_mut().unwrap() ^= 1;
         assert!(rx.try_open(&false_future).unwrap().is_none());
-        assert_eq!((rx.highest, rx.rx.epoch, rx.failures), (Some(1024), 1, 1));
-        assert!(rx.try_open(&v["record_1086"]).unwrap().is_some());
+        assert_eq!((rx.highest, rx.rx.epoch, rx.failures), (Some(4096), 1, 1));
+        assert!(rx.try_open(&v["record_6142"]).unwrap().is_some());
         assert!(rx.previous.is_some());
-        assert!(rx.try_open(&v["record_1023"]).unwrap().is_some());
-        assert!(rx.try_open(&v["record_1087"]).unwrap().is_some());
+        assert!(rx.try_open(&v["record_4095"]).unwrap().is_some());
+        assert!(rx.try_open(&v["record_6143"]).unwrap().is_some());
         assert!(rx.previous.is_none());
-        assert!(rx.try_open(&v["record_1023"]).unwrap().is_none());
+        assert!(rx.try_open(&v["record_4095"]).unwrap().is_none());
         assert_eq!(rx.failures, 1);
-        assert!(rx.try_open(&v["record_2048"]).unwrap().is_some());
+        assert!(rx.try_open(&v["record_8192"]).unwrap().is_some());
 
-        // Here 1023 is unseen when the high-water mark reaches 1087.
+        // Here 4095 is unseen when the high-water mark reaches 6143.
         let mut delayed = receiver();
-        assert!(delayed.try_open(&v["record_1024"]).unwrap().is_some());
+        assert!(delayed.try_open(&v["record_4096"]).unwrap().is_some());
         assert!(delayed.try_open(&false_future).unwrap().is_none());
-        assert!(delayed.try_open(&v["record_1087"]).unwrap().is_some());
-        assert!(delayed.try_open(&v["record_1023"]).unwrap().is_none());
+        assert!(delayed.try_open(&v["record_6143"]).unwrap().is_some());
+        assert!(delayed.try_open(&v["record_4095"]).unwrap().is_none());
         assert_eq!(delayed.failures, 1);
 
         // A real failed tag in any retained epoch charges the same lifetime budget.
         let mut across = receiver();
-        assert!(across.try_open(&v["record_1024"]).unwrap().is_some());
-        let mut old = v["record_1023"].clone();
+        assert!(across.try_open(&v["record_4096"]).unwrap().is_some());
+        let mut old = v["record_4095"].clone();
         *old.last_mut().unwrap() ^= 1;
-        let mut current = v["record_1086"].clone();
+        let mut current = v["record_6142"].clone();
         *current.last_mut().unwrap() ^= 1;
         assert!(across.try_open(&false_future).unwrap().is_none());
         assert!(across.try_open(&old).unwrap().is_none());
         for _ in 0..1021 {
             assert!(across.try_open(&current).unwrap().is_none());
         }
-        assert!(across.try_open(&v["record_1086"]).unwrap().is_some());
+        assert!(across.try_open(&v["record_6142"]).unwrap().is_some());
         assert!(across.try_open(&old).is_err());
-        assert!(across.try_open(&v["record_2048"]).is_err());
+        assert!(across.try_open(&v["record_8192"]).is_err());
     }
 
     #[test]
@@ -976,21 +1003,27 @@ mod tests {
     fn record_fuzz_seed_reaches_both_unseen_replay_window_edges() {
         // Keep this regression runnable from the packaged crate, which excludes
         // the nested fuzz package. These are the public rotation seed's commands.
-        let mut commands = vec![0, 0, 0, 0]; // issue and hold 1022 and 1023
-        for _ in 1024..=1086 {
-            commands.extend_from_slice(&[1, 0]); // issue and open each successor
+        let mut commands = vec![0; 6]; // hold 4094 and 4095
+        for _ in 4096..=6142 {
+            commands.extend_from_slice(&[1, 0, 0]);
         }
-        commands.extend_from_slice(&[
-            4, 63, 3, 63, // damaged then authentic 1023
-            4, 64, 3, 64, // damaged then authentic 1022
-            4, 63, 5, 0, 6, 0, 7, 0, // replay, above limit, truncated, distant epoch
-        ]);
+        for (command, distance) in [
+            (4, 2047u16),
+            (3, 2047),
+            (4, 2048),
+            (3, 2048),
+            (4, 2047),
+            (5, 0),
+            (6, 0),
+            (7, 0),
+        ] {
+            commands.push(command);
+            commands.extend_from_slice(&distance.to_be_bytes());
+        }
         let (accepted, failures) = run_record_commands(&commands);
-        // High-water 1086: 1023 is unseen and opens at distance 63. Unseen
-        // 1022 is dropped at distance 64, including its corrupted tag.
-        assert_eq!(accepted.last(), Some(&1086));
-        assert!(accepted.contains(&1023));
-        assert!(!accepted.contains(&1022));
+        assert_eq!(accepted.last(), Some(&6142));
+        assert!(accepted.contains(&4095));
+        assert!(!accepted.contains(&4094));
         assert_eq!(failures, 1);
     }
 

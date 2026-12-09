@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Local cross-language QLP3 tests under controlled UDP delay and packet faults.
+"""Local cross-language QLP4 tests under controlled UDP delay and packet faults.
 
 No external hosts, firewall changes or elevated privileges are used. Checks use
 explicit exceptions so Python -O cannot remove evidence. This is a test relay,
@@ -49,8 +49,8 @@ def require(condition, message):
 # without keys. RECORD plaintext is opaque; endpoints independently check it.
 FLIGHTS = {
     1: ("c2s", 0, (40,)), 2: ("s2c", 0, (40,)),
-    3: ("c2s", 40, (1100, 189)), 4: ("s2c", 0, (1100, 1100, 1100, 1100, 77)),
-    5: ("c2s", 0, (1100, 1100, 1100, 73)),
+    3: ("c2s", 40, (400, 400, 400, 89)), 4: ("s2c", 0, (400,) * 11 + (77,)),
+    5: ("c2s", 0, (400,) * 8 + (173,)),
 }
 
 
@@ -94,7 +94,7 @@ class Relay:
 
     @staticmethod
     def envelope(raw):
-        if len(raw) < 23 or raw[:6] != b"QLP3\x03\x01":
+        if len(raw) < 23 or raw[:6] != b"QLP4\x04\x01":
             return None, None
         kind = raw[6]
         sequence = int.from_bytes(raw[23:31], "big") if kind == 6 and len(raw) >= 47 else None
@@ -102,6 +102,26 @@ class Relay:
 
     def queue(self, direction, raw):
         kind, sequence = self.envelope(raw)
+        if kind == 7:
+            # This logical-record fault injector deliberately unbundles valid
+            # outer envelopes. The separate network benchmark preserves them.
+            require(len(raw) >= 24 and raw[23] == 2, "invalid bundle count")
+            members, cursor = [], 24
+            for _ in range(2):
+                require(cursor + 2 <= len(raw), "short bundle length")
+                size = int.from_bytes(raw[cursor:cursor + 2], "big")
+                cursor += 2
+                require(47 <= size <= 472 and cursor + size <= len(raw), "invalid bundle extent")
+                child = raw[cursor:cursor + size]
+                require(self.envelope(child)[0] == 6 and child[7:23] == raw[7:23], "invalid bundle member")
+                members.append(child)
+                cursor += size
+            require(cursor == len(raw) and self.envelope(members[0])[1] < self.envelope(members[1])[1],
+                    "invalid bundle ordering or tail")
+            self.counts["outer-bundle-datagrams"] += 1
+            for child in members:
+                self.queue(direction, child)
+            return
         key = (direction, kind, sequence)
         self.observed[key] += 1
         nth = self.observed[key]
@@ -122,9 +142,9 @@ class Relay:
             if nth == 1 and (is_data and sequence == 7 or direction == "s2c" and kind == 6 and sequence == 9 or is_receipt):
                 self.counts["intentionally-dropped"] += 1
                 return
-            if is_data and sequence == 1023 and nth == 1:
+            if is_data and sequence == 4095 and nth == 1:
                 extra = .12
-            # Deterministic per-datagram jitter; an explicit sequence1023 hold
+            # Deterministic per-datagram jitter; an explicit sequence4095 hold
             # forces the key-boundary reordering independent of scheduler jitter.
             extra += ((self.serial % 7) - 3) * .001
         delay = max(0., rtt / 2 + extra)
@@ -259,18 +279,18 @@ def ready_line(proc):
 
 
 def run_case(receiver, sender, keys, directory, label, scenario, *,
-             latency_bytes=1100 * 64, latency_rtt_ms=100., latency_timeout=10.):
+             latency_bytes=400 * 64, latency_rtt_ms=100., latency_timeout=10.):
     server, client, stranger = keys
-    size = (1100 * 1026 + 17 if scenario == "faults" else
+    size = (400 * 4098 + 17 if scenario == "faults" else
             latency_bytes if scenario == "latency" else 4097)
     payload = bytes(range(256)) * (size // 256) + bytes(range(size % 256))
     source, output = directory / f"{label}.in", directory / f"{label}.out"
     source.write_bytes(payload)
     timeout = 30. if scenario == "faults" else latency_timeout if scenario == "latency" else 2.25
-    service = "quantum-leap/test/v3"
+    service = "quantum-leap/test/v4"
     receiver_pin = stranger[1] if scenario == "wrong-client-pin" else client[1]
     sender_pin = stranger[1] if scenario == "wrong-server-pin" else server[1]
-    sender_service = "quantum-leap/different/v3" if scenario == "wrong-service" else service
+    sender_service = "quantum-leap/different/v4" if scenario == "wrong-service" else service
     rx_cmd = [*receiver, "receive", "--port", "0", "--identity", str(server[0]),
               "--peer", str(receiver_pin), "--output", str(output), "--timeout", str(timeout), "--service", service]
     start = time.monotonic()
@@ -281,7 +301,7 @@ def run_case(receiver, sender, keys, directory, label, scenario, *,
                 # Receiver preflight has already succeeded: this is a failed
                 # application commit after DATA, not an absent receiver test.
                 output.write_bytes(b"competing publication preserved")
-            chunks = max(1, (size + 1099) // 1100)
+            chunks = max(1, (size + 399) // 400)
             with Relay(destination, chunks, scenario, latency_rtt_ms / 1000) as relay:
                 tx = subprocess.run([*sender, "send", "--host", relay.address[0], "--port", str(relay.address[1]),
                     "--identity", str(client[0]), "--peer", str(sender_pin), "--input", str(source),
@@ -310,12 +330,12 @@ def run_case(receiver, sender, keys, directory, label, scenario, *,
                 require(relay.counts["intentionally-dropped"] == 3, details + " fault schedule missed")
                 require(relay.counts["injected-invalid-tag"] == 1 and relay.counts["injected-exact-duplicate"] == 1,
                         details + " mutation schedule missed")
-                require(relay.data_order.index(1024) < relay.data_order.index(1023), details + " no epoch-boundary reorder")
+                require(relay.data_order.index(4096) < relay.data_order.index(4095), details + " no epoch-boundary reorder")
             if scenario in ("faults", "latency"):
                 # Forwarded ACKs may still be in the sender's socket queue. This
                 # estimate cannot measure the sender's positional window.
                 minimum = 2 if chunks >= 3 and (scenario == "faults" or latency_rtt_ms >= 40) else 1
-                require(minimum <= relay.max_flight <= 16, details + f" invalid flight estimate {relay.max_flight}")
+                require(minimum <= relay.max_flight <= 2048, details + f" invalid flight estimate {relay.max_flight}")
             return {"case": label, "scenario": scenario, "bytes": size, "sha256": digest,
                     **({"configured_rtt_ms": latency_rtt_ms, "operation_timeout_seconds": timeout}
                        if scenario == "latency" else {}),
@@ -333,7 +353,7 @@ def main():
     parser.add_argument("--json", type=Path)
     parser.add_argument("--case", choices=("faults", "latency", "wrong-service", "wrong-client-pin",
                         "wrong-server-pin", "publication-conflict", "receipt-loss", "first-data-loss"))
-    parser.add_argument("--latency-bytes", type=int, default=1100 * 64, help="lossless latency payload in bytes")
+    parser.add_argument("--latency-bytes", type=int, default=400 * 64, help="lossless latency payload in bytes")
     parser.add_argument("--latency-rtt-ms", type=float, default=100., help="round-trip relay delay in milliseconds")
     parser.add_argument("--latency-timeout", type=float, default=10., help="latency-case operation timeout in seconds (1 ns through 3600 seconds)")
     args = parser.parse_args()
@@ -347,7 +367,7 @@ def main():
     scenarios = [args.case] if args.case else ["faults", "latency", "wrong-service", "wrong-client-pin",
                  "wrong-server-pin", "publication-conflict", "receipt-loss", "first-data-loss"]
     results = []
-    with tempfile.TemporaryDirectory(prefix="qlp3-faults-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="qlp4-faults-") as tmp:
         directory = Path(tmp)
         keys = []
         for name, command in (("rust", rust), ("python", python), ("stranger", python)):
