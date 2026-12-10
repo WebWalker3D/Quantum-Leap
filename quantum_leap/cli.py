@@ -57,32 +57,32 @@ def fingerprint(public):
     _report_success(f"SHA-256 {hashlib.sha256(raw).hexdigest()}")
 
 
-def open_carrier(carrier, protocol, family=socket.AF_INET):
+def open_carrier(carrier, protocol, family=socket.AF_INET, *, suite=1):
     if carrier == "udp" and protocol is None:
         return carriers.udp(family)
     if carrier == "raw-ip":
-        return carriers.raw_ip(protocol, family)
+        return carriers.raw_ip(protocol, family, suite=suite)
     raise ValueError("expected udp without a protocol, or raw-ip with protocol 253 or 254")
 
 
-def demo(carrier="udp", protocol=None, service=crypto.DEFAULT_SERVICE, ipv6=False):
+def demo(carrier="udp", protocol=None, service=crypto.DEFAULT_SERVICE, ipv6=False, *, suite=1):
     crypto.service_id(t._ordinary_service(service))
     family = socket.AF_INET6 if ipv6 else socket.AF_INET
     client, server = MLDSA65PrivateKey.generate(), MLDSA65PrivateKey.generate()
     payload = os.urandom(4097)
     received = []
     with (
-        open_carrier(carrier, protocol, family) as rx,
-        open_carrier(carrier, protocol, family) as tx,
+        open_carrier(carrier, protocol, family, suite=suite) as rx,
+        open_carrier(carrier, protocol, family, suite=suite) as tx,
         ThreadPoolExecutor(max_workers=1) as pool,
     ):
         rx.bind(("::1" if ipv6 else "127.0.0.1", 0))
         if carrier == "raw-ip":
             tx.bind(("::1" if ipv6 else "127.0.0.2", 0))
         listening = pool.submit(t.receive, rx, server, client.public_key(), received.append, 5,
-                                service=service)
+                                service=service, suite=suite)
         digest = t.send(tx, rx.getsockname(), client, server.public_key(), payload, 5,
-                        service=service)
+                        service=service, suite=suite)
         other = listening.result()
     if received != [payload] or other != digest or digest != hashlib.sha256(payload).digest():
         raise RuntimeError("loopback verification failed")
@@ -145,7 +145,7 @@ def _transfer(args, key, peer, port):
         preflight_output(args.output)
         if os.path.lexists(args.output):
             raise FileExistsError(f"output exists: {args.output}")
-    sock = open_carrier(args.carrier, args.ip_protocol, family)
+    sock = open_carrier(args.carrier, args.ip_protocol, family, suite=args.suite)
     try:
         if sending:
             if args.local_ip is not None:
@@ -153,12 +153,12 @@ def _transfer(args, key, peer, port):
             if object_mode:
                 receipt = objects.send_object_with_receipt(
                     sock, (host, port), key, peer, payload, args.timeout, basis=basis,
-                    operation_id=args.operation_id, literal_only=args.literal)
+                    operation_id=args.operation_id, literal_only=args.literal, suite=args.suite)
                 digest = receipt.digest
                 details = receipt.operation_id, len(payload), receipt.encoded_size
             else:
                 digest = t.send(sock, (host, port), key, peer, payload, args.timeout,
-                                service=args.service)
+                                service=args.service, suite=args.suite)
         else:
             sock.bind((host, port))
             display_host = f"[{host}]" if family == socket.AF_INET6 else host
@@ -172,10 +172,10 @@ def _transfer(args, key, peer, port):
                     _publish_received(args.output, obj.data)
                     details = obj.operation_id, len(obj.data), obj.encoded_size
                 digest = objects.receive_object(sock, key, peer, publish, args.timeout,
-                                                basis=basis, credit=args.credit)
+                                                basis=basis, credit=args.credit, suite=args.suite)
             else:
                 digest = t.receive(sock, key, peer, lambda data: _publish_received(args.output, data),
-                                   args.timeout, service=args.service, credit=args.credit)
+                                   args.timeout, service=args.service, credit=args.credit, suite=args.suite)
     finally:
         # Closing can change neither a verified receipt nor the original transfer error.
         try:
@@ -228,11 +228,11 @@ def _large_transfer(args, key, peer, port):
                 args.input, key, peer, timeout=args.timeout, basis=args.basis,
                 operation_id=args.operation_id, literal_only=args.literal,
                 transfer_timeout=args.transfer_timeout)) as prepared:
-            with _transfer_resource(open_carrier(args.carrier, args.ip_protocol, family)) as sock:
+            with _transfer_resource(open_carrier(args.carrier, args.ip_protocol, family, suite=args.suite)) as sock:
                 if args.local_ip is not None:
                     sock.bind((args.local_ip, 0))
                 serve = module.serve_source_on if reader_mode else module.send_file_on
-                receipt = serve(sock, (host, port), key, peer, prepared)
+                receipt = serve(sock, (host, port), key, peer, prepared, suite=args.suite)
         if reader_mode and isinstance(receipt, module.PartialOutcome):
             _report_success(f"Verified reader closed. Operation ID {receipt.operation_id.hex()}. "
                             f"Logical bytes {receipt.size}. Profile QLF7. Publication none.")
@@ -243,7 +243,7 @@ def _large_transfer(args, key, peer, port):
                 args.output, args.state_dir, key, peer, basis=args.basis,
                 maximum=args.max_file_size, timeout=args.timeout,
                 transfer_timeout=args.transfer_timeout)) as store:
-            with _transfer_resource(open_carrier(args.carrier, args.ip_protocol, family)) as sock:
+            with _transfer_resource(open_carrier(args.carrier, args.ip_protocol, family, suite=args.suite)) as sock:
                 sock.bind((host, port))
                 display_host = f"[{host}]" if family == socket.AF_INET6 else host
                 version = "IPv6" if family == socket.AF_INET6 else "IPv4"
@@ -251,10 +251,10 @@ def _large_transfer(args, key, peer, port):
                             else f"{host} (raw {version} protocol {args.ip_protocol})")
                 _write_output(f"Listening on {endpoint}\n", sys.stdout, readiness=True)
                 if args.protocol in ("6", "7"):
-                    receipt = module.receive_file_on(sock, key, peer, store)
+                    receipt = module.receive_file_on(sock, key, peer, store, suite=args.suite)
                 else:
                     receipt = ft.receive_file_on(sock, key, peer, store, args.timeout,
-                                                credit=args.credit)
+                                                credit=args.credit, suite=args.suite)
         status = "Accepted file"
     _report_success(f"{status}. Operation ID {receipt.operation_id.hex()}. "
                     f"Logical bytes {receipt.size}. Durable bytes {receipt.size}. "
@@ -285,13 +285,13 @@ def _read_range(args, key, peer, port):
     with _transfer_resource(file_v7.Store(
             args.output, args.state_dir, key, peer, maximum=args.max_file_size,
             timeout=args.timeout, transfer_timeout=args.transfer_timeout)) as store:
-        with _transfer_resource(open_carrier(args.carrier, args.ip_protocol, family)) as sock:
+        with _transfer_resource(open_carrier(args.carrier, args.ip_protocol, family, suite=args.suite)) as sock:
             sock.bind((args.bind, port))
             host = f"[{args.bind}]" if family == socket.AF_INET6 else args.bind
             endpoint = (f"{host}:{sock.getsockname()[1]}" if args.carrier == "udp"
                         else f"{host} (raw protocol {args.ip_protocol})")
             _write_output(f"Listening on {endpoint}\n", sys.stdout, readiness=True)
-            with file_v7.VerifiedReader(sock, key, peer, store, args.timeout) as reader:
+            with file_v7.VerifiedReader(sock, key, peer, store, args.timeout, suite=args.suite) as reader:
                 data = reader.read_at(args.offset, args.length)
                 if args.complete:
                     reader.complete()
@@ -321,6 +321,8 @@ def _operation_id(value):
 
 
 def add_carrier_options(command):
+    command.add_argument("--suite", type=int, choices=(1, 2), default=1,
+                         help="pinned cryptographic suite: 1 ML-KEM, 2 X25519+ML-KEM (no fallback)")
     command.add_argument("--carrier", choices=("udp", "raw-ip"), default="udp",
                          help="IP carrier (default udp)")
     command.add_argument("--ip-protocol", type=_unsigned_decimal, choices=carriers.RAW_IP_PROTOCOLS,
@@ -454,7 +456,7 @@ def main(argv=None):
         elif args.command == "fingerprint":
             fingerprint(args.public)
         elif args.command == "demo":
-            demo(args.carrier, args.ip_protocol, args.service, args.ipv6)
+            demo(args.carrier, args.ip_protocol, args.service, args.ipv6, suite=args.suite)
         else:
             key = MLDSA65PrivateKey.from_seed_bytes(read_regular(args.identity, 32, secret=True))
             peer = MLDSA65PublicKey.from_public_bytes(read_pin(args.peer))

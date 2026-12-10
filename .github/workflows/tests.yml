@@ -57,6 +57,7 @@ jobs:
         run: |
           python -c "import sys, cryptography; from cryptography.hazmat.backends.openssl.backend import backend; print(sys.version); print('cryptography', cryptography.__version__); print(backend.openssl_version_text())"
           python tools/check_vectors.py
+          python tools/check_hybrid_vectors.py
           python tools/check_file_vectors.py
           python tools/check_file7_vectors.py
       - name: Verify sdist-built wheel outside the source tree
@@ -72,6 +73,7 @@ jobs:
           PY
       - name: Preserve optimized security assertions
         run: |
+          python -O -m unittest discover -s tests -p 'test_hybrid*.py' -v
           python -O -m unittest discover -s tests -p test_transport.py -v
           python -O -m unittest discover -s tests -p 'test_file*.py' -v
           python -O -m unittest discover -s tests -p 'test_session*.py' -v
@@ -113,12 +115,31 @@ jobs:
       - name: Verify independent fixed transcript and epoch vectors
         run: |
           python tools/check_vectors.py
+          python tools/check_hybrid_vectors.py
           python tools/check_file_vectors.py
           python tools/check_file7_vectors.py
       - name: Verify Rust UDP loopback
         run: |
           ./target/debug/quantum-leap demo
           ./target/debug/quantum-leap demo --ipv6
+      - name: Verify hybrid suites, cross-language lanes and no-downgrade policy
+        run: |
+          ./target/debug/quantum-leap demo --suite 2
+          ./target/debug/quantum-leap demo --suite 2 --ipv6
+          python -O -m unittest discover -s tests -p 'test_hybrid*.py' -v
+          python -m unittest discover -s tests -p test_ql_hybrid.py -v
+          python tools/hybrid_no_downgrade.py
+          python tools/session_interop.py --suite 2
+          python tools/session_interop.py --suite 2 --ipv6 --faults --timeout 90
+          python tools/file_v7_interop.py --suite 2 --size 262161 --resume --ipv6 --drop-every 17 --delay-ms 5
+      - name: Verify hybrid native IPv4 and IPv6 carriers
+        run: |
+          for protocol in 253 254; do
+            sudo "$(command -v python)" tools/session_interop.py --suite 2 --ip-protocol "$protocol" --mode direct
+            sudo "$(command -v python)" tools/session_interop.py --suite 2 --ip-protocol "$protocol" --ipv6 --mode direct
+          done
+          sudo "$(command -v python)" tools/file_v7_interop.py --suite 2 --ip-protocol 253 --size 262161 --resume
+          sudo "$(command -v python)" tools/file_v7_interop.py --suite 2 --ip-protocol 254 --ipv6 --size 262161 --resume
       - name: Verify V6 sessions, Shard communication and cross-language faults
         run: |
           ./target/debug/quantum-leap session demo
@@ -259,6 +280,8 @@ jobs:
           ./target/release/quantum-leap --version
           ./target/release/quantum-leap demo
           ./target/release/quantum-leap demo --ipv6
+          ./target/release/quantum-leap demo --suite 2
+          ./target/release/quantum-leap demo --suite 2 --ipv6
       - name: Build and verify distributable Python packages
         run: |
           python -m pip install . "cryptography==51.0.1" "setuptools==84.2.1" "wheel==0.48.0"

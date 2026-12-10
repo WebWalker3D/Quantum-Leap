@@ -534,10 +534,12 @@ def _ready(ready, expected_profile=None):
 
 def run_transfer(direction, local_path, ready, identity, peer, host, *, source=None,
                  timeout=600, transfer_timeout=None, state_dir=None, progress=None, cancel=None,
-                 expected_profile=None, metrics=None):
+                 expected_profile=None, metrics=None, suite=1):
     """Run only the selected file profile after authenticated control readiness."""
     if direction not in ("push", "pull"):
         raise ValueError("copy direction must be push or pull")
+    if type(suite) is not int or suite not in (1, 2):
+        raise ValueError("invalid cryptographic suite")
     timeout = _seconds(timeout, "timeout")
     if transfer_timeout is not None:
         transfer_timeout = _seconds(transfer_timeout, "transfer timeout")
@@ -581,8 +583,8 @@ def run_transfer(direction, local_path, ready, identity, peer, host, *, source=N
         gate = _JobSocket(sock, host, peer=addr, cancel=cancel)
         extra = {"metrics": metrics} if profile in ("qlf6", "qlf7") else {}
         if direction == "push":
-            return module.send_file_on(gate, addr, identity, peer, source, progress=progress, **extra)
-        return module.receive_file_on(gate, identity, peer, store, progress=progress, **extra)
+            return module.send_file_on(gate, addr, identity, peer, source, progress=progress, suite=suite, **extra)
+        return module.receive_file_on(gate, identity, peer, store, progress=progress, suite=suite, **extra)
 
 
 def receipt_details(receipt):
@@ -610,7 +612,9 @@ class ServerJob:
 
     def __init__(self, *, root, peer_alias, identity_seed, peer_pin, bind_host, peer_ip,
                  request, allow_write, maximum, timeout, data_port=0, transfer_timeout=None,
-                 protected_home=None):
+                 protected_home=None, suite=1):
+        if type(suite) is not int or suite not in (1, 2):
+            raise ValueError("invalid cryptographic suite")
         if type(request) is not dict or set(request) - {
                 "direction", "path", "manifest", "literal", "timeout", "transfer_timeout", "profile"}:
             raise ValueError("invalid copy request fields")
@@ -652,7 +656,7 @@ class ServerJob:
         bind_host = carriers.ip_address(bind_host, family, wildcard=True)
         self._arguments = (root, peer_alias, identity_seed, peer_pin, bind_host, peer_ip,
                            direction, path, literal, manifest, maximum, timeout, data_port, transfer_timeout,
-                           protected_home, profile)
+                           protected_home, profile, suite)
         self.token = secrets.token_hex(32)
         self._events = queue.Queue(maxsize=2)
         self._cancel = threading.Event()
@@ -660,7 +664,7 @@ class ServerJob:
         self._lock = threading.Lock()
         self._thread = None
         self._status = {"state": "preparing", "direction": direction, "path": path,
-                        "profile": profile,
+                        "profile": profile, "configured_suite": suite,
                         "token": self.token, "offset": 0,
                         "size": manifest.size if manifest is not None else None}
 
@@ -699,7 +703,7 @@ class ServerJob:
 
     def _run(self):
         (root, alias, seed, pin, bind_host, peer_ip, direction, path, literal,
-         manifest, maximum, timeout, port, overall, protected_home, profile) = self._arguments
+         manifest, maximum, timeout, port, overall, protected_home, profile, suite) = self._arguments
         ready_sent = False
         try:
             _cancelled(self._cancel.is_set)
@@ -745,9 +749,9 @@ class ServerJob:
                 extra = ({"metrics": lambda values: self._update(**copy_metrics(values))}
                          if profile in ("qlf6", "qlf7") else {})
                 if direction == "push":
-                    receipt = module.receive_file_on(gate, key, peer, owner, progress=progress, **extra)
+                    receipt = module.receive_file_on(gate, key, peer, owner, progress=progress, suite=suite, **extra)
                 else:
-                    receipt = module.send_file_on(gate, address, key, peer, owner, progress=progress, **extra)
+                    receipt = module.send_file_on(gate, address, key, peer, owner, progress=progress, suite=suite, **extra)
                 result = {"type": "result", "ok": True, "token": self.token,
                           "receipt": _receipt_json(receipt), "outcome": "committed", "offset": receipt.size}
                 self._update(state="complete", offset=receipt.size, **receipt_details(receipt))

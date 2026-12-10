@@ -84,7 +84,8 @@ def main():
                          "docs/QLHTTP_DRAFT.md", "docs/ECOSYSTEM_ROADMAP.md", "docs/FILE_V6.md",
                          "tools/file_v6_interop.py", "tests/transfer_policy_vectors.tsv",
                          "docs/vectors/file6.txt", "docs/FILE_V7.md", "docs/vectors/file7.txt",
-                         "tools/check_file7_vectors.py", "tools/file_v7_interop.py"):
+                         "tools/check_file7_vectors.py", "tools/file_v7_interop.py",
+                         "tools/check_hybrid_vectors.py", "docs/vectors/qlp5_suite2.txt"):
             if not (distribution / required).is_file():
                 raise RuntimeError(f"sdist omitted required verification artifact: {required}")
         build_wheel = "import setuptools.build_meta as b,sys; b.build_wheel(sys.argv[1])"
@@ -119,11 +120,13 @@ def main():
                 raise RuntimeError(f"installed operator entry point version mismatch: {value}")
         run([sys.executable, str(distribution / "tools" / "check_vectors.py")], cwd=outside, env=env)
         run([sys.executable, "-O", str(distribution / "tools" / "check_vectors.py")], cwd=outside, env=env)
+        run([sys.executable, "-O", str(distribution / "tools" / "check_hybrid_vectors.py")], cwd=outside, env=env)
         run([sys.executable, "-O", str(distribution / "tools" / "check_file_vectors.py")], cwd=outside, env=env)
         run([sys.executable, "-O", str(distribution / "tools" / "check_file7_vectors.py")], cwd=outside, env=env)
         run([sys.executable, "-m", "unittest", "discover", "-s", str(distribution / "tests"), "-v"],
             cwd=outside, env=env)
         run([str(installed / "bin" / "quantum-leap"), "demo"], cwd=outside, env=env, timeout=20)
+        run([str(installed / "bin" / "quantum-leap"), "demo", "--suite", "2"], cwd=outside, env=env, timeout=20)
         run([str(installed / "bin" / "quantum-leap"), "session", "demo"], cwd=outside, env=env, timeout=30)
         result = {"version": expected_version, "setuptools": importlib.metadata.version("setuptools"),
                   "wheel_builder": importlib.metadata.version("wheel"), "artifacts": [],

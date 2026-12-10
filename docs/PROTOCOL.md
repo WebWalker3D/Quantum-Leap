@@ -1,8 +1,9 @@
 # Quantum Leap protocol specifications
 
-The current software release is **6.2.1**. Software versions and protocol-layer
+The current software release is **6.2.2**. Software versions and protocol-layer
 identifiers are independent: SRP/4 file delivery uses QLF7 over QLS6 sessions,
-whose authenticated establishment and record envelope remain QLP5/suite 1.
+whose authenticated establishment and record envelope use a locally pinned
+QLP5 suite: suite 1 (ML-KEM-768) or suite 2 (X25519 + ML-KEM-768).
 The package's earlier 0.6.0-to-6.1.0 numbering change did not rename the wire
 protocols. See [the changelog](../CHANGELOG.md) for release history.
 
@@ -13,12 +14,13 @@ protocols. See [the changelog](../CHANGELOG.md) for release history.
 | [QSH6](SHARD_V6.md) | Implemented content representation; used by QLF6 and explicitly selected communication modes |
 | [QLF7 / SRP/4](FILE_V7.md) | Preferred QLCP profile: receiver-selected verified blocks, sparse recovery, partial reads and final whole-file sealing |
 | [QLF6 / SRP/3](FILE_V6.md) | Preserved verified-window file-transfer profile |
-| [QLH1](QLHTTP_DRAFT.md) | Separate HTTP-like application draft; not an HTTP runtime in Quantum Leap 6.2.1 |
-| [Hybrid suite proposal](HYBRID_HANDSHAKE_DRAFT.md) | Proposed X25519 + ML-KEM-768 handshake; not implemented or negotiated by current code |
+| [QLH1](QLHTTP_DRAFT.md) | Separate HTTP-like application draft; no HTTP runtime in this release |
+| [QLP5/version 5/suite 2](HYBRID_HANDSHAKE_DRAFT.md) | Implemented X25519 + ML-KEM-768 handshake, suite-bound records and QLS6 lanes |
 
-Both endpoints must select the same carrier. Current code fixes the handshake
-to suite 1 and rejects every other suite; the proposed hybrid suite is not
-selectable. QLCP selects a supported file profile inside an authenticated connection; that
+Both endpoints must select the same carrier and suite. Low-level commands retain
+suite 1 by default; select `--suite 2` at both endpoints for hybrid establishment.
+New `qltrust add` entries default to suite 2; existing host entries remain suite 1.
+QLCP selects a supported file profile inside an authenticated connection; that
 application capability selection cannot downgrade authentication or change the
 carrier. The low-level file commands retain QLF5 defaults for compatibility;
 select `--protocol 7` explicitly for SRP/4, as in the [current quickstart](../README.md).

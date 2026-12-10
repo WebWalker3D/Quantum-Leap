@@ -1,0 +1,115 @@
+{
+  "benchmark": "QLP5 cryptographic handshake cost",
+  "schema": 1,
+  "recorded_at_utc": "2026-12-10T22:34:13.306120+00:00",
+  "parameters": {
+    "samples_per_suite": 50,
+    "warmup_per_suite": 5,
+    "memory_samples_per_suite": 20,
+    "order": "alternating [1,2] and [2,1] pairs",
+    "percentile": "nearest-rank 95th percentile"
+  },
+  "platform": {
+    "system": "Linux",
+    "release": "6.18.64",
+    "architecture": "x86_64",
+    "python": "3.12.16",
+    "cryptography": "51.0.1",
+    "openssl": "OpenSSL 4.1.1 1 Dec 2026"
+  },
+  "source": {
+    "base_commit": "49fea78ddf10cacb180b96660031425ada6c75dd",
+    "working_tree_modified": true,
+    "sha256": {
+      "quantum_leap/crypto.py": "a2aa8fdc0b261eaf4695109b14d6a8add07856d9d472724c4da620f16e4cd2dc",
+      "quantum_leap/wire.py": "6b9f30fff7c2a5ca7b611c8194a25c58962b8528da0cbe872abaa7f3496b29b7",
+      "tools/benchmark_hybrid.py": "19ec7217fb6504537edfb950089407a119cd5365d42ca046ebdae5cdaa8e70f3"
+    }
+  },
+  "scope": {
+    "full_handshake": "ClientOffer, PendingAuth, server proof verification, client AUTH, server client proof verification, ESTABLISHED confirmation",
+    "server_admission": "PendingAuth construction after admission token; includes canonical-key check, encapsulation, optional X25519, server signing and Finished",
+    "excluded": [
+      "long-term identity generation",
+      "return-path cookie exchange",
+      "network I/O",
+      "fragment scheduling and retransmissions",
+      "QLS6 OPEN/READY",
+      "application transfer"
+    ],
+    "limitations": [
+      "Local development-container measurements are not WAN or end-to-end performance claims",
+      "Wall time is affected by shared host load and scheduler activity",
+      "tracemalloc measures Python allocations only and excludes native OpenSSL allocations",
+      "Timing distributions do not establish constant-time or side-channel safety"
+    ]
+  },
+  "results": [
+    {
+      "suite": 1,
+      "name": "ML-KEM-768",
+      "full_handshake_cpu_ms": {
+        "median": 1.106445,
+        "p95": 1.691927,
+        "minimum": 0.785944,
+        "maximum": 1.847638
+      },
+      "full_handshake_wall_ms": {
+        "median": 1.123695,
+        "p95": 1.693014,
+        "minimum": 0.786519,
+        "maximum": 1.848754
+      },
+      "server_admission_construction_cpu_ms": {
+        "median": 0.393458,
+        "p95": 0.901316,
+        "minimum": 0.252364,
+        "maximum": 1.193348
+      },
+      "flight_sizes": {
+        "client_init": 1289,
+        "server_hello": 4477,
+        "auth": 3373
+      },
+      "python_allocations": {
+        "samples": 20,
+        "retained_bytes": 136,
+        "peak_bytes": 26036,
+        "includes_native_allocations": false
+      }
+    },
+    {
+      "suite": 2,
+      "name": "ML-KEM-768 + X25519",
+      "full_handshake_cpu_ms": {
+        "median": 1.211756,
+        "p95": 1.806928,
+        "minimum": 0.925873,
+        "maximum": 1.947386
+      },
+      "full_handshake_wall_ms": {
+        "median": 1.212632,
+        "p95": 1.807723,
+        "minimum": 0.926535,
+        "maximum": 1.94842
+      },
+      "server_admission_construction_cpu_ms": {
+        "median": 0.422256,
+        "p95": 0.894085,
+        "minimum": 0.329589,
+        "maximum": 1.211285
+      },
+      "flight_sizes": {
+        "client_init": 1321,
+        "server_hello": 4509,
+        "auth": 3373
+      },
+      "python_allocations": {
+        "samples": 20,
+        "retained_bytes": 72,
+        "peak_bytes": 26139,
+        "includes_native_allocations": false
+      }
+    }
+  ]
+}

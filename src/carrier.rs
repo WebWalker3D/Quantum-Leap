@@ -29,6 +29,14 @@ fn usable(ip: Ipv4Addr) -> bool {
 }
 
 pub fn decode_ipv4(packet: &[u8], protocol: u8) -> io::Result<(SocketAddrV4, &[u8])> {
+    decode_ipv4_for_suite(packet, protocol, wire::Suite::Legacy)
+}
+
+fn decode_ipv4_for_suite(
+    packet: &[u8],
+    protocol: u8,
+    suite: wire::Suite,
+) -> io::Result<(SocketAddrV4, &[u8])> {
     if packet.len() < 20 || packet[0] >> 4 != 4 {
         return Err(invalid("invalid IPv4 header"));
     }
@@ -44,7 +52,7 @@ pub fn decode_ipv4(packet: &[u8], protocol: u8) -> io::Result<(SocketAddrV4, &[u
         return Err(invalid("invalid IPv4 length, protocol or fragmentation"));
     }
     let body = &packet[header..];
-    wire::parse(body)?;
+    wire::parse_for_suite(body, suite)?;
     let ip = Ipv4Addr::new(packet[12], packet[13], packet[14], packet[15]);
     if !usable(ip) {
         return Err(invalid("unusable IPv4 source"));
@@ -53,6 +61,9 @@ pub fn decode_ipv4(packet: &[u8], protocol: u8) -> io::Result<(SocketAddrV4, &[u
 }
 
 pub(crate) trait DatagramIo {
+    fn suite(&self) -> wire::Suite {
+        wire::Suite::Legacy
+    }
     fn send(&self, addr: SocketAddr, data: &[u8], end: Instant) -> io::Result<()>;
     fn read(&self, end: Instant) -> io::Result<(SocketAddr, Vec<u8>)>;
     fn poll_read(&self, _hard_end: Instant) -> io::Result<Option<(SocketAddr, Vec<u8>)>> {
@@ -106,29 +117,40 @@ fn usable_address(addr: SocketAddr, allow_unspecified: bool) -> bool {
         && usable_ip(addr.ip(), allow_unspecified)
 }
 
+#[cfg(test)]
 fn decode_datagram(
     data: &[u8],
     addr: SocketAddr,
     ipv6: bool,
     protocol: Option<u8>,
 ) -> Option<(SocketAddr, Vec<u8>)> {
+    decode_datagram_for_suite(data, addr, ipv6, protocol, wire::Suite::Legacy)
+}
+fn decode_datagram_for_suite(
+    data: &[u8],
+    addr: SocketAddr,
+    ipv6: bool,
+    protocol: Option<u8>,
+    suite: wire::Suite,
+) -> Option<(SocketAddr, Vec<u8>)> {
     if addr.is_ipv6() != ipv6 {
         return None;
     }
     if let (false, Some(p)) = (ipv6, protocol) {
-        return decode_ipv4(data, p)
+        return decode_ipv4_for_suite(data, p, suite)
             .ok()
             .map(|(source, payload)| (source.into(), payload.to_vec()));
     }
     if !usable_address(addr, false) || (addr.port() == 0) != protocol.is_some() {
         return None;
     }
-    wire::parse(data).ok()?;
+    wire::parse_for_suite(data, suite).ok()?;
     Some((addr, data.to_vec()))
 }
 
 pub struct Carrier {
     socket: UdpSocket,
+    suite: wire::Suite,
     protocol: Option<u8>,
     ipv6: bool,
 }
@@ -156,6 +178,15 @@ pub fn deadline(seconds: f64) -> io::Result<Instant> {
 
 impl Carrier {
     pub fn bind(address: impl Into<SocketAddr>, protocol: Option<u8>) -> io::Result<Self> {
+        Self::bind_with_suite(address, protocol, wire::Suite::Legacy)
+    }
+
+    /// Bind one complete suite before network use. No network packet can change it.
+    pub fn bind_with_suite(
+        address: impl Into<SocketAddr>,
+        protocol: Option<u8>,
+        suite: wire::Suite,
+    ) -> io::Result<Self> {
         let address = address.into();
         if !usable_address(address, true) {
             return Err(invalid("unusable local IP address"));
@@ -201,9 +232,14 @@ impl Carrier {
         socket.bind(&address.into())?;
         Ok(Self {
             socket: socket.into(),
+            suite,
             protocol,
             ipv6,
         })
+    }
+
+    pub fn suite(&self) -> wire::Suite {
+        self.suite
     }
 
     pub(crate) fn id(&self) -> u8 {
@@ -250,12 +286,21 @@ impl Carrier {
                 Ok(None)
             }
             Err(e) => Err(e),
-            Ok((n, addr)) => Ok(decode_datagram(&buf[..n], addr, self.ipv6, self.protocol)),
+            Ok((n, addr)) => Ok(decode_datagram_for_suite(
+                &buf[..n],
+                addr,
+                self.ipv6,
+                self.protocol,
+                self.suite,
+            )),
         }
     }
 }
 
 impl DatagramIo for Carrier {
+    fn suite(&self) -> wire::Suite {
+        self.suite
+    }
     fn send(&self, addr: SocketAddr, data: &[u8], end: Instant) -> io::Result<()> {
         self.check_peer(addr)?;
         if data.len() > wire::MAX {
@@ -276,9 +321,10 @@ impl DatagramIo for Carrier {
         self.read_now(wake, false)
     }
     fn read_session(&self, wake: Instant) -> io::Result<(SocketAddr, Vec<u8>)> {
-        read_datagram_mode(
+        read_datagram_mode_for_suite(
             self.ipv6,
             self.protocol,
+            self.suite,
             wake,
             None,
             Instant::now,
@@ -290,11 +336,12 @@ impl DatagramIo for Carrier {
     }
 
     fn read_until(&self, wake: Instant, hard_end: Instant) -> io::Result<(SocketAddr, Vec<u8>)> {
-        read_datagram(
+        read_datagram_mode_for_suite(
             self.ipv6,
             self.protocol,
+            self.suite,
             wake,
-            hard_end,
+            Some(hard_end),
             Instant::now,
             |buf, wait| {
                 self.socket.set_read_timeout(Some(wait))?;
@@ -304,6 +351,7 @@ impl DatagramIo for Carrier {
     }
 }
 
+#[cfg(test)]
 fn read_datagram(
     ipv6: bool,
     protocol: Option<u8>,
@@ -314,9 +362,29 @@ fn read_datagram(
 ) -> io::Result<(SocketAddr, Vec<u8>)> {
     read_datagram_mode(ipv6, protocol, wake, Some(hard_end), clock, recv)
 }
+#[cfg(test)]
 fn read_datagram_mode(
     ipv6: bool,
     protocol: Option<u8>,
+    wake: Instant,
+    hard_end: Option<Instant>,
+    clock: impl Fn() -> Instant,
+    recv: impl FnMut(&mut [u8], Duration) -> io::Result<(usize, SocketAddr)>,
+) -> io::Result<(SocketAddr, Vec<u8>)> {
+    read_datagram_mode_for_suite(
+        ipv6,
+        protocol,
+        wire::Suite::Legacy,
+        wake,
+        hard_end,
+        clock,
+        recv,
+    )
+}
+fn read_datagram_mode_for_suite(
+    ipv6: bool,
+    protocol: Option<u8>,
+    suite: wire::Suite,
     wake: Instant,
     hard_end: Option<Instant>,
     clock: impl Fn() -> Instant,
@@ -335,7 +403,7 @@ fn read_datagram_mode(
         if let Some(hard_end) = hard_end {
             remaining_at(hard_end, clock())?;
         }
-        if let Some(packet) = decode_datagram(&buf[..n], addr, ipv6, protocol) {
+        if let Some(packet) = decode_datagram_for_suite(&buf[..n], addr, ipv6, protocol, suite) {
             return Ok(packet);
         }
     }

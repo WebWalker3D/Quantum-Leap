@@ -18,7 +18,7 @@
 
 use crate::{
     invalid, random,
-    wire::{self, Sid},
+    wire::{self, Sid, Suite},
 };
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
@@ -34,6 +34,7 @@ use ml_kem::{
 use sha2::{Digest, Sha256, Sha384};
 use std::io;
 use subtle::ConstantTimeEq;
+use x25519_dalek::{PublicKey as XPublic, StaticSecret as XSecret};
 use zeroize::Zeroizing;
 
 pub type Identity = ml_dsa::SigningKey<MlDsa65>;
@@ -123,17 +124,21 @@ fn verify(peer: &Pin, msg: &[u8], signature: &[u8]) -> io::Result<()> {
         .map_err(|_| invalid("incorrect ML-DSA signature"))
 }
 
+#[cfg(test)]
 fn transcript(sid: &Sid, hello: &[u8], server_core: &[u8]) -> Finished {
+    transcript_for_suite(sid, hello, server_core, Suite::Legacy)
+}
+
+fn transcript_for_suite(sid: &Sid, hello: &[u8], server_core: &[u8], suite: Suite) -> Finished {
     digest(&[
-        &wire::header(wire::INIT, sid),
+        &wire::header_for_suite(wire::INIT, sid, suite),
         hello,
-        &wire::header(wire::SERVER, sid),
+        &wire::header_for_suite(wire::SERVER, sid, suite),
         server_core,
     ])
 }
 
 type Root = Zeroizing<[u8; 48]>;
-const AUTH_SIGN: &[u8] = b"QLP5/client signature\0";
 
 /// Check that the configured peer pin belongs to a different identity.
 pub fn distinct(me: &Identity, peer: &Pin) -> io::Result<()> {
@@ -145,29 +150,41 @@ pub fn distinct(me: &Identity, peer: &Pin) -> io::Result<()> {
 
 struct Handshake {
     sid: Sid,
-    secret: Zeroizing<[u8; 32]>,
+    secret: Zeroizing<Vec<u8>>,
+    suite: Suite,
     th: Finished,
     sf: Finished,
 }
 
 impl Handshake {
+    #[cfg(test)]
     fn new(sid: Sid, secret: &[u8], t0: &Finished, sig: &[u8]) -> Self {
+        Self::new_for_suite(sid, secret, t0, sig, Suite::Legacy)
+    }
+    fn new_for_suite(sid: Sid, secret: &[u8], t0: &Finished, sig: &[u8], suite: Suite) -> Self {
+        assert_eq!(secret.len(), if suite == Suite::Hybrid { 64 } else { 32 });
         let th = digest(&[t0, sig]);
         let sf = mac(
-            derive::<48>(secret, &th, b"QLP5/server finished").as_ref(),
-            &[b"QLP5/SF\0", &th],
+            derive::<48>(secret, &th, &suite.domain(b"server finished")).as_ref(),
+            &[&suite.domain(b"SF\0"), &th],
         );
         Self {
             sid,
-            secret: Zeroizing::new(secret.try_into().expect("ML-KEM shared secret length")),
+            secret: Zeroizing::new(secret.to_vec()),
+            suite,
             th,
             sf,
         }
     }
     fn client_finished(&self, sig: &[u8]) -> Finished {
         mac(
-            derive::<48>(self.secret.as_ref(), &self.th, b"QLP5/client finished").as_ref(),
-            &[b"QLP5/CF\0", &self.th, sig],
+            derive::<48>(
+                self.secret.as_ref(),
+                &self.th,
+                &self.suite.domain(b"client finished"),
+            )
+            .as_ref(),
+            &[&self.suite.domain(b"CF\0"), &self.th, sig],
         )
     }
     fn auth_key(&self) -> Aes256Gcm {
@@ -175,48 +192,79 @@ impl Handshake {
             derive::<32>(
                 self.secret.as_ref(),
                 &self.th,
-                b"QLP5/client authentication",
+                &self.suite.domain(b"client authentication"),
             )
             .as_ref(),
         )
         .expect("AES key length")
     }
     fn auth_aad(&self) -> Vec<u8> {
-        wire::packet(wire::AUTH, &self.sid, &self.th)
+        wire::packet_for_suite(wire::AUTH, &self.sid, &self.th, self.suite)
     }
     fn records(self, auth: &[u8], server: bool) -> Records {
         let final_hash = digest(&[&self.th, &self.sf, auth]);
         let c = derive(
             self.secret.as_ref(),
             &final_hash,
-            b"QLP5/client traffic secret",
+            &self.suite.domain(b"client traffic secret"),
         );
         let s = derive(
             self.secret.as_ref(),
             &final_hash,
-            b"QLP5/server traffic secret",
+            &self.suite.domain(b"server traffic secret"),
         );
         let (tx, rx) = if server { (s, c) } else { (c, s) };
-        Records::new(self.sid, tx, rx)
+        Records::new_for_suite(self.sid, tx, rx, self.suite)
     }
 }
 
+#[cfg(test)]
 fn server_signed(t0: &Finished, server: &[u8]) -> Vec<u8> {
+    server_signed_for_suite(t0, server, Suite::Legacy)
+}
+fn server_signed_for_suite(t0: &Finished, server: &[u8], suite: Suite) -> Vec<u8> {
     [
-        b"QLP5/server signature\0".as_slice(),
+        suite.domain(b"server signature\0").as_slice(),
         t0,
         &digest(&[server]),
     ]
     .concat()
 }
+#[cfg(test)]
 fn client_signed(th: &Finished, client: &[u8], server: &[u8]) -> Vec<u8> {
-    [AUTH_SIGN, th, &digest(&[client]), &digest(&[server])].concat()
+    client_signed_for_suite(th, client, server, Suite::Legacy)
+}
+fn client_signed_for_suite(th: &Finished, client: &[u8], server: &[u8], suite: Suite) -> Vec<u8> {
+    [
+        suite.domain(b"client signature\0").as_slice(),
+        th,
+        &digest(&[client]),
+        &digest(&[server]),
+    ]
+    .concat()
+}
+
+/// Bounded FIPS 203 canonical check; no provider expansion or allocation.
+pub(crate) fn check_kem_encoding(encoded: &[u8]) -> io::Result<()> {
+    if encoded.len() != 1184 {
+        return Err(invalid("ML-KEM public key length"));
+    }
+    for chunk in encoded[..1152].as_chunks::<3>().0 {
+        let a = u16::from(chunk[0]) | (u16::from(chunk[1] & 15) << 8);
+        let b = u16::from(chunk[1] >> 4) | (u16::from(chunk[2]) << 4);
+        if a >= 3329 || b >= 3329 {
+            return Err(invalid("noncanonical ML-KEM public key"));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) struct ClientOffer {
     hello: Vec<u8>,
     sid: Sid,
     ephemeral: Option<Ephemeral>,
+    x_secret: Option<XSecret>,
+    suite: Suite,
 }
 impl ClientOffer {
     pub(crate) fn hello(&self) -> &[u8] {
@@ -226,18 +274,28 @@ impl ClientOffer {
     pub(crate) fn new(sid: Sid, proof: &[u8; 40], carrier: u8) -> io::Result<Self> {
         Self::new_for_service(sid, proof, carrier, &service_id(DEFAULT_SERVICE)?)
     }
+    #[cfg(test)]
     pub(crate) fn new_for_service(
         sid: Sid,
         proof: &[u8; 40],
         carrier: u8,
         service_id: &[u8; 32],
     ) -> io::Result<Self> {
+        Self::new_for_suite(sid, proof, carrier, service_id, Suite::Legacy)
+    }
+    pub(crate) fn new_for_suite(
+        sid: Sid,
+        proof: &[u8; 40],
+        carrier: u8,
+        service_id: &[u8; 32],
+        suite: Suite,
+    ) -> io::Result<Self> {
         if !(1..=6).contains(&carrier) {
             return Err(invalid("invalid carrier"));
         }
         let dk = Ephemeral::try_generate().map_err(io::Error::other)?;
         let ek = dk.encapsulation_key();
-        let hello = [
+        let mut hello = [
             proof.as_slice(),
             &[carrier],
             service_id,
@@ -245,10 +303,19 @@ impl ClientOffer {
             &ek.to_bytes(),
         ]
         .concat();
+        let x_secret = if suite == Suite::Hybrid {
+            let key = XSecret::from(*Zeroizing::new(random::<32>()?));
+            hello.extend_from_slice(XPublic::from(&key).as_bytes());
+            Some(key)
+        } else {
+            None
+        };
         Ok(Self {
             hello,
             sid,
             ephemeral: Some(dk),
+            x_secret,
+            suite,
         })
     }
     pub(crate) fn authenticate(
@@ -261,25 +328,58 @@ impl ClientOffer {
             .ephemeral
             .as_ref()
             .ok_or_else(|| io::Error::other("client offer already consumed"))?;
-        if response.len() != wire::SERVER_SIZE {
+        if response.len() != self.suite.server_size() {
             return Err(invalid("invalid server flight length"));
         }
-        let (core, rest) = response.split_at(1120);
+        let (core, rest) = response.split_at(self.suite.server_core_size());
         let (sig, sf) = rest.split_at(3309);
-        let t0 = transcript(&self.sid, &self.hello, core);
+        let t0 = transcript_for_suite(&self.sid, &self.hello, core, self.suite);
         let server = peer.to_bytes();
-        verify(peer, &server_signed(&t0, &server), sig)?;
-        let ss =
-            Zeroizing::new(dk.decapsulate(core[32..].try_into().expect("KEM ciphertext length")));
-        let hs = Handshake::new(self.sid, &ss, &t0, sig);
+        verify(
+            peer,
+            &server_signed_for_suite(&t0, &server, self.suite),
+            sig,
+        )?;
+        let ss = Zeroizing::new(
+            dk.decapsulate(core[32..1120].try_into().expect("KEM ciphertext length")),
+        );
+        let mut combined = Zeroizing::new(ss.to_vec());
+        if let Some(key) = &self.x_secret {
+            let public = XPublic::from(
+                <[u8; 32]>::try_from(&core[1120..1152]).expect("X25519 public length"),
+            );
+            let shared = key.diffie_hellman(&public);
+            if !shared.was_contributory() {
+                // The authenticated peer supplied an unusable contribution. This
+                // attempt is burned, rather than waiting for another SERVER flight
+                // under the same ephemeral state. The operation may only start a
+                // fresh bounded attempt under its original suite policy.
+                drop(self.ephemeral.take());
+                drop(self.x_secret.take());
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "authenticated noncontributory X25519 share; handshake retired",
+                ));
+            }
+            combined.extend_from_slice(shared.as_bytes());
+        }
+        let hs = Handshake::new_for_suite(self.sid, &combined, &t0, sig, self.suite);
+        drop(combined);
+        drop(ss);
         if !equal(sf, &hs.sf) {
             return Err(invalid("invalid server Finished"));
         }
         // Consume before signing and encryption. Neither a local error nor a replay
         // may dispatch another encryption under this handshake's fixed nonce.
         drop(self.ephemeral.take());
+        drop(self.x_secret.take());
         let csig = me
-            .try_sign(&client_signed(&hs.th, &public_key(me), &server))
+            .try_sign(&client_signed_for_suite(
+                &hs.th,
+                &public_key(me),
+                &server,
+                self.suite,
+            ))
             .map_err(io::Error::other)?
             .encode();
         let plain = Zeroizing::new([csig.as_slice(), &hs.client_finished(&csig)].concat());
@@ -344,6 +444,7 @@ pub(crate) fn server_hello<'pin>(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn server_hello_for_service<'pin>(
     me: &Identity,
     peer: &'pin Pin,
@@ -353,7 +454,30 @@ pub(crate) fn server_hello_for_service<'pin>(
     hello: &[u8],
     service_id: &[u8; 32],
 ) -> io::Result<(Vec<u8>, PendingAuth<'pin>)> {
-    if hello.len() != wire::CLIENT_SIZE
+    server_hello_for_suite(
+        me,
+        peer,
+        sid,
+        proof,
+        carrier,
+        hello,
+        service_id,
+        Suite::Legacy,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn server_hello_for_suite<'pin>(
+    me: &Identity,
+    peer: &'pin Pin,
+    sid: Sid,
+    proof: &[u8; 40],
+    carrier: u8,
+    hello: &[u8],
+    service_id: &[u8; 32],
+    suite: Suite,
+) -> io::Result<(Vec<u8>, PendingAuth<'pin>)> {
+    if hello.len() != suite.client_size()
         || !equal(&hello[..40], proof)
         || !(1..=6).contains(&carrier)
         || hello[40] != carrier
@@ -361,24 +485,40 @@ pub(crate) fn server_hello_for_service<'pin>(
     {
         return Err(invalid("cookie, carrier or service mismatch"));
     }
-    let ek =
-        EncapsulationKey::<MlKem768>::new(hello[105..].try_into().expect("KEM public key length"))
-            .map_err(|_| invalid("invalid ML-KEM public key"))?;
+    check_kem_encoding(&hello[105..1289])?;
+    let ek = EncapsulationKey::<MlKem768>::new(
+        hello[105..1289].try_into().expect("KEM public key length"),
+    )
+    .map_err(|_| invalid("invalid ML-KEM public key"))?;
     // This is the provider's encapsulate_with_rng construction, using its
     // fallible OS randomness entry point so an unavailable RNG returns io::Error.
     let coins = Zeroizing::new(ml_kem::B32::try_generate().map_err(io::Error::other)?);
     let (ct, ss) = ek.encapsulate_deterministic(&coins);
     drop(coins);
     let secret = Zeroizing::new(ss);
+    let mut combined = Zeroizing::new(secret.to_vec());
     let mut response = [random::<32>()?.as_slice(), &ct].concat();
-    let t0 = transcript(&sid, hello, &response);
+    if suite == Suite::Hybrid {
+        let key = XSecret::from(*Zeroizing::new(random::<32>()?));
+        let public =
+            XPublic::from(<[u8; 32]>::try_from(&hello[1289..1321]).expect("X25519 public length"));
+        let shared = key.diffie_hellman(&public);
+        if !shared.was_contributory() {
+            return Err(invalid("noncontributory X25519 public share"));
+        }
+        combined.extend_from_slice(shared.as_bytes());
+        response.extend_from_slice(XPublic::from(&key).as_bytes());
+    }
+    let t0 = transcript_for_suite(&sid, hello, &response, suite);
     let server = public_key(me);
     let sig = me
-        .try_sign(&server_signed(&t0, &server))
+        .try_sign(&server_signed_for_suite(&t0, &server, suite))
         .map_err(io::Error::other)?
         .encode();
-    let hs = Handshake::new(sid, &secret, &t0, &sig);
-    let signed = client_signed(&hs.th, &peer.to_bytes(), &server);
+    let hs = Handshake::new_for_suite(sid, &combined, &t0, &sig, suite);
+    drop(combined);
+    drop(secret);
+    let signed = client_signed_for_suite(&hs.th, &peer.to_bytes(), &server, suite);
     response.extend_from_slice(&sig);
     response.extend_from_slice(&hs.sf);
     Ok((
@@ -429,6 +569,10 @@ impl PendingAuth<'_> {
             };
         };
         let mut sig = Zeroizing::new(plain);
+        if sig.len() != 3357 {
+            self.failures = AUTH_FAILURE_LIMIT;
+            return AuthCheck::Retire;
+        }
         let (signature, cf) = sig.split_at(3309);
         if !equal(cf, &self.hs.client_finished(signature)) {
             self.failures = AUTH_FAILURE_LIMIT;
@@ -450,15 +594,25 @@ impl PendingAuth<'_> {
 }
 
 struct Direction {
+    suite: Suite,
     epoch: u64,
     root: Root,
     material: Material,
 }
 
 impl Direction {
+    #[cfg(test)]
     fn new(root: Root, epoch: u64) -> Self {
-        let material = derive(root.as_ref(), &epoch.to_be_bytes(), b"QLP5/aead key and iv");
+        Self::new_for_suite(root, epoch, Suite::Legacy)
+    }
+    fn new_for_suite(root: Root, epoch: u64, suite: Suite) -> Self {
+        let material = derive(
+            root.as_ref(),
+            &epoch.to_be_bytes(),
+            &suite.domain(b"aead key and iv"),
+        );
         Self {
+            suite,
             epoch,
             root,
             material,
@@ -469,9 +623,9 @@ impl Direction {
         let root = derive(
             self.root.as_ref(),
             &epoch.to_be_bytes(),
-            b"QLP5/traffic update",
+            &self.suite.domain(b"traffic update"),
         );
-        Self::new(root, epoch)
+        Self::new_for_suite(root, epoch, self.suite)
     }
 }
 
@@ -487,6 +641,7 @@ fn cipher_nonce(material: &Material, number: u64) -> (Aes256Gcm, [u8; 12]) {
 
 pub(crate) struct Records {
     sid: Sid,
+    suite: Suite,
     tx: Direction,
     rx: Direction,
     candidate: Option<Direction>,
@@ -501,14 +656,30 @@ pub(crate) struct Records {
 }
 const FAILURES: u16 = 1024;
 impl Records {
+    #[cfg(any(test, feature = "fuzzing"))]
     fn new(sid: Sid, tx: Root, rx: Root) -> Self {
-        Self::with_profile(sid, tx, rx, EPOCH, REPLAY)
+        Self::new_for_suite(sid, tx, rx, Suite::Legacy)
     }
+    fn new_for_suite(sid: Sid, tx: Root, rx: Root, suite: Suite) -> Self {
+        Self::with_profile_suite(sid, tx, rx, EPOCH, REPLAY, suite)
+    }
+    #[cfg(test)]
     fn with_profile(sid: Sid, tx: Root, rx: Root, epoch_size: u64, replay: u64) -> Self {
+        Self::with_profile_suite(sid, tx, rx, epoch_size, replay, Suite::Legacy)
+    }
+    fn with_profile_suite(
+        sid: Sid,
+        tx: Root,
+        rx: Root,
+        epoch_size: u64,
+        replay: u64,
+        suite: Suite,
+    ) -> Self {
         Self {
             sid,
-            tx: Direction::new(tx, 0),
-            rx: Direction::new(rx, 0),
+            suite,
+            tx: Direction::new_for_suite(tx, 0, suite),
+            rx: Direction::new_for_suite(rx, 0, suite),
             candidate: None,
             previous: None,
             bitmap: vec![0; replay as usize / 64],
@@ -519,6 +690,9 @@ impl Records {
             failures: 0,
             send_closed: false,
         }
+    }
+    pub(crate) fn suite(&self) -> Suite {
+        self.suite
     }
     pub(crate) fn sid(&self) -> Sid {
         self.sid
@@ -585,21 +759,29 @@ impl Records {
         {
             return Err(invalid("invalid session exporter state"));
         }
-        let salt = digest(&[b"QLS6/session lanes\0", &self.sid, context]);
+        let tag = self.suite.tag();
+        let binding: &[u8] = if self.suite == Suite::Hybrid {
+            &tag
+        } else {
+            &[]
+        };
+        let salt = digest(&[b"QLS6/session lanes\0", binding, &self.sid, context]);
         let lane = |label: &[u8]| {
             let sid_hash = Sha256::new()
                 .chain_update(b"QLS6/lane sid\0")
+                .chain_update(binding)
                 .chain_update(self.sid)
                 .chain_update(context)
                 .chain_update(label)
                 .finalize();
             let sid = sid_hash[..16].try_into().expect("lane SID length");
-            Self::with_profile(
+            Self::with_profile_suite(
                 sid,
                 derive(self.tx.root.as_ref(), &salt, label),
                 derive(self.rx.root.as_ref(), &salt, label),
                 32768,
                 16384,
+                self.suite,
             )
         };
         Ok((lane(b"QLS6/data"), lane(b"QLS6/feedback")))
@@ -625,7 +807,8 @@ impl Records {
             self.tx = self.tx.next();
         }
         let (cipher, nonce) = cipher_nonce(&self.tx.material, n);
-        let mut packet = wire::packet(wire::RECORD, &self.sid, &n.to_be_bytes());
+        let mut packet =
+            wire::packet_for_suite(wire::RECORD, &self.sid, &n.to_be_bytes(), self.suite);
         self.next += 1;
         self.send_closed = true;
         let ct = encrypt(
@@ -653,7 +836,7 @@ impl Records {
         if self.failures >= FAILURES {
             return Err(io::Error::other("record authentication limit"));
         }
-        let Ok((kind, sid, body)) = wire::parse(packet) else {
+        let Ok((kind, sid, body)) = wire::parse_for_suite(packet, self.suite) else {
             return Ok(None);
         };
         if kind != wire::RECORD || sid != self.sid || body.len() < 24 {
@@ -1268,6 +1451,352 @@ mod tests {
             assert!(server.try_open(&far).unwrap().is_some());
             assert!(server.previous.is_none());
             assert!(server.try_open(&packets[1].0).unwrap().is_none());
+        }
+    }
+    #[test]
+    fn hybrid_handshake_records_single_auth_and_confirmation() {
+        let c = identity(&[51; 32]).unwrap();
+        let s = identity(&[52; 32]).unwrap();
+        let cp = c.verifying_key();
+        let sp = s.verifying_key();
+        let sid = [91; 16];
+        let cookie = [15; 40];
+        let service = service_id(DEFAULT_SERVICE).unwrap();
+        let mut offer =
+            ClientOffer::new_for_suite(sid, &cookie, 1, &service, Suite::Hybrid).unwrap();
+        assert_eq!(offer.hello.len(), 1321);
+        let (response, mut server) = server_hello_for_suite(
+            &s,
+            &cp,
+            sid,
+            &cookie,
+            1,
+            offer.hello(),
+            &service,
+            Suite::Hybrid,
+        )
+        .unwrap();
+        assert_eq!(response.len(), 4509);
+        let (auth, mut provisional) = offer.authenticate(&c, &sp, &response).unwrap();
+        assert_eq!(auth.len(), wire::AUTH_SIZE);
+        assert!(offer.ephemeral.is_none() && offer.x_secret.is_none());
+        assert!(offer.authenticate(&c, &sp, &response).is_err());
+        let AuthCheck::Proof(proof) = server.check(&auth) else {
+            panic!("valid hybrid AUTH rejected")
+        };
+        let (mut server, _) = server.activate(proof).unwrap();
+        let established = server.seal(&[crate::message::ESTABLISHED]).unwrap();
+        assert!(wire::parse(&established).is_err());
+        assert_eq!(
+            wire::parse_for_suite(&established, Suite::Hybrid)
+                .unwrap()
+                .0,
+            wire::RECORD
+        );
+        let mut client = provisional.confirm(&established).unwrap().unwrap();
+        assert!(provisional.confirm(&established).is_err());
+        for n in 0u64..4100 {
+            let packet = client.seal(&n.to_be_bytes()).unwrap();
+            assert_eq!(
+                server.try_open(&packet).unwrap(),
+                Some(n.to_be_bytes().to_vec())
+            );
+            assert!(server.try_open(&packet).unwrap().is_none());
+        }
+        let mut wrong = client.seal(b"cross suite").unwrap();
+        wrong[5] = 1;
+        let failures = server.failures;
+        assert!(server.try_open(&wrong).unwrap().is_none());
+        assert_eq!(server.failures, failures);
+    }
+
+    #[test]
+    fn hybrid_rejects_null_shares_malformed_keys_and_modified_contributions() {
+        let c = identity(&[61; 32]).unwrap();
+        let s = identity(&[62; 32]).unwrap();
+        let cp = c.verifying_key();
+        let sp = s.verifying_key();
+        let sid = [92; 16];
+        let cookie = [13; 40];
+        let service = service_id(DEFAULT_SERVICE).unwrap();
+        let mut offer =
+            ClientOffer::new_for_suite(sid, &cookie, 1, &service, Suite::Hybrid).unwrap();
+        let mut bad = offer.hello.clone();
+        bad[1289..].fill(0);
+        assert!(
+            server_hello_for_suite(&s, &cp, sid, &cookie, 1, &bad, &service, Suite::Hybrid)
+                .is_err()
+        );
+        bad = offer.hello.clone();
+        bad[105..108].fill(255);
+        assert!(check_kem_encoding(&bad[105..1289]).is_err());
+        assert!(
+            server_hello_for_suite(&s, &cp, sid, &cookie, 1, &bad, &service, Suite::Hybrid)
+                .is_err()
+        );
+        assert!(
+            server_hello_for_suite(
+                &s,
+                &cp,
+                sid,
+                &cookie,
+                1,
+                &offer.hello,
+                &service,
+                Suite::Legacy
+            )
+            .is_err()
+        );
+        let (response, _) = server_hello_for_suite(
+            &s,
+            &cp,
+            sid,
+            &cookie,
+            1,
+            &offer.hello,
+            &service,
+            Suite::Hybrid,
+        )
+        .unwrap();
+        for index in [0, 32, 1119, 1120, 1151, 1152, 4461, 4508] {
+            let mut changed = response.clone();
+            changed[index] ^= 1;
+            assert!(offer.authenticate(&c, &sp, &changed).is_err());
+            assert!(offer.ephemeral.is_some() && offer.x_secret.is_some());
+        }
+        // A correctly signed null contribution must still be rejected before AUTH.
+        let mut changed = response.clone();
+        changed[1120..1152].fill(0);
+        let t0 = transcript_for_suite(&sid, &offer.hello, &changed[..1152], Suite::Hybrid);
+        let signature = s
+            .try_sign(&server_signed_for_suite(
+                &t0,
+                &public_key(&s),
+                Suite::Hybrid,
+            ))
+            .unwrap()
+            .encode();
+        changed[1152..4461].copy_from_slice(&signature);
+        assert_eq!(
+            offer.authenticate(&c, &sp, &changed).err().unwrap().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
+        assert!(offer.ephemeral.is_none() && offer.x_secret.is_none());
+        assert!(offer.authenticate(&c, &sp, &response).is_err());
+    }
+
+    #[test]
+    fn x25519_provider_rfc7748_aliases_and_null_output() {
+        let secret = XSecret::from([7; 32]);
+        let canonical = XPublic::from([
+            9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0,
+        ]);
+        let expected = secret.diffie_hellman(&canonical);
+        let mut high = *canonical.as_bytes();
+        high[31] |= 128;
+        assert!(equal(
+            expected.as_bytes(),
+            secret.diffie_hellman(&XPublic::from(high)).as_bytes()
+        ));
+        // p + 9 represents the same u-coordinate as 9 under RFC 7748 reduction.
+        let mut noncanonical = [255; 32];
+        noncanonical[0] = 246;
+        noncanonical[31] = 127;
+        assert!(equal(
+            expected.as_bytes(),
+            secret
+                .diffie_hellman(&XPublic::from(noncanonical))
+                .as_bytes()
+        ));
+        assert!(
+            !secret
+                .diffie_hellman(&XPublic::from([0; 32]))
+                .was_contributory()
+        );
+        let mut one = [0; 32];
+        one[0] = 1;
+        assert!(
+            !secret
+                .diffie_hellman(&XPublic::from(one))
+                .was_contributory()
+        );
+    }
+    #[test]
+    fn hybrid_independent_vectors_cover_providers_transcript_roots_records_and_lanes() {
+        let v: HashMap<&str, Vec<u8>> = include_str!("../docs/vectors/qlp5_suite2.txt")
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(name, hex)| {
+                (
+                    name,
+                    hex.as_bytes()
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap())
+                        .collect(),
+                )
+            })
+            .collect();
+        let suite = Suite::Hybrid;
+        let sid: Sid = v["sid"].as_slice().try_into().unwrap();
+        let dk = Ephemeral::from_seed(v["ephemeral_seed"].as_slice().try_into().unwrap());
+        let (ct, ss) = dk
+            .encapsulation_key()
+            .encapsulate_deterministic(v["kem_randomness"].as_slice().try_into().unwrap());
+        assert_eq!(ct.as_slice(), v["kem_ciphertext"]);
+        assert_eq!(ss.as_slice(), v["shared_secret"]);
+        assert_eq!(
+            dk.encapsulation_key().to_bytes().as_slice(),
+            v["ephemeral_public"]
+        );
+        let xs = XSecret::from(<[u8; 32]>::try_from(v["x25519_client_seed"].as_slice()).unwrap());
+        let ys = XSecret::from(<[u8; 32]>::try_from(v["x25519_server_seed"].as_slice()).unwrap());
+        assert_eq!(
+            XPublic::from(&xs).as_bytes().as_slice(),
+            v["x25519_client_public"]
+        );
+        assert_eq!(
+            XPublic::from(&ys).as_bytes().as_slice(),
+            v["x25519_server_public"]
+        );
+        let shared = xs.diffie_hellman(&XPublic::from(&ys));
+        assert!(shared.was_contributory());
+        assert_eq!(shared.as_bytes().as_slice(), v["x25519_shared"]);
+        let combined = [ss.as_slice(), shared.as_bytes()].concat();
+        assert_eq!(combined, v["combined_secret"]);
+        let stamp = u64::from_be_bytes(v["timestamp"].as_slice().try_into().unwrap());
+        let port = u16::from_be_bytes(v["source_port"].as_slice().try_into().unwrap());
+        let ip = Ipv4Addr::from(<[u8; 4]>::try_from(v["source_ip"].as_slice()).unwrap());
+        let cookie = crate::transport::cookie_for_suite(
+            &v["cookie_key"],
+            v["carrier"][0],
+            &sid,
+            SocketAddrV4::new(ip, port).into(),
+            stamp,
+            suite,
+        );
+        assert_eq!(cookie.as_slice(), v["cookie"]);
+        assert!(!crate::transport::valid_cookie_for_suite(
+            &v["cookie_key"],
+            v["carrier"][0],
+            &sid,
+            SocketAddrV4::new(ip, port).into(),
+            &cookie,
+            stamp,
+            Suite::Legacy
+        ));
+        let service = service_id(std::str::from_utf8(&v["service_label"]).unwrap()).unwrap();
+        assert_eq!(service.as_slice(), v["service_id"]);
+        let ci = [
+            cookie.as_slice(),
+            v["carrier"].as_slice(),
+            &service,
+            &v["nonce_c"],
+            &v["ephemeral_public"],
+            &v["x25519_client_public"],
+        ]
+        .concat();
+        let sc = [v["nonce_s"].as_slice(), &ct, &v["x25519_server_public"]].concat();
+        assert_eq!(ci, v["ci"]);
+        assert_eq!(sc, v["sc"]);
+        let t0 = transcript_for_suite(&sid, &ci, &sc, suite);
+        assert_eq!(t0.as_slice(), v["t0"]);
+        let server = identity(&v["server_seed"]).unwrap();
+        let client = identity(&v["client_seed"]).unwrap();
+        let cpin = client.verifying_key();
+        let spin = server.verifying_key();
+        let input = server_signed_for_suite(&t0, &public_key(&server), suite);
+        assert_eq!(input, v["server_input"]);
+        assert_eq!(
+            server.try_sign(&input).unwrap().encode().as_slice(),
+            v["server_signature"]
+        );
+        let hs = Handshake::new_for_suite(sid, &combined, &t0, &v["server_signature"], suite);
+        assert_eq!(hs.th.as_slice(), v["th"]);
+        assert_eq!(hs.sf.as_slice(), v["server_finished"]);
+        assert_eq!(hs.auth_aad(), v["auth_aad"]);
+        assert_eq!(
+            hs.client_finished(&v["client_signature"]).as_slice(),
+            v["client_finished"]
+        );
+        let signed =
+            client_signed_for_suite(&hs.th, &public_key(&client), &public_key(&server), suite);
+        assert_eq!(signed, v["client_input"]);
+        assert_eq!(
+            client.try_sign(&signed).unwrap().encode().as_slice(),
+            v["client_signature"]
+        );
+        let mut offer = ClientOffer {
+            hello: ci,
+            sid,
+            ephemeral: Some(dk),
+            x_secret: Some(xs),
+            suite,
+        };
+        let (auth, _) = offer.authenticate(&client, &spin, &v["sh"]).unwrap();
+        assert_eq!(auth, v["auth"]);
+        let mut pending = PendingAuth {
+            peer: &cpin,
+            hs,
+            signed,
+            failures: 0,
+        };
+        let AuthCheck::Proof(proof) = pending.check(&auth) else {
+            panic!("fixture AUTH rejected")
+        };
+        let (server_records, _) = pending.activate(proof).unwrap();
+        let croot = server_records.rx.root.clone();
+        let sroot = server_records.tx.root.clone();
+        for (name, tx, rx) in [
+            ("client", croot.clone(), sroot.clone()),
+            ("server", sroot.clone(), croot.clone()),
+        ] {
+            let mut records = Records::new_for_suite(sid, tx, rx, suite);
+            for n in [0, 4094, 4095, 4096, 6142, 6143, 8192] {
+                records.next = n;
+                let packet = records.seal(b"QLP5 suite2 public vector").unwrap();
+                assert_eq!(packet, v[format!("{name}_record_{n}").as_str()]);
+                let e = n / EPOCH;
+                assert_eq!(
+                    records.tx.root.as_slice(),
+                    v[format!("{name}_root_{e}").as_str()]
+                );
+                assert_eq!(
+                    records.tx.material.as_slice(),
+                    v[format!("{name}_material_{e}").as_str()]
+                );
+            }
+        }
+        let context = b"QLS6\x01\x00\x00\x80\x00\x00\x00\x40\x00\x00\x10\x00\x00";
+        for (name, tx, rx, next, highest) in [
+            ("client", croot.clone(), sroot.clone(), 1, 1),
+            ("server", sroot, croot, 2, 0),
+        ] {
+            let mut base = Records::new_for_suite(sid, tx, rx, suite);
+            base.next = next;
+            base.highest = Some(highest);
+            let (data, feedback) = base.into_session_lanes(context).unwrap();
+            for (lane, mut record) in [("data", data), ("feedback", feedback)] {
+                assert_eq!(record.suite, suite);
+                assert_eq!(
+                    record.sid.as_slice(),
+                    v[format!("lane_{lane}_sid").as_str()]
+                );
+                assert_eq!(
+                    record.tx.root.as_slice(),
+                    v[format!("{name}_lane_{lane}_root").as_str()]
+                );
+                assert_eq!(
+                    record.tx.material.as_slice(),
+                    v[format!("{name}_lane_{lane}_material").as_str()]
+                );
+                assert_eq!(
+                    record.seal(b"QLP5 suite2 public vector").unwrap(),
+                    v[format!("{name}_lane_{lane}_record_0").as_str()]
+                );
+            }
         }
     }
 }

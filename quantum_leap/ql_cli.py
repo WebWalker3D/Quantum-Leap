@@ -100,6 +100,8 @@ def parser(prog="ql"):
             action.add_argument("--port", type=_port, default=49400, help="remote UDP control port (default49400)")
             action.add_argument("--public", required=True, metavar="FILE", help="remote ML-DSA-65 public pin obtained through a trusted channel")
             action.add_argument("--fingerprint", help="expected SHA-256 fingerprint, if independently recorded")
+            action.add_argument("--suite", type=int, choices=(1, 2), default=2,
+                                help="pin cryptographic suite (default 2: X25519+ML-KEM; 1 is explicit legacy)")
     connect = add("connect", "establish and retain a pinned QLS6 connection")
     connect.add_argument("host")
     connect.add_argument("--timeout", type=_seconds, default=30.0)
@@ -155,7 +157,7 @@ def _disconnected(error):
 
 
 def _statuses(home, hosts, timeout):
-    from .ql_control import rpc
+    from .ql_control import ToolError, require_suite, rpc
     rows = []
     for host in hosts:
         row = {**host.public_dict(), "state": "disconnected", "connections": []}
@@ -163,6 +165,11 @@ def _statuses(home, hosts, timeout):
             try:
                 result = rpc(home, host.alias, "status", timeout=timeout, role=role)
                 result = {**result, "role": "outbound" if role == "client" else "inbound"}
+                if result.get("connected") is True:
+                    try:
+                        require_suite(result, host)
+                    except ToolError as exc:
+                        result.update(state="suite_mismatch", connected=False, error=str(exc))
                 if result.get("state") == "connected" and result.get("connected") is not True:
                     result["state"] = "unresponsive"
                 row["connections"].append(result)
@@ -172,6 +179,8 @@ def _statuses(home, hosts, timeout):
         states = [entry.get("state") for entry in row["connections"]]
         if "connected" in states:
             row["state"] = "connected"
+        elif "suite_mismatch" in states:
+            row["state"] = "suite_mismatch"
         elif "listening" in states:
             row["state"] = "listening"
         elif "unresponsive" in states:
@@ -207,12 +216,17 @@ def _doctor(home):
             checks.append({"name": name, "ok": False, "detail": str(exc)})
 
     def provider():
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
         key = MLKEM768PrivateKey.generate()
         # Provider self-test uses ephemeral local material, never host identity.
         shared, ciphertext = key.public_key().encapsulate()
         if key.decapsulate(ciphertext) != shared:
             raise RuntimeError("ML-KEM provider self-test failed")
-        return {"cryptography": cryptography.__version__, "provider": backend.openssl_version_text()}
+        left, right = X25519PrivateKey.generate(), X25519PrivateKey.generate()
+        if left.exchange(right.public_key()) != right.exchange(left.public_key()):
+            raise RuntimeError("X25519 provider self-test failed")
+        return {"cryptography": cryptography.__version__, "provider": backend.openssl_version_text(),
+                "supported_suites": [1, 2]}
 
     check("platform", lambda: "POSIX local sockets and descriptor-relative files" if os.name == "posix" and hasattr(socket, "AF_UNIX") else (_ for _ in ()).throw(OSError("QL tools require POSIX and Unix sockets")))
     check("provider", provider)
@@ -273,6 +287,8 @@ def _copy(args, home):
         state = rpc(home, alias, "status", timeout=min(2.0, args.timeout, remaining() or args.timeout))
         if state.get("connected") is not True:
             raise ToolError("not_connected", "--no-connect requires an authenticated responsive connection")
+    from .ql_control import require_suite
+    require_suite(state, peer)
     profile = select_bulk_profile(state.get("peer_bulk_profiles", ["qlf5"]), args.protocol)
     ready = None
     last_report = 0.0
@@ -298,7 +314,7 @@ def _copy(args, home):
                 receipt = ql_copy.run_transfer(direction, local, ready, key, public, peer.address,
                                                 source=prepared.source, timeout=args.timeout,
                                                 transfer_timeout=remaining(), expected_profile=profile,
-                                                metrics=report_metrics)
+                                                metrics=report_metrics, suite=peer.suite)
         else:
             request = {"direction": "pull", "path": path, "literal": args.literal,
                        "timeout": args.timeout, "transfer_timeout": remaining()}
@@ -308,7 +324,7 @@ def _copy(args, home):
             receipt = ql_copy.run_transfer(direction, local, ready, key, public, peer.address,
                                             timeout=args.timeout, transfer_timeout=remaining(),
                                             state_dir=args.state_dir, expected_profile=profile,
-                                            metrics=report_metrics)
+                                            metrics=report_metrics, suite=peer.suite)
     except BaseException:
         if ready is not None:
             try:
@@ -325,7 +341,7 @@ def _copy(args, home):
     return {"host": alias, "direction": direction, "source": args.source, "destination": args.destination,
             "state": "committed", "operation_id": receipt.operation_id.hex(), "bytes": receipt.size,
             "resumed_from": receipt.resumed_from, "encoded_bytes": receipt.encoded_size,
-            "sha256": receipt.digest.hex(), **details}
+            "sha256": receipt.digest.hex(), "established_suite": peer.suite, **details}
 
 
 def _execute(args, home):
@@ -337,7 +353,8 @@ def _execute(args, home):
         return result
     if args.command == "trust":
         if args.action == "add":
-            return home.trust(args.host, args.address, args.port, read_pin(args.public), fingerprint=args.fingerprint).public_dict()
+            return home.trust(args.host, args.address, args.port, read_pin(args.public),
+                              fingerprint=args.fingerprint, suite=args.suite).public_dict()
         if args.action == "list":
             return {"hosts": [host.public_dict() for host in home.hosts()]}
         if args.action == "show":
@@ -359,9 +376,12 @@ def _execute(args, home):
         hosts = [home.peer(args.host)] if args.host else home.hosts()
         return {"hosts": _statuses(home, hosts, args.timeout), "home": str(home.path)}
     if args.command == "ping":
-        from .ql_control import rpc
-        home.peer(args.host)
-        return rpc(home, args.host, "ping", timeout=args.timeout, role="server" if args.incoming else "client")
+        from .ql_control import require_suite, rpc
+        host = home.peer(args.host)
+        role = "server" if args.incoming else "client"
+        state = rpc(home, args.host, "status", timeout=args.timeout, role=role)
+        require_suite(state, host)
+        return rpc(home, args.host, "ping", timeout=args.timeout, role=role)
     if args.command == "serve":
         from .ql_agent import serve
         bind = str(ipaddress.ip_address(args.bind))
@@ -392,8 +412,12 @@ def _human(result, command):
                 address = f"[{address}]"
             endpoint = f"{address}:{row['port']}" if "port" in row else ""
             lines.append(f"{row.get('alias', row.get('host', '')):<18} {row.get('state', 'trusted'):<14} {endpoint:<30} {row.get('fingerprint', '')}")
+            if "suite" in row:
+                lines.append(f"  Configured suite: {row['suite']} ({'X25519 + ML-KEM-768' if row['suite'] == 2 else 'ML-KEM-768'})")
             for connection in row.get("connections", []):
                 lines.append(f"  {connection.get('role', '')}: {connection.get('state', 'unknown')}" + (f" — {connection['error']}" if connection.get("error") else ""))
+                if connection.get("established_suite") is not None:
+                    lines.append(f"    Authenticated suite: {connection['established_suite']}")
                 profiles = connection.get("peer_bulk_profiles")
                 if profiles:
                     lines.append("    Peer copy profiles: " + ", ".join(profiles))

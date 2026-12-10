@@ -1,6 +1,6 @@
 # Cryptographic dependency review — 2026-12-10
 
-This review accompanies an **unreleased maintenance change after v6.2.1**. The
+This review accompanies **6.2.2**, including the maintenance change after v6.2.1. The
 comparison baseline is release commit
 `495d4b3eeac7769eb6b3e3d1b2235021e03f4e0b`. Existing v6.2.1 tags and downloadable
 artifacts retain their original dependencies; updating the development branch does
@@ -8,9 +8,34 @@ not replace those artifacts.
 
 The change raises the Rust provider floors and updates the main and fuzz lockfiles
 to three compatible upstream patches. Python already uses the current released
-provider series. The shipped handshake remains pure ML-KEM-768 with ML-DSA-65
-authentication; the [hybrid handshake draft](HYBRID_HANDSHAKE_DRAFT.md) is separate
-design work and is not enabled by these dependency updates.
+provider series. Suite 1 remains ML-KEM-768 with ML-DSA-65 authentication;
+6.2.2 additionally implements [hybrid suite 2](HYBRID_HANDSHAKE_DRAFT.md).
+
+## X25519 providers added in 6.2.2
+
+| Provider | Qualified version | Scope |
+|---|---|---|
+| Rust `x25519-dalek` | 3.0.0 | RFC 7748 operations, fresh per-attempt secrets, zeroize-on-drop enabled |
+| Rust `curve25519-dalek` | 5.1.0 | Locked arithmetic provider, including the current patched backend |
+| Python `cryptography` / OpenSSL | 51.0.1 / 4.1.1 | X25519 key generation/exchange, RFC 7748 decoding and null-share rejection |
+
+The [x25519-dalek API](https://docs.rs/x25519-dalek/3.0.0/x25519_dalek/)
+and downloaded crate sources were inspected. Both lockfiles select 3.0.0 and
+curve25519-dalek 5.1.0. [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+identifies 5.1.0 as patched and explicitly excludes X25519's x-only operation
+from the affected Edwards/Ristretto arithmetic. Using this patched lock avoids
+carrying the affected older backend; it is not a claim that QL previously used
+that vulnerable operation.
+
+Independent fixed vectors and negative tests cover provider decoding, alternate
+RFC 7748 encodings and low-order/null contributions. Unexpected provider errors
+close the owner and release retained references. Python immutable/native copies
+prevent a guarantee of physical erasure. Linux x86-64 is the measured target;
+this review does not establish whole-program constant-time behavior.
+
+The reproducible [handshake cost sample](audits/data/v6.2.2-handshake-cost.json)
+records actual runtime versions, source hashes and methodology. It measures
+local cryptographic work, not WAN latency or denial-of-service resistance.
 
 ## Decisions and affected targets
 
@@ -40,8 +65,8 @@ targets for deployment.
 
 The dependency updates preserve the existing `zeroize` features on both PQ
 providers and `getrandom` on ML-KEM. Cargo resolved both lockfiles normally from
-the registry. Only the three packages above changed; unrelated dependencies were
-not refreshed. Their registry checksums are:
+the registry. The earlier maintenance commit changed only the three PQ packages;
+6.2.2 additionally adds the X25519 provider graph described above. Their registry checksums are:
 
 | Crate | Registry SHA-256 |
 |---|---|

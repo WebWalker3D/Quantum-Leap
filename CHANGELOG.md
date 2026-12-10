@@ -1,7 +1,21 @@
 # Quantum Leap changes
 
-## Unreleased — presentation and cryptographic maintenance
+## 6.2.2 / Hybrid session-key establishment — 10 December 2026
 
+- Implement QLP5 suite 2 in Rust and Python: ephemeral X25519 + ML-KEM-768,
+  pinned ML-DSA-65 authentication, suite-separated transcripts, Finished,
+  AUTH, records, cookies, bundles and QLS6 data/feedback lanes.
+- Pin the suite through every control and file association. New `qltrust add`
+  entries default to suite 2; existing trust and low-level API/CLI defaults
+  retain suite 1. Both peers must select the same suite; no automatic fallback.
+- Bind native IPv4/IPv6 parsing to the selected suite. Retire authenticated
+  null-share attempts and close/release owners on local provider failures.
+- Reject stale legacy agents for hybrid connect, ping and copy operations;
+  distinguish configured policy from authenticated suite in status.
+- Add 88-field deterministic independent vectors, both-language vector checks,
+  negative/provider/ownership regressions, packet-observed downgrade rejection,
+  impaired QLS6/QLF7 interoperability and a reproducible local cost sample.
+- Add `x25519-dalek 3.0.0` and `curve25519-dalek 5.1.0` to both Rust locks.
 - Explain software releases separately from handshake, session and file-profile
   identifiers; make the low-level model-copy walkthrough explicitly select
   QLF7/SRP/4 and label historical QLF5 measurements and compatibility examples.
@@ -11,14 +25,13 @@
   refresh both locks to include `module-lattice 0.2.6`. Record upstream
   target-specific timing-hardening scope and compatibility verification in the
   [dependency review](docs/CRYPTO_DEPENDENCY_REVIEW.md).
-- Specify a separate proposed X25519 + ML-KEM-768 suite in the
-  [hybrid-handshake draft](docs/HYBRID_HANDSHAKE_DRAFT.md), including exact framing,
-  transcript/key derivation, validation and downgrade boundaries. The draft is
-  not an implemented or enabled suite and does not change current suite-1 wire
-  behavior. Formal modeling and independent construction review remain future
-  qualification work.
-- Keep the published `v6.2.1` tag and release artifacts immutable. These entries
-  describe subsequent development changes, not a replacement release.
+- Promote the previously published hybrid draft to an implementation contract;
+  keep its link stable and preserve all suite-1 bytes and fixed vectors.
+- Keep the published `v6.2.1` tag and artifacts immutable. Formal-model evidence
+  follows in 6.2.3; this release does not claim an independent external audit.
+
+See [release notes](docs/releases/v6.2.2.md) and
+[validation](docs/audits/V6_2_2_VALIDATION.md).
 
 ## 6.2.1 / SRP/4 progressive delivery — 10 December 2026
 

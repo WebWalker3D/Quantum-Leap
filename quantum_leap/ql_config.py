@@ -188,10 +188,11 @@ class Host:
     port: int
     pin: bytes
     fingerprint: str
+    suite: int = 1
 
     def public_dict(self):
         return {"alias": self.alias, "address": self.address, "port": self.port,
-                "fingerprint": self.fingerprint, "trusted": True}
+                "fingerprint": self.fingerprint, "suite": self.suite, "trusted": True}
 
 
 class Home:
@@ -266,8 +267,14 @@ class Home:
     @staticmethod
     def _host(alias, record):
         validate_alias(alias)
-        if type(record) is not dict or set(record) != {"address", "port", "pin", "fingerprint"}:
+        fields = {"address", "port", "pin", "fingerprint"}
+        if type(record) is not dict or set(record) not in (fields, fields | {"suite"}):
             raise ValueError("invalid trusted-host record")
+        # Records created before 6.2.2 retain their original suite. Network
+        # responses never choose or modify this local policy.
+        suite = record.get("suite", 1)
+        if type(suite) is not int or suite not in (1, 2):
+            raise ValueError("trusted-host suite must be 1 (ML-KEM) or 2 (hybrid)")
         address, port = record["address"], record["port"]
         if not isinstance(address, str) or "%" in address:
             raise ValueError("trusted hosts require a literal IPv4 or IPv6 address without a zone")
@@ -287,7 +294,7 @@ class Home:
         fingerprint = hashlib.sha256(pin).hexdigest()
         if record["fingerprint"] != fingerprint:
             raise ValueError("trusted-host fingerprint does not match its public pin")
-        return Host(alias, address, port, pin, fingerprint)
+        return Host(alias, address, port, pin, fingerprint, suite)
 
     def hosts(self):
         with self.open() as parent:
@@ -356,7 +363,7 @@ class Home:
         return {"created": created, "algorithm": "ML-DSA-65", "fingerprint": hashlib.sha256(pin).hexdigest(),
                 "public_key": str(self.path / "identity.pub")}
 
-    def trust(self, alias, address, port, pin, *, fingerprint=None):
+    def trust(self, alias, address, port, pin, *, fingerprint=None, suite=1):
         if type(pin) is not bytes:
             raise TypeError("public pin must be immutable bytes")
         digest = hashlib.sha256(pin).hexdigest()
@@ -364,7 +371,8 @@ class Home:
             expected = fingerprint.removeprefix("SHA-256 ").lower()
             if not re.fullmatch(r"[0-9a-f]{64}", expected) or expected != digest:
                 raise ValueError("supplied fingerprint does not match the imported public pin")
-        record = {"address": address, "port": port, "pin": base64.b64encode(pin).decode("ascii"), "fingerprint": digest}
+        record = {"address": address, "port": port, "pin": base64.b64encode(pin).decode("ascii"),
+                  "fingerprint": digest, "suite": suite}
         host = self._host(alias, record)
         if self.identity().public_key().public_bytes_raw() == pin:
             raise ValueError("a remote host must have an identity distinct from this machine")
@@ -373,8 +381,8 @@ class Home:
             config = self._load(parent)
             old = config["hosts"].get(alias)
             if old is not None:
-                if old != record:
-                    raise FileExistsError("host alias already pins different identity or endpoint; explicitly remove it before changing trust")
+                if {**old, "suite": old.get("suite", 1)} != record:
+                    raise FileExistsError("host alias already pins different identity, endpoint or suite; explicitly remove it before changing trust")
                 return host
             if len(config["hosts"]) >= MAX_HOSTS:
                 raise ValueError(f"trusted-host limit is {MAX_HOSTS}")

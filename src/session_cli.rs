@@ -526,7 +526,8 @@ fn request_batch(
 fn stats_json(connection: &Connection<'_>) -> String {
     let s = connection.stats();
     format!(
-        "{{\"handshakes\":{},\"sent_records\":{},\"received_records\":{},\"sent_bytes\":{},\"received_bytes\":{},\"retransmissions\":{}}}",
+        "{{\"suite\":{},\"handshakes\":{},\"sent_records\":{},\"received_records\":{},\"sent_bytes\":{},\"received_bytes\":{},\"retransmissions\":{}}}",
+        connection.suite() as u8,
         s.handshakes,
         s.sent_records,
         s.received_records,
@@ -560,8 +561,8 @@ fn demo(medium: super::Medium, ipv6: bool, timeout: f64) -> io::Result<()> {
     let mut changed = b"new state prefix".to_vec();
     changed.extend_from_slice(&basis);
     let other = b"duplex channels\0".repeat(4096);
-    let mut rx = Carrier::bind(SocketAddr::new(host, 0), protocol)?;
-    let mut tx = Carrier::bind(SocketAddr::new(local, 0), protocol)?;
+    let mut rx = Carrier::bind_with_suite(SocketAddr::new(host, 0), protocol, medium.suite())?;
+    let mut tx = Carrier::bind_with_suite(SocketAddr::new(local, 0), protocol, medium.suite())?;
     let destination = rx.local_addr()?;
     let end = deadline(timeout)?;
     std::thread::scope(|scope| -> io::Result<()> {
@@ -658,7 +659,8 @@ pub fn run(command: Command) -> io::Result<()> {
             let (address, protocol) = options.common.endpoint(bind, false);
             let (me, peer) = options.common.keys()?;
             let end = deadline(options.common.timeout)?;
-            let mut sock = Carrier::bind(address, protocol)?;
+            let mut sock =
+                Carrier::bind_with_suite(address, protocol, options.common.medium.suite())?;
             writeln!(io::stdout().lock(), "Listening on {}", sock.local_addr()?)?;
             io::stdout().flush()?;
             let mut connection = session::accept(&mut sock, &me, &peer, end)?;
@@ -724,7 +726,11 @@ pub fn run(command: Command) -> io::Result<()> {
             }
             let (me, peer) = options.common.keys()?;
             let end = deadline(options.common.timeout)?;
-            let mut sock = Carrier::bind(SocketAddr::new(local, 0), protocol)?;
+            let mut sock = Carrier::bind_with_suite(
+                SocketAddr::new(local, 0),
+                protocol,
+                options.common.medium.suite(),
+            )?;
             let mut connection = session::connect(&mut sock, destination, &me, &peer, end)?;
             let mut verified = 0;
             let mut encoded = 0;

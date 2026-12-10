@@ -174,14 +174,14 @@ def decode(pack, basis=None):
 
 
 def send_object(sock, addr, identity, peer, data, timeout=600, *,
-                basis=None, operation_id=None, literal_only=False):
+                basis=None, operation_id=None, literal_only=False, suite=1):
     """Submit once and return the logical SHA-256 after authenticated pack receipt."""
     return send_object_with_receipt(sock, addr, identity, peer, data, timeout,
-                                    basis=basis, operation_id=operation_id, literal_only=literal_only).digest
+                                    basis=basis, operation_id=operation_id, literal_only=literal_only, suite=suite).digest
 
 
 def send_object_with_receipt(sock, addr, identity, peer, data, timeout=600, *,
-                             basis=None, operation_id=None, literal_only=False):
+                             basis=None, operation_id=None, literal_only=False, suite=1):
     """Submit once and report the verified logical digest, operation ID and pack size."""
     from . import transport
     end = transport.deadline(timeout)
@@ -192,14 +192,14 @@ def send_object_with_receipt(sock, addr, identity, peer, data, timeout=600, *,
             raise transport.SendError("not-sent", None, None, exc) from exc
     pack = encode(data, basis, operation_id, literal_only)
     try:
-        transport._send_object_payload(sock, addr, identity, peer, pack, end)
+        transport._send_object_payload(sock, addr, identity, peer, pack, end, suite=suite)
     except transport.SendError as exc:
         exc.operation_id = operation_id
         raise
     return ObjectReceipt(pack[40:72], operation_id, len(pack))
 
 
-def receive_object(sock, identity, peer, deliver, timeout=600, *, basis=None, credit=2048):
+def receive_object(sock, identity, peer, deliver, timeout=600, *, basis=None, credit=2048, suite=1):
     """Give a verified DecodedObject to a synchronous acceptance callback."""
     from . import transport
     _check_basis(basis)
@@ -213,7 +213,7 @@ def receive_object(sock, identity, peer, deliver, timeout=600, *, basis=None, cr
         # The transport enforces a synchronous None return before sending its receipt.
         return deliver(obj)
 
-    transport._receive_object_payload(sock, identity, peer, accept, timeout, credit=credit)
+    transport._receive_object_payload(sock, identity, peer, accept, timeout, credit=credit, suite=suite)
     if logical_digest is None:
         raise RuntimeError("object transport completed without delivery")
     return logical_digest

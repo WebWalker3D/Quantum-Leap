@@ -154,7 +154,10 @@ class CLIOutcomes(unittest.TestCase):
                             args += ["--output", str(root / "out"), "--state-dir", str(root / "state")]
                             resource, action = ft.Store, "receive_file_on"
                         if cleanup == "socket":
-                            stack.enter_context(patch.object(cli, "open_carrier", side_effect=lambda *_: CloseFault()))
+                            def fault_socket(*_, suite=1):
+                                self.assertEqual(suite, 1)
+                                return CloseFault()
+                            stack.enter_context(patch.object(cli, "open_carrier", side_effect=fault_socket))
                         else:
                             close = resource.close
 

@@ -21,8 +21,8 @@ use crate::{
     crypto::{self, AuthCheck, AuthProof, Identity, PendingAuth, Pin, Records},
     message::{ESTABLISHED, MAX_MESSAGE, Message},
     transport::{
-        CachedFlight, Session, asynchronous_route_error, authenticated_sequence, cookie, seconds,
-        valid_cookie,
+        CachedFlight, Session, asynchronous_route_error, authenticated_sequence, cookie_for_suite,
+        seconds, valid_cookie_for_suite,
     },
     wire::{self, Collector, Flight, Sid},
 };
@@ -255,7 +255,7 @@ impl<'a> Listener<'a> {
         raw: Vec<u8>,
         clock: impl Fn() -> Instant,
     ) -> io::Result<Option<Accepted>> {
-        let Ok((kind, sid, body)) = wire::parse(&raw) else {
+        let Ok((kind, sid, body)) = wire::parse_for_suite(&raw, self.socket.suite()) else {
             return Ok(None);
         };
         let end = self.end;
@@ -269,10 +269,17 @@ impl<'a> Listener<'a> {
         let id = (addr, sid);
         if kind == wire::PROBE && body == [0; 40] {
             if self.budgets.allow(Work::Retry, ip, now) {
-                let tag = cookie(&self.key, self.carrier, &sid, addr, seconds()?);
+                let tag = cookie_for_suite(
+                    &self.key,
+                    self.carrier,
+                    &sid,
+                    addr,
+                    seconds()?,
+                    self.socket.suite(),
+                );
                 admission_write(self.socket.send(
                     addr,
-                    &wire::packet(wire::RETRY, &sid, &tag),
+                    &wire::packet_for_suite(wire::RETRY, &sid, &tag, self.socket.suite()),
                     self.response_end(),
                 ))?;
             }
@@ -283,8 +290,18 @@ impl<'a> Listener<'a> {
                 return Ok(None);
             };
             let proof: &[u8; 40] = proof.try_into().unwrap();
-            if Flight::Init.fragment(frag).is_err()
-                || !valid_cookie(&self.key, self.carrier, &sid, addr, proof, seconds()?)
+            if Flight::Init
+                .fragment_for_suite(frag, self.socket.suite())
+                .is_err()
+                || !valid_cookie_for_suite(
+                    &self.key,
+                    self.carrier,
+                    &sid,
+                    addr,
+                    proof,
+                    seconds()?,
+                    self.socket.suite(),
+                )
             {
                 return Ok(None);
             }
@@ -295,7 +312,7 @@ impl<'a> Listener<'a> {
                         expires: now + PARTIAL,
                         stage: Stage::Init {
                             proof: *proof,
-                            parts: Collector::new(Flight::Init),
+                            parts: Collector::with_suite(Flight::Init, self.socket.suite()),
                         },
                     },
                 );
@@ -310,6 +327,7 @@ impl<'a> Listener<'a> {
                     if hello[..40] != *proof
                         || hello[40] != self.carrier
                         || hello[41..73] != self.service
+                        || crypto::check_kem_encoding(&hello[105..1289]).is_err()
                     {
                         return Ok(None);
                     }
@@ -317,7 +335,7 @@ impl<'a> Listener<'a> {
                         self.contexts.insert(id, ctx);
                         return Ok(None);
                     }
-                    match crypto::server_hello_for_service(
+                    match crypto::server_hello_for_suite(
                         self.me,
                         self.peer,
                         sid,
@@ -325,6 +343,7 @@ impl<'a> Listener<'a> {
                         self.carrier,
                         hello,
                         &self.service,
+                        self.socket.suite(),
                     ) {
                         Ok((server, owner)) => {
                             let created = checked_now()?;
@@ -332,8 +351,13 @@ impl<'a> Listener<'a> {
                                 return Ok(None);
                             }
                             ctx.expires = created + PENDING_AUTH;
-                            let mut reply =
-                                CachedFlight::new(wire::flight(wire::SERVER, &sid, &[], &server));
+                            let mut reply = CachedFlight::new(wire::flight_for_suite(
+                                wire::SERVER,
+                                &sid,
+                                &[],
+                                &server,
+                                self.socket.suite(),
+                            ));
                             admission_write(reply.transmit(
                                 self.socket,
                                 addr,
@@ -353,7 +377,12 @@ impl<'a> Listener<'a> {
                 }
             }
             (Stage::Auth(a), wire::INIT)
-                if a.hello[..40] == body[..40] && Flight::Init.matches(&a.hello, &body[40..]) =>
+                if a.hello[..40] == body[..40]
+                    && Flight::Init.matches_for_suite(
+                        &a.hello,
+                        &body[40..],
+                        self.socket.suite(),
+                    ) =>
             {
                 admission_write(a.reply.transmit(
                     self.socket,
@@ -361,7 +390,11 @@ impl<'a> Listener<'a> {
                     self.response_end().min(ctx.expires),
                 ))?;
             }
-            (Stage::Auth(a), wire::AUTH) if Flight::Auth.fragment(body).is_ok() => {
+            (Stage::Auth(a), wire::AUTH)
+                if Flight::Auth
+                    .fragment_for_suite(body, self.socket.suite())
+                    .is_ok() =>
+            {
                 if let Some(checked) = &a.checked {
                     if !checked.matches(body) {
                         self.contexts.insert(id, ctx);
@@ -369,7 +402,10 @@ impl<'a> Listener<'a> {
                     }
                 } else {
                     let (parts, expiry) = a.parts.get_or_insert_with(|| {
-                        (Collector::new(Flight::Auth), ctx.expires.min(now + PARTIAL))
+                        (
+                            Collector::with_suite(Flight::Auth, self.socket.suite()),
+                            ctx.expires.min(now + PARTIAL),
+                        )
                     });
                     if let Ok(Some(auth)) = parts.add(body) {
                         let assembled = checked_now()?;
@@ -517,6 +553,7 @@ pub(crate) fn admit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::cookie;
     use ml_dsa::Keypair;
     use std::cell::{Cell, RefCell};
     use std::net::Ipv4Addr;
@@ -997,5 +1034,88 @@ mod tests {
         assert!(!listener.contexts.contains_key(&(addr, sid)));
         listener.expire(end);
         assert!(listener.contexts.is_empty());
+    }
+    #[test]
+    fn hybrid_rejects_other_suites_before_admission_and_bad_kem_before_work() {
+        struct HybridCapture(Capture);
+        impl DatagramIo for HybridCapture {
+            fn suite(&self) -> wire::Suite {
+                wire::Suite::Hybrid
+            }
+            fn read(&self, end: Instant) -> io::Result<(SocketAddr, Vec<u8>)> {
+                self.0.read(end)
+            }
+            fn send(&self, addr: SocketAddr, data: &[u8], end: Instant) -> io::Result<()> {
+                self.0.send(addr, data, end)
+            }
+        }
+        let socket = HybridCapture(Capture {
+            sent: RefCell::new(Vec::new()),
+            fail: Cell::new(false),
+        });
+        let client = crypto::identity(&[18; 32]).unwrap();
+        let server = crypto::identity(&[19; 32]).unwrap();
+        let peer = client.verifying_key();
+        let key = [7; 32];
+        let service = crypto::service_id(crypto::DEFAULT_SERVICE).unwrap();
+        let sid = [8; 16];
+        let addr: SocketAddr = "127.0.0.1:4567".parse().unwrap();
+        let mut listener = Listener::new(
+            &socket,
+            1,
+            &server,
+            &peer,
+            key.to_vec(),
+            service,
+            Instant::now() + Duration::from_secs(10),
+            MAX_MESSAGE,
+        );
+        for _ in 0..100 {
+            assert!(
+                listener
+                    .packet(addr, wire::packet(wire::PROBE, &sid, &[0; 40]))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(listener.contexts.is_empty());
+        assert!(listener.budgets.ips.is_empty());
+        assert!(socket.0.sent.borrow().is_empty());
+        let suite = wire::Suite::Hybrid;
+        assert!(
+            listener
+                .packet(
+                    addr,
+                    wire::packet_for_suite(wire::PROBE, &sid, &[0; 40], suite)
+                )
+                .unwrap()
+                .is_none()
+        );
+        let reply = socket.0.sent.borrow()[0].clone();
+        assert_eq!(wire::parse_for_suite(&reply, suite).unwrap().0, wire::RETRY);
+        assert!(wire::parse(&reply).is_err());
+        let cookie = cookie_for_suite(&key, 1, &sid, addr, seconds().unwrap(), suite);
+        let offer = crypto::ClientOffer::new_for_suite(sid, &cookie, 1, &service, suite).unwrap();
+        let mut bad = offer.hello().to_vec();
+        bad[105..108].fill(255);
+        for raw in wire::flight_for_suite(wire::INIT, &sid, &cookie, &bad, suite) {
+            assert!(listener.packet(addr, raw).unwrap().is_none());
+        }
+        assert!(listener.contexts.is_empty());
+        assert_eq!(listener.budgets.global[Work::Offer as usize].tokens, 8.);
+        for raw in wire::flight_for_suite(wire::INIT, &sid, &cookie, offer.hello(), suite) {
+            assert!(listener.packet(addr, raw).unwrap().is_none());
+        }
+        assert_eq!(listener.contexts.len(), 1);
+        assert_eq!(listener.budgets.global[Work::Offer as usize].tokens, 7.);
+        assert!(
+            socket
+                .0
+                .sent
+                .borrow()
+                .iter()
+                .skip(1)
+                .all(|raw| wire::parse_for_suite(raw, suite).unwrap().0 == wire::SERVER)
+        );
     }
 }

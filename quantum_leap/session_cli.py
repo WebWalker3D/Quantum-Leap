@@ -300,7 +300,7 @@ def _carrier(args, host, bind):
         raise ValueError("raw-ip requires protocol 253/254 and no port; UDP requires no IP protocol")
     if not raw and (args.ip_protocol is not None or args.port is None or not (0 if bind else 1) <= args.port <= 65535):
         raise ValueError("UDP requires a valid port")
-    sock = open_carrier(args.carrier, args.ip_protocol, family)
+    sock = open_carrier(args.carrier, args.ip_protocol, family, suite=args.suite)
     try:
         if bind:
             sock.bind((host, args.port or 0))
@@ -328,18 +328,18 @@ def _demo(args):
     changed = b"new state prefix" + basis
     requests = [("stream", basis), ("shard", changed), ("direct", b"status:ready"),
                 ("stream", b"duplex channels\0" * 4096), ("direct", b"ping")]
-    with open_carrier(args.carrier, args.ip_protocol, family) as rx, open_carrier(args.carrier, args.ip_protocol, family) as tx:
+    with open_carrier(args.carrier, args.ip_protocol, family, suite=args.suite) as rx, open_carrier(args.carrier, args.ip_protocol, family, suite=args.suite) as tx:
         rx.bind((host, 0))
         tx.bind((local, 0))
         end = time.monotonic() + args.timeout
         def server():
-            with session.accept(rx, right, left.public_key(), max(0.001, end-time.monotonic())) as connection:
+            with session.accept(rx, right, left.public_key(), max(0.001, end-time.monotonic()), suite=args.suite) as connection:
                 result = serve(connection, context, basis, end)
                 _linger(connection, end)
                 return result
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(server)
-            with session.connect(tx, rx.getsockname(), left, right.public_key(), max(0.001, end-time.monotonic())) as connection:
+            with session.connect(tx, rx.getsockname(), left, right.public_key(), max(0.001, end-time.monotonic()), suite=args.suite) as connection:
                 result = request_batch(connection, context, requests, basis, end, compress=True)
                 result["close_confirmed"] = finish_session(connection, end)
                 result.update(future.result())
@@ -373,6 +373,8 @@ def main(argv=None):
         cmd.add_argument("--basis")
         cmd.add_argument("--service", default=SERVICE)
     for cmd in (demo, serve_cmd, request):
+        cmd.add_argument("--suite", type=int, choices=(1, 2), default=1,
+                         help="pinned suite: 1 ML-KEM, 2 X25519+ML-KEM; never falls back")
         cmd.add_argument("--carrier", choices=("udp", "raw-ip"), default="udp")
         cmd.add_argument("--ip-protocol", type=int, choices=(253, 254))
         cmd.add_argument("--timeout", type=float, default=60)
@@ -423,7 +425,7 @@ def main(argv=None):
                     address = sock.getsockname()
                     host = f"[{address[0]}]" if ":" in address[0] else address[0]
                     print(f"Listening on {host}:{address[1]}", flush=True)
-                    with session.accept(sock, key, peer, max(0.001, end-time.monotonic())) as connection:
+                    with session.accept(sock, key, peer, max(0.001, end-time.monotonic()), suite=args.suite) as connection:
                         result = serve(connection, context, basis, end, args.max_requests)
                         _linger(connection, end)
                         result["stats"] = connection.stats
@@ -436,7 +438,7 @@ def main(argv=None):
                 if args.mode == "direct" and len(data) > DIRECT_MAX:
                     raise ValueError(f"direct request exceeds {DIRECT_MAX} bytes")
                 with _carrier(args, args.host, False) as sock:
-                    with session.connect(sock, (args.host, args.port or 0), key, peer, max(0.001, end-time.monotonic())) as connection:
+                    with session.connect(sock, (args.host, args.port or 0), key, peer, max(0.001, end-time.monotonic()), suite=args.suite) as connection:
                         result = {"verified": 0, "logical_bytes": len(data) * args.repeat, "encoded_bytes": 0, "mode": args.mode}
                         for _ in range(args.repeat):
                             batch = request_batch(connection, context, [(args.mode, data)], basis, end,

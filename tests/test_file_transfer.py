@@ -351,7 +351,8 @@ class FileTests(unittest.TestCase):
     def test_sender_success_and_resume_through_real_store(self):
         src, store = self.prepared(), self.store()
         class Sender:
-            def __init__(self, *args): pass
+            def __init__(self, *args, suite=1):
+                if suite != 1: raise AssertionError("unexpected fixture suite")
             def __enter__(self): return self
             def __exit__(self, *args): pass
             def send_request(self, addr, raw, *, end):
@@ -367,7 +368,8 @@ class FileTests(unittest.TestCase):
     def test_invalid_status_receipt_is_conservatively_unconfirmed(self):
         src = self.prepared()
         class Sender:
-            def __init__(self, *args): pass
+            def __init__(self, *args, suite=1):
+                if suite != 1: raise AssertionError("unexpected fixture suite")
             def __enter__(self): return self
             def __exit__(self, *args): pass
             def send_request(self, addr, raw, *, end): return b"bad"
@@ -384,7 +386,9 @@ class FileTests(unittest.TestCase):
         unrelated = f.Manifest(b"z" * 16, 9, sha256(b"unrelated").digest())
         observed = []
         class Listener:
-            def __init__(self, *args): self.calls = 0
+            def __init__(self, *args, suite=1):
+                if suite != 1: raise AssertionError("unexpected fixture suite")
+                self.calls = 0
             def __enter__(self): return self
             def __exit__(self, *args): pass
             def receive_request(self, prepare, *args, **kwargs):

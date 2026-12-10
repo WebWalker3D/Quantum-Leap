@@ -24,7 +24,12 @@ include tools/check_vectors.py tools/check_file_vectors.py tools/fault_matrix.py
 include tools/check_distribution.py tools/package_release.py tools/session_interop.py
 include tools/file_v6_interop.py
 include tools/file_v7_interop.py tools/check_file7_vectors.py
+include tools/check_hybrid_vectors.py tools/hybrid_no_downgrade.py
+include tools/benchmark_hybrid.py
+include examples/hybrid_fixture.rs
 recursive-include tests *.py *.json *.tsv
 
 recursive-include docs *.md *.json *.txt *.bin *.py
 include docs/audits/data/ql61-*.log
+
+include docs/audits/data/v6.2.2-*.log

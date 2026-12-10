@@ -228,7 +228,8 @@ def run_trial(args, direction):
                                   "generation": manifest[40:72].hex()}
             host = "::1" if args.ipv6 else "127.0.0.1"
             medium = ["--carrier", "raw-ip", "--ip-protocol", str(args.ip_protocol)] if args.ip_protocol else []
-            common = ["--timeout", str(args.timeout), "--transfer-timeout", str(args.timeout), *medium]
+            common = ["--timeout", str(args.timeout), "--transfer-timeout", str(args.timeout),
+                      "--suite", str(getattr(args, "suite", 1)), *medium]
 
             def start_pair(receiver_command, sender_command, number, *, read=None):
                 nonlocal relay
@@ -248,7 +249,7 @@ def run_trial(args, direction):
                 if not args.ip_protocol:
                     value = int(greeting.rsplit(":", 1)[1])
                     if args.drop_every or args.delay_ms or (read is None and args.expect_associations is not None):
-                        relay = Relay((host, value), args.ipv6, args.drop_every, args.delay_ms)
+                        relay = Relay((host, value), args.ipv6, args.drop_every, args.delay_ms, getattr(args, "suite", 1))
                         value = relay.port
                     port = ["--port", str(value)]
                 sender = Endpoint([*sender_command, "send-file", "--protocol", "7", "--host", host,
@@ -383,6 +384,7 @@ def main(argv=None):
     parser.add_argument("--delay-ms", type=float, default=0.)
     parser.add_argument("--expect-associations", type=int, help="require this many public INIT session IDs during the final copy")
     parser.add_argument("--ip-protocol", type=int, choices=(253, 254))
+    parser.add_argument("--suite", type=int, choices=(1, 2), default=1)
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--directions", nargs="+", choices=("python-to-rust", "rust-to-python"),
                         default=["python-to-rust", "rust-to-python"])
