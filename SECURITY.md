@@ -1,13 +1,15 @@
-# Quantum Leap 6.2.0 security model
+# Quantum Leap 6.2.1 security model
 
 Quantum Leap is experimental. Its primitives are standardized, but QLP5's
 composition, state machines and implementations are new. Internal review,
 regression tests and short fuzz campaigns are not an independent external audit
 or proof that every vulnerability has been found. The V6 session contract is in [SESSION_V6.md](docs/SESSION_V6.md) and the
 codec contract is in [SHARD_V6.md](docs/SHARD_V6.md). The new file profile is in
-[FILE_V6.md](docs/FILE_V6.md); preserved file profiles are in
+[FILE_V7.md](docs/FILE_V7.md); preserved file profiles are in
+[FILE_V6.md](docs/FILE_V6.md) and
 [PROTOCOL_V5.md](docs/PROTOCOL_V5.md). Current evidence is in
-[6.2.0 validation](docs/audits/V6_2_VALIDATION.md); the
+[6.2.1 validation](docs/audits/V6_2_1_VALIDATION.md); the
+[6.2.0 validation](docs/audits/V6_2_VALIDATION.md),
 [V6 validation](docs/audits/V6_VALIDATION.md) and [V5 evidence](docs/VALIDATION.md)
 remain historical.
 
@@ -60,7 +62,57 @@ pacing budgets. An acknowledgement cannot authorize new plaintext under an old
 nonce. The timeout path remains available when a tail has insufficient later
 traffic to supply that evidence.
 
-## QLF6 verified file boundary
+## QLF7 progressive file boundary
+
+QLF7 authenticates an operation, ordered peer pins, source generation and exact
+geometry before serving a requested block. Preparation reads metadata without
+prehashing payload. The generation commits to the pinned source and checked
+device/inode/size/timestamp metadata; it is not an independently preapproved
+whole-file content digest. Early verified reads trust the authenticated source's
+descriptor for that generation. The final whole-file SHA-256 and SRP/4 Merkle
+seal arrive only at completion. There are no partial Merkle inclusion proofs or
+unauthenticated multi-source blocks.
+
+The source checks its open file before and after reads and hashes the same
+buffer that it sends. Once emitted, a block descriptor is immutable for the
+generation. The final bounded scan checks all descriptors against current bytes;
+the receiver independently checks both final hashes before publication. Source
+mutation, mismatched content or geometry, and invalid framing terminate the
+operation rather than changing profiles or weakening verification.
+
+One interactive control stream and one bulk data stream share QLS6's existing
+protection and congestion budgets. At most four demands and 8 MiB of requested
+payload may be outstanding, except one larger canonical block alone. The
+manifest bounds block size/count; framing is additionally checked against the
+pending request. QLF7 does not import a separate TCP/TLS/KAIRO/1 carrier or add
+cryptographic algorithms. Fresh associations rotate before QLS6 record limits;
+traffic keys and counters are never persisted.
+
+Private sparse state binds peers, exact manifest, destination parent/name and
+staged inode. Each accepted block is written and synced before its checksummed
+hint is written and synced, then VERIFIED is sent. Opening a cache neither
+trusts nor counts its saved hints. Selected cached bytes are rehashed against a
+fresh authenticated descriptor before reuse. A malformed/torn hint is missing
+work; invalid marker/peer/inode bindings fail closed. An incomplete corrupt
+block can be refetched, but committed output corruption cannot be repaired in
+place. Metadata checksums are not signatures against a local trusted-UID actor.
+
+`read_at` returns a bounded slice only after full backing-block verification.
+`complete` seals the object without publishing it. Partial closure is distinct
+from a successful bulk receipt. Publication requires both full hashes, durable
+SEALED metadata, stage fsync, a no-replace link, directory fsync and durable
+COMMITTED metadata. A lost final confirmation can leave an output published
+with an uncertain remote outcome; rerun the same operation to reconcile it.
+An exact authenticated receipt already received by the source remains valid if
+later transport cleanup fails. A transport ACK alone is never such a receipt.
+
+Normal cache elision reveals equality and transfer lengths to the authenticated
+peer and traffic patterns to observers. `--literal` disables block elision;
+QLF7 currently uses no compression or cross-file dictionaries. Its sparse reader
+does not make an ordinary mmap safe on incomplete data. Model loaders must use
+the verified API explicitly; no live model/runtime changes are part of 6.2.1.
+
+## Preserved QLF6 verified file boundary
 
 QLF6 binds the operation, ordered peer identities, file size, ordinary SHA-256
 and a domain-separated SRP/3-style Merkle root in an authenticated manifest. It
@@ -414,7 +466,7 @@ Client proof verification is bounded to 16 dispatches across all pre-DATA attemp
 Cached invalid proofs cost no new signature check. An attacker able to supply
 traffic to a live path can still force failure or expend the finite budgets.
 
-## Operator tools and 6.2.0 profile selection
+## Operator tools and 6.2.1 profile selection
 
 The Python QL tools add an explicit trust database and an authorized file service
 above the existing transport. A saved alias pins an ML-DSA-65 public key and a
@@ -440,17 +492,17 @@ One active job per listener bounds file workers. Configured quotas, deadlines
 and transport budgets remain necessary availability limits.
 
 The authenticated tools hello advertises supported file profiles. QLCP auto mode
-selects QLF6 when offered and QLF5 for a legacy peer before preparing a job.
-Explicit `--protocol 6` requires QLF6 support. The prepared manifest, selected
-profile and ready response must agree; a failed QLF6 operation does not retry as
-QLF5. Live status counters are bounded local diagnostics and cannot authorize or
+selects the highest mutual profile in order QLF7, QLF6, QLF5 before preparing a
+job. Explicit `--protocol 7` or `6` requires that advertised profile. The prepared
+manifest, selected profile and ready response must agree; a failed operation
+does not retry as a weaker profile. Live status counters are bounded local diagnostics and cannot authorize or
 commit a remote transfer.
 
 The tools initially use UDP over IPv4/IPv6 and POSIX local IPC. They do not
 silently downgrade or reuse a native raw-IP socket for competing admissions.
 There is no remote shell, automatic pin acceptance, network-wide discovery or
 QLHttp handler. QLHttp in this release is a proposed application specification;
-implementation is planned for 6.2.1.
+implementation remains a future milestone after the 6.2.1 SRP/4 integration.
 
 ## Evidence and disclosure
 

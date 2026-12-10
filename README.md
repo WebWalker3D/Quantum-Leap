@@ -1,12 +1,18 @@
-# Quantum Leap 6.2.0
+# Quantum Leap 6.2.1
 
-**Post-quantum connected-host tools, persistent sessions, Shard reuse and resumable
-large-file delivery. Experimental software.**
+**Post-quantum connected-host tools, persistent sessions, SRP/4 progressive
+transfer and verified partial reads. Experimental software.**
 
-6.2.0 adds **SRP/3-inspired adaptive grants, verified shard recovery and Merkle
-commitments** to QLCP through the explicit QLF6 file profile. Four logical lanes
-share one QLS6 congestion controller. Rust and Python implement the profile
-independently, while QLF5 remains available for existing scripts and peers.
+6.2.1 makes **SRP/4 progressive transfer the preferred QLCP profile**, through
+the new QLF7 application over QL's existing authenticated QLS6 transport. Source
+preparation reads file metadata without scanning the payload. Receivers request
+the blocks they need, verify them into a sparse durable cache, and can read a
+verified range before the entire file arrives. A final whole-file SHA-256 and
+SRP/4 Merkle seal are required before publishing a complete file.
+
+Rust and Python implement the same wire and checkpoint formats independently.
+QLF6/SRP/3 and QLF5 remain explicit compatibility profiles; existing checkpoints
+are kept separate and are never reinterpreted as QLF7 state.
 
 **QLCP, QLStatus, QLConnect and QLDisconnect**, plus QLServe, QLKeygen, QLTrust,
 QLPing and QLDoctor, retain the connected-host workflow introduced in 6.1.0.
@@ -14,8 +20,8 @@ Install the Python package for these tools; the independent Rust transport CLI
 also exposes the new large-file profile.
 
 Start with the [two-machine tools guide](docs/TOOLS_6_2.md). The
-[QLHttp protocol draft](docs/QLHTTP_DRAFT.md) is reserved for implementation in
-**6.2.1**; the planned 6.1.1 is skipped and no HTTP runtime is included in this release. The
+[QLHttp protocol draft](docs/QLHTTP_DRAFT.md) remains future work; 6.2.1 is the
+SRP/4 integration release and includes no HTTP runtime. The
 [ecosystem roadmap](docs/ECOSYSTEM_ROADMAP.md) distinguishes delivered commands
 from future tool concepts and explains why each would be useful.
 
@@ -39,7 +45,8 @@ automatic.
 | Scheduling | Interactive/normal/bulk priorities; one aggregate congestion controller and pacer per connection; bounded evidence-based fast recovery |
 | Reliable control | Credit and lifecycle frames survive loss; ACKs use separate derived protection state |
 | Ownership and limits | Single-owner pump, bounded queues/streams/replay state and fail-closed record budgets |
-| Large files | QLF6 receiver grants, four logical lanes, 64 KiB verified shards in 8 MiB windows, SHA-256 plus Merkle commitment; preserved legacy QLF5 |
+| Progressive files | QLF7 metadata-only preparation, bounded receiver demands, sparse verified reads and resume, final SHA-256 plus SRP/4 Merkle seal |
+| File compatibility | Preserved QLF6/SRP/3 adaptive lanes and QLF5 sequential checkpoints; explicit capability negotiation and separate state |
 
 The V6 transport introduced in software **0.6.0** adds the explicit **QLS6** session service and **QSH6** codec over
 the existing **QLP5** handshake/envelope. The V5 message, object, file and checkpoint
@@ -49,8 +56,9 @@ This remains experimental software without an independent external audit.
 Start with the [V6 application guide](docs/COMMUNICATION_V6.md),
 [session contract](docs/SESSION_V6.md), [Shard format](docs/SHARD_V6.md),
 [Shard Rush integration](docs/SHARD_RUSH_INTEGRATION.md),
-[security model](SECURITY.md) and [6.2.0 validation](docs/audits/V6_2_VALIDATION.md).
-[6.2.0 release notes](docs/releases/v6.2.0.md) describe the SRP/3 adaptation;
+[security model](SECURITY.md) and [6.2.1 validation](docs/audits/V6_2_1_VALIDATION.md).
+[6.2.1 release notes](docs/releases/v6.2.1.md) describe the SRP/4 integration;
+[6.2.0 release notes](docs/releases/v6.2.0.md) describe the earlier SRP/3 adaptation;
 [6.1.0 release notes](docs/releases/v6.1.0.md) describe the tools foundation;
 [0.6.0 release notes](docs/releases/v0.6.0.md) describe the preceding transport work.
 The existing [0.5.1 release](https://github.com/WebWalker3D/Quantum-Leap/releases/tag/v0.5.1)
@@ -70,7 +78,8 @@ QLPing bob
 QLCP model.gguf bob:model.gguf
 QLCP bob:model.gguf downloaded-model.gguf
 # Require the new profile, or explicitly select legacy compatibility:
-QLCP another-model.gguf bob:another-model.gguf --protocol 6
+QLCP another-model.gguf bob:another-model.gguf --protocol 7
+QLCP srp3-file.bin bob:srp3-file.bin --protocol 6
 QLCP legacy-file.bin bob:legacy-file.bin --protocol 5
 QLDisconnect bob
 ```
@@ -78,16 +87,18 @@ QLDisconnect bob
 Lowercase commands (`qlcp`, `qlstatus`, and so on) and `ql <verb>` are equivalent.
 QLCP requires one local and one named remote endpoint. It authenticates the file
 manifest over persistent QLS6 control and uses a separate authenticated data
-association. Default `--protocol auto` prefers QLF6 only when the authenticated
-peer offers it; old peers remain on QLF5. A started operation never silently
+association. Default `--protocol auto` prefers QLF7 when the authenticated peer
+offers it, then QLF6, then QLF5. A started operation never silently
 changes profile after failure. Tool listeners support POSIX and UDP over IPv4/IPv6,
 with an explicit pinned peer and export directory per listener.
 
-QLF6 adapts the mechanisms in
-[Shard Rush 0.4.0/SRP/3](https://github.com/WebWalker3D/Shard-Rush/releases/tag/v0.4.0),
-retaining QL authentication and transport. It does not embed Shard Rush's C++
-TCP/TLS engine or inherit its benchmark results. See the
-[QLF6 contract](docs/FILE_V6.md) and
+QLF7 adapts the progressive source, verified-reader and sealing mechanisms in
+[Shard Rush SRP/4](https://github.com/WebWalker3D/Shard-Rush), retaining QL
+authentication and transport. Its chunk and Merkle hashes match pinned SRP/4
+vectors; its QLS6 application framing is specific to Quantum Leap. It does not
+embed Shard Rush's C++ TCP/TLS engine or KAIRO/1 carrier, and does not inherit
+their benchmark results. See the [QLF7 contract](docs/FILE_V7.md),
+[preserved QLF6 contract](docs/FILE_V6.md) and
 [mechanism mapping](docs/SHARD_RUSH_INTEGRATION.md).
 
 ## Try persistent communication APIs
@@ -118,14 +129,28 @@ remain visible. Application bytes are always encrypted and authenticated.
 
 | Profile | Selection and recovery |
 |---|---|
-| QLF6 | QLCP negotiates it by default with capable peers; low-level `send-file`/`receive-file` require `--protocol 6`. Receiver grants, four logical lanes, verified per-shard checkpoints, bounded reassignment and final SHA-256 plus Merkle verification. |
+| QLF7 / SRP/4 | Preferred by QLCP with capable peers; low-level `send-file`/`receive-file` require `--protocol 7`. No initial payload scan, bounded receiver demands, sparse verified resume and `read-file` partial reads. Full SHA-256 and SRP/4 seal before publication. |
+| QLF6 / SRP/3 | Explicit `--protocol 6` or negotiated compatibility. Receiver grants, four logical lanes, verified per-shard checkpoints, bounded reassignment and final SHA-256 plus Merkle verification. |
 | QLF5 | Explicit `QLCP --protocol 5`, old tool peers, and the default low-level CLI. Ordered 8 MiB segments, verified-prefix resume and the original checkpoint format. |
 
-Both profiles use private state, bounded memory, exact manifest/peer binding and
-no-replace publication. QLF6 retains verified pieces in one active 8 MiB window;
-it does not retain a whole-file shard inventory in memory. Complete connection
-loss still requires verified recovery. Its logical lanes share the same path,
-and the Merkle root does not provide proof exchange or partial-file access.
+All profiles use private state, bounded memory, exact manifest/peer binding and
+no-replace publication. QLF7 holds a bounded packed block catalogue and requests
+at most four blocks within an 8 MiB work budget (one larger block alone). Its
+canonical block size grows from 64 KiB to at most 64 MiB to keep the catalogue
+within 1,048,576 entries; the logical maximum is 64 TiB, with a default 1 TiB
+receiver quota. These are format/configuration bounds, not tested transfer sizes.
+
+QLF7 partial reads authenticate each block against the pinned source's current
+generation. The source supplies the complete SHA-256 and Merkle seal only after
+all blocks are verified. An initial generation identifier is not a preapproved
+whole-file content hash. `read-file` leaves the reserved whole-file target
+unpublished, even with `--complete`; ordinary file transfer publishes only after
+full verification. Partial reader closure cannot count as a successful bulk copy.
+
+See the [partial-reader commands and API](docs/TOOLS_6_2.md#read-a-verified-range)
+and [trust boundary](docs/FILE_V7.md#verification-and-trust). This supplies a
+building block for model streaming; expXa/GGUF demand paging and production
+inference before download completion are separate integrations.
 
 ### Preserved QLF5 contract
 

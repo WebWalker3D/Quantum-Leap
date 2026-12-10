@@ -1,4 +1,43 @@
-# Shard Rush concepts in Quantum Leap 6.2 and earlier
+# Shard Rush concepts in Quantum Leap 6.2.1 and earlier
+
+## 6.2.1: SRP/4 progressive delivery and verified readers
+
+The pinned SRP/4 reference is Shard Rush commit
+[`d23a33863cab588e499d55cd8fd9652321daba4f`](https://github.com/WebWalker3D/Shard-Rush/tree/d23a33863cab588e499d55cd8fd9652321daba4f).
+The independent Python and Rust [QLF7 implementations](FILE_V7.md) carry its
+progressive transfer mechanisms over QL's existing QLS6 sessions. QLCP now
+prefers QLF7 from the authenticated capability offer. The older QLF6/SRP/3 and
+QLF5 wire formats and checkpoint namespaces remain available explicitly.
+
+| SRP/4 mechanism | QL 6.2.1 implementation | Boundary |
+|---|---|---|
+| Lazy progressive source | Metadata-only preparation; hash a requested block when it is demanded | A source generation is bound to the pinned source and checked metadata, not an initial independently approved whole-file hash |
+| Verified positional reads | `VerifiedReader.read_at` and `read-file` verify whole backing blocks before returning a bounded range | Complete-file output remains unpublished; no transparent mmap or model loader is included |
+| Sparse durable cache | Private staging and per-block checksummed hints; rehash selected cached bytes against current authenticated descriptors | Opening state does not scan or trust all cached payload; a damaged partial block is refetched |
+| Exact chunk and Merkle hashes | SRP/4 domain separation, indexed/positioned leaves, odd-child duplication and final geometry-bound seal | Independent vectors include the pinned upstream 8195-byte odd-tree case; SRP/3 hash definitions are unchanged |
+| End-of-transfer seal | Full source scan checks prior descriptors; receiver independently checks ordinary SHA-256 and SRP/4 seal | Whole-file publication requires both checks and durability barriers |
+| Explicit reader closure | Partial-serving outcome distinct from a durable full-file receipt | A normal bulk sender cannot report success when a reader stops early |
+
+QLF7 combines the authenticated block descriptor and literal data in one reply,
+or sends only the descriptor when a freshly rehashed receiver hint matches.
+It permits four bounded outstanding demands on one bulk stream. These are QL
+application framing decisions, not a claim of native SRP/4 wire compatibility.
+QLS6 remains the sole congestion, pacing, loss-recovery and cryptographic owner.
+Drained associations rotate before the record lifetime; checkpoints never save
+traffic keys. No Shard Rush C++ engine, TCP/TLS/shared-token mechanism or KAIRO/1
+carrier is imported.
+
+The first QLF7 profile uses literal data and verified cache elision. It does not
+use QLF6's QSH6 compression or lane scheduler; those remain in the compatibility
+profile. `--literal` also disables cache elision. Receiver-driven demand serves
+different access patterns from ordered adaptive grants, so fewer preparation
+reads or transferred cache bytes must not be presented as a blanket throughput
+win. Local transfer validation is not a WAN performance comparison.
+
+This creates an integration point for an expXa/GGUF loader that can request
+needed tensors and wait for verified bytes. Production inference on incomplete
+models, remote expert paging and model-state continuity remain separate runtime
+work. Nothing in this release changes a model, expert routing or live Kairo.
 
 ## 6.2.0: SRP/3 scheduling, recovery and commitment
 
@@ -37,8 +76,8 @@ correctness, latency, CPU/memory and datagram accounting. Per-shard durability
 adds filesystem synchronization work, so throughput depends on storage as well
 as network conditions.
 
-QLHttp remains specification-only in this release. Its implementation milestone
-is now **6.2.1**, after the 6.2.0 transfer and tool foundation.
+QLHttp remained specification-only in 6.2.0. The subsequent 6.2.1 release is
+the SRP/4 integration above; QLHttp is retained as future work.
 
 ## V6: reuse for protocol communication
 

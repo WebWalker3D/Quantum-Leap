@@ -337,6 +337,18 @@ pub fn accept<'a>(
     peer: &Pin,
     end: Instant,
 ) -> io::Result<Connection<'a>> {
+    accept_shared(socket, me, peer, end)
+}
+
+// QLF7 holds an exclusive public Carrier borrow for its complete reader lifetime.
+// Its internal shared reborrow permits replacing a drained Connection without
+// self-referential storage. It must drop the old owner before calling again.
+pub(crate) fn accept_shared<'a>(
+    socket: &'a Carrier,
+    me: &Identity,
+    peer: &Pin,
+    end: Instant,
+) -> io::Result<Connection<'a>> {
     if socket.local_addr()?.ip().is_unspecified() {
         return Err(input("session receiver requires a concrete bind"));
     }

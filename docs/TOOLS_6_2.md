@@ -1,10 +1,12 @@
-# Quantum Leap 6.2.0 operator guide
+# Quantum Leap 6.2.1 operator guide
 
-6.2.0 retains the nine connected-host tools and adds the QLF6 file profile,
-adapted from Shard Rush 0.4.0/SRP/3. QLCP can use adaptive receiver grants,
-independently verified pieces, bounded lane recovery and a Merkle commitment.
-The tools still use explicitly pinned identities and QL's own encrypted
-UDP transport. QLHttp remains a draft for **6.2.1**; 6.1.1 is skipped.
+6.2.1 makes the QLF7/SRP/4 profile the preferred QLCP transfer mode. It starts
+from file metadata, serves receiver-selected blocks, and retains a sparse
+verified cache across interruption. The low-level verified reader can obtain a
+range before the full file is present. Whole-file publication still requires
+both SHA-256 and an SRP/4 Merkle seal. QLF6/SRP/3 and QLF5 remain compatible.
+The nine tools retain explicitly pinned identities and QL's encrypted UDP
+transport. QLHttp remains a draft for a later milestone.
 
 ## Install and provision two hosts
 
@@ -45,8 +47,8 @@ upgrading does not rotate them or silently replace host pins.
 
 After upgrading an existing installation, restart `QLServe` and disconnect and
 reconnect saved QL agents so both processes load the new implementation and
-exchange fresh capabilities. An already running 6.1.0 process continues to
-offer QLF5 until restarted.
+exchange fresh capabilities. Already running 6.1.0/6.2.0 processes continue to
+advertise their old profiles until restarted.
 
 ## Connect, copy and inspect
 
@@ -71,13 +73,15 @@ requires a responsive existing agent connection.
 
 ```bash
 QLCP model.gguf bob:model.gguf --protocol auto
+QLCP model.gguf bob:model.gguf --protocol 7
 QLCP model.gguf bob:model.gguf --protocol 6
 QLCP model.gguf bob:model.gguf --protocol 5
 ```
 
 | Selection | Behavior before file preparation |
 |---|---|
-| `auto` (default) | Select QLF6 when the authenticated peer advertises it; otherwise select the mutually supported legacy QLF5 profile |
+| `auto` (default) | Select the highest mutually advertised profile in order QLF7, QLF6, QLF5 |
+| `7` | Require QLF7/SRP/4; fail before transfer if the connected peer does not offer it |
 | `6` | Require an explicit QLF6 capability; fail if the connected peer does not offer it |
 | `5` | Select the original sequential QLF5 file contract |
 
@@ -87,7 +91,7 @@ server means QLF5 only. A malformed offer fails closed. A ready response must
 retain the selected profile and exact authorized manifest. Once an operation
 starts, failures do not cause a profile downgrade or an unrequested retry.
 
-QLCP stores QLF5 and QLF6 checkpoints in separate managed namespaces. Changing
+QLCP stores QLF5, QLF6 and QLF7 checkpoints in separate managed namespaces. Changing
 profiles is not a conversion of an unfinished or completed operation. Repeat
 the same source, destination and profile to reconcile that operation.
 
@@ -100,12 +104,88 @@ python -m quantum_leap receive-file --help
 ```
 
 Their `--protocol` option defaults to `5` to preserve existing scripts; choose
-`--protocol 6` on both endpoints for QLF6. External basis files remain a QLF5
-feature. QLF6 uses the bounded QSH6 representation for each shard, with RAW,
-ZERO, REPEAT and optional bounded RLE1; it does not discover a private basis
-catalogue or embed Zstandard. `--literal` disables content-dependent savings.
+`--protocol 7` on both endpoints for QLF7. External basis files remain a QLF5
+feature. QLF7 sends literal blocks or authenticated reuse descriptors for
+matching cached blocks. It does not use QSH6 compression, ZERO/REPEAT coding or
+external bases. `--literal` forces data bytes even for matching cached blocks.
+The preserved QLF6 profile uses bounded QSH6 RAW/ZERO/REPEAT/RLE1 representation.
 
-## How QLF6 changes a copy
+## How QLF7 changes a copy
+
+The authenticated tools connection authorizes an operation ID, generation,
+size and canonical block geometry. Preparation performs no payload reads. The
+generation binds the opened source's identity and metadata, including nanosecond
+mtime/ctime, to the source pin. It is an authenticated source assertion, not a
+whole-file hash known in advance. Source mutation invalidates the operation.
+
+The data association uses one interactive control stream and one bulk data
+stream, sharing QLS6's congestion controller, pacer and flow control. The
+receiver pipelines at most four demands within an 8 MiB requested-data budget;
+a block larger than that runs alone. Blocks begin at 64 KiB; very large files
+use larger canonical blocks, up to 64 MiB, to cap the inventory at 1,048,576
+entries. The format maximum is 64 TiB. It does not imply that a file that large
+has been tested.
+
+A demanded block is hashed by the source and sent with its descriptor in one
+application response. The receiver verifies the actual bytes, syncs staging,
+then syncs its hint record before acknowledging verified progress. Cached
+blocks are rehashed on demand and authenticated against the current source;
+saved hints alone never authorize a read. A damaged incomplete cache block is
+refetched. Corruption of an already published file fails closed.
+
+Once every block is verified, the source scans the file and checks all previously
+served descriptors while calculating conventional SHA-256 and the SRP/4 Merkle
+seal. The receiver independently checks both. Only then can a bulk copy sync and
+publish the target through a no-replace link. This moves the complete hash scan
+to completion; it does not remove final verification work.
+
+Associations rotate with fresh keys at drained work boundaries before QLS6's
+record lifetime is exhausted. A completely lost association requires an explicit
+rerun. Sparse state persists, while traffic keys and counters do not.
+
+See [FILE_V7.md](FILE_V7.md) for exact framing, verification and checkpoint order.
+
+## Read a verified range
+
+The low-level reader is available in both implementations. Provision the same
+identity and public peer pins as for low-level file transfer, then start the
+reader on the receiving host before starting the source:
+
+```bash
+# Receiver: reserve whole.gguf as the eventual full-file target, but read only
+# this 4 KiB range into a separate, previously absent file.
+python -m quantum_leap read-file \
+  --identity receiver.key --peer sender.pub --bind 192.0.2.20 --port 49402 \
+  --output whole.gguf --state-dir .model-cache \
+  --offset 1048576 --length 4096 --range-output sample.bin
+
+# Source: --reader permits the receiver to stop after a partial read.
+python -m quantum_leap send-file --protocol 7 --reader \
+  --identity sender.key --peer receiver.pub --host 192.0.2.20 --port 49402 \
+  --input model.gguf
+```
+
+Replace `python -m quantum_leap` with `./target/debug/quantum-leap` for Rust.
+Use the receiver's concrete local address; QLS6 requires a concrete bind.
+The `read-file` command selects QLF7 directly. Each read result is capped at
+8 MiB, but the implementation verifies whole backing blocks before returning
+the requested bytes. `--range-output` uses no-replace creation and must differ
+from the reserved whole-file output. Without it, the command prints the range
+length and SHA-256 while leaving the verified bytes in the private cache.
+
+`--complete` fetches the rest and verifies the final seal, while still leaving
+the whole-file output unpublished. The Python `file_v7.VerifiedReader` and Rust
+`file_v7::VerifiedReader` APIs expose `read_at`, `complete`, `publish`, and
+`close`; only explicit publication or a normal full receive publishes the file.
+An ordinary `send-file` without `--reader` treats early reader closure as a
+failed/incomplete bulk transfer. The source's partial-reader outcome is distinct
+from its successful whole-file receipt.
+
+This is a verified file-access primitive. A model runtime still needs a loader
+that requests the required tensor blocks; an ordinary mmap of an incomplete
+staging file must not be used. expXa/GGUF paging is not implemented by this release.
+
+## Preserved QLF6 behavior
 
 The authenticated tools connection authorizes the exact file manifest, including
 its conventional SHA-256 and Merkle root. A separate pinned QLS6 data association
@@ -141,7 +221,7 @@ Rerun an unchanged operation with its original profile to resume or reconcile:
 
 ```bash
 QLCP large-model.gguf bob:models/large-model.gguf \
-  --protocol 6 --timeout 1800 --transfer-timeout 21600
+  --protocol 7 --timeout 1800 --transfer-timeout 21600
 ```
 
 `--timeout` bounds a phase, including hashing; `--transfer-timeout` optionally
@@ -149,9 +229,8 @@ caps the complete operation. The server can impose its own cap and file quota.
 The default per-file quota is 1 TiB, which is a configuration limit rather than
 evidence of a tested 1 TiB transfer.
 
-A total data-association failure still requires verified resume. Logical lanes
-share the same network path; a lane recovery feature does not make the host or
-network permanently reachable. Integrity, authentication, framing and disk
+A total data-association failure still requires verified resume. Both profiles
+share one network path per association. Integrity, authentication, framing and disk
 errors abort instead of being retried as ordinary packet loss.
 
 A missing final receipt can leave the sender uncertain even after the receiver
@@ -165,12 +244,22 @@ Disconnecting a connection does not mean a remote file operation was rolled back
 QLStatus --json
 QLStatus bob --json
 QLDoctor --json
-QLCP model.gguf bob:model.gguf --protocol 6 --json
+QLCP model.gguf bob:model.gguf --protocol 7 --json
 ```
 
 Status distinguishes local support, peer-advertised file profiles, the selected
 job profile and actual connection liveness. Connection statistics expose RTT,
-congestion and recovery observations. QLF6 receipts include `merkle_root`,
+congestion and recovery observations. QLF7 receipts include `merkle_root`,
+`verified_shards` and `resumed_bytes`, alongside SHA-256, operation ID and size.
+For QLF7, `encoded_size` counts accepted literal block data only, excluding
+descriptors and transport overhead. `resumed_bytes` counts blocks rehashed and
+accepted as reuse in this invocation; their sum equals the final file size.
+`resumed_from` is the contiguous reused prefix, so a warm tail can have positive
+`resumed_bytes` with `resumed_from == 0`. Merely opening a cache counts nothing.
+A fully revalidated local publication recovery classifies its bytes as reused;
+network completion still authenticates all blocks against the current source.
+
+QLF6 receipts retain `merkle_root`,
 `verified_shards`, `reassigned_shards`, `recovered_lanes` and `resumed_bytes`,
 alongside ordinary SHA-256, operation ID, logical size and encoded byte counts.
 `resumed_from` is the initial durable prefix; `resumed_bytes` also includes the
@@ -192,5 +281,5 @@ existing `encoded_bytes` key for that encoded-size counter.
   tools do not configure routers, firewalls, NAT traversal or relays.
 - Recursive synchronization, remote-to-remote copies, Windows agents and
   browser integration remain future work.
-- QLHttp implementation is planned for **6.2.1**, with the current
+- QLHttp remains a future implementation, with its current
   [draft](QLHTTP_DRAFT.md) retained for review.

@@ -314,9 +314,9 @@ class CopyV6Tests(unittest.TestCase):
             stack.enter_context(patch.object(q.secrets, "token_hex", side_effect=AssertionError("unknown profile allocated job")))
             stack.enter_context(patch.object(q.ft, "prepare_source", side_effect=AssertionError("unknown profile opened source")))
             with self.assertRaisesRegex(ValueError, "profile"):
-                self.job({"direction": "push", "path": "remote", "profile": "qlf7"})
+                self.job({"direction": "push", "path": "remote", "profile": "qlf8"})
             with self.assertRaisesRegex(ValueError, "profile"):
-                q.prepare_push(self.base / "missing", self.client, self.server.public_key(), "remote", profile="qlf7")
+                q.prepare_push(self.base / "missing", self.client, self.server.public_key(), "remote", profile="qlf8")
         self.assertEqual(list(self.root.iterdir()), [])
 
 

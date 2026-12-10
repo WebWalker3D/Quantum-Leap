@@ -34,7 +34,7 @@ import time
 APP = "quantum-leap/tools/1"
 MAX_MESSAGE = 8192
 MAX_PENDING = 8
-BULK_PROFILES = ("qlf6", "qlf5")
+BULK_PROFILES = ("qlf7", "qlf6", "qlf5")
 COPY_METRICS = frozenset(("verified_shards", "reassigned_shards", "recovered_lanes",
                           "active_lanes", "encoded_size", "durable_prefix"))
 
@@ -60,8 +60,8 @@ def bulk_profiles(hello):
 
 def select_bulk_profile(offered, choice="auto"):
     """Select before preparation; never change profile after an uncertain copy."""
-    if choice not in ("auto", "5", "6"):
-        raise ToolError("invalid", "copy protocol must be auto, 5 or 6")
+    if choice not in ("auto", "5", "6", "7"):
+        raise ToolError("invalid", "copy protocol must be auto, 5, 6 or 7")
     if type(offered) not in (tuple, list) or any(type(item) is not str for item in offered):
         raise ToolError("protocol", "missing negotiated bulk profiles")
     selected = (next((item for item in BULK_PROFILES if item in offered), None)
@@ -75,7 +75,7 @@ def copy_metrics(value):
     if (type(value) is not dict or not value or set(value) - COPY_METRICS
             or any(type(count) is not int or not 0 <= count < (1 << 64) for count in value.values())
             or value.get("active_lanes", 0) > 4):
-        raise ToolError("invalid", "invalid QLF6 diagnostic counters")
+        raise ToolError("invalid", "invalid copy diagnostic counters")
     return dict(value)
 
 

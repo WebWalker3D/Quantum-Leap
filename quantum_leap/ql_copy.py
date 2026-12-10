@@ -49,7 +49,7 @@ _MANIFEST_KEYS = {"operation_id", "size", "digest", "basis_size", "basis_digest"
 
 
 def _profile(value):
-    if type(value) is not str or value not in ("qlf5", "qlf6"):
+    if type(value) is not str or value not in ("qlf5", "qlf6", "qlf7"):
         raise ValueError("unsupported copy profile")
     return value
 
@@ -57,12 +57,22 @@ def _profile(value):
 def _module(profile):
     if _profile(profile) == "qlf5":
         return ft
+    if profile == "qlf7":
+        from . import file_v7
+        return file_v7
     from . import file_v6
     return file_v6
 
 
 def _manifest_profile(manifest):
-    return "qlf6" if hasattr(manifest, "merkle_root") else "qlf5"
+    from . import file_v6, file_v7
+    if isinstance(manifest, file_v7.Manifest):
+        return "qlf7"
+    if isinstance(manifest, file_v6.Manifest):
+        return "qlf6"
+    if isinstance(manifest, ft.Manifest):
+        return "qlf5"
+    raise TypeError("expected a supported file Manifest")
 
 
 @contextmanager
@@ -87,6 +97,9 @@ def manifest_to_json(manifest):
     profile = _manifest_profile(manifest)
     if not isinstance(manifest, _module(profile).Manifest):
         raise TypeError("expected a file Manifest")
+    if profile == "qlf7":
+        return {"operation_id": manifest.operation_id.hex(), "generation": manifest.generation.hex(),
+                "size": manifest.size, "block_size": manifest.block_size, "count": manifest.count}
     value = {"operation_id": manifest.operation_id.hex(), "size": manifest.size,
              "digest": manifest.digest.hex(), "basis_size": manifest.basis_size,
              "basis_digest": manifest.basis_digest.hex(), "flags": manifest.flags}
@@ -97,6 +110,16 @@ def manifest_to_json(manifest):
 
 def manifest_from_json(value, *, profile="qlf5"):
     profile = _profile(profile)
+    if profile == "qlf7":
+        expected = {"operation_id", "generation", "size", "block_size", "count"}
+        if type(value) is not dict or set(value) != expected:
+            raise ValueError("invalid progressive file offer fields")
+        manifest = _module(profile).Manifest(
+            _hex(value["operation_id"], 16, "operation ID"), value["size"],
+            _hex(value["generation"], 32, "source generation"), value["block_size"])
+        if type(value["count"]) is not int or value["count"] != manifest.count:
+            raise ValueError("progressive file block count mismatch")
+        return manifest
     expected = _MANIFEST_KEYS | ({"merkle_root"} if profile == "qlf6" else set())
     if type(value) is not dict or set(value) != expected:
         raise ValueError("invalid file manifest fields")
@@ -232,7 +255,7 @@ def _state_leaf(alias, leaf, profile="qlf5"):
     if type(alias) is not str or not alias or len(alias.encode("utf-8")) > 256:
         raise ValueError("invalid peer alias")
     profile = _profile(profile)
-    domain = b"QLCP/state\0" if profile == "qlf5" else b"QLCP/state/qlf6\0"
+    domain = b"QLCP/state\0" if profile == "qlf5" else b"QLCP/state/" + profile.encode("ascii") + b"\0"
     return sha256(domain + alias.encode("utf-8") + b"\0" + leaf).hexdigest().encode()
 
 
@@ -252,10 +275,42 @@ def _state_path(output, alias, *, profile="qlf5"):
         files._discard(os.close, fd)
 
 
+def _committed_progressive_source(state, output, source, info):
+    """Prove the private publication alias without prehashing a progressive source."""
+    from . import file_v7
+
+    def read(name, length):
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=state)
+        try:
+            ft._check_regular(os.fstat(fd), private=True)
+            raw = os.read(fd, length + 1)
+            if len(raw) != length:
+                raise ValueError("invalid progressive publication metadata length")
+            return raw
+        finally:
+            os.close(fd)
+
+    marker = file_v7.decode_marker(read(b"qlf7.marker", 512))
+    seal = file_v7.decode_seal(read(b"qlf7.seal", 160))
+    parent = os.fstat(output.parent_fd)
+    stage = os.stat(b"qlf7.stage", dir_fd=state, follow_symlinks=False)
+    ft._check_regular(stage, private=True)
+    return (seal.phase == 2 and marker.leaf == output.leaf
+            and (marker.parent_dev, marker.parent_ino) == (parent.st_dev, parent.st_ino)
+            and (marker.stage_dev, marker.stage_ino) == (info.st_dev, info.st_ino)
+            and (stage.st_dev, stage.st_ino) == (info.st_dev, info.st_ino)
+            and stage.st_nlink == 2 and stage.st_size == source.manifest.size
+            and marker.sender_pin == source.receiver_pin and marker.receiver_pin == source.sender_pin
+            and seal.operation_id == marker.manifest.operation_id
+            and seal.generation == marker.manifest.generation
+            and seal.size == marker.manifest.size == source.manifest.size
+            and (not hasattr(source.manifest, "digest") or seal.digest == source.manifest.digest))
+
+
 def _check_source_links(source, output, alias):
     """Reject outside hardlink aliases; recognize our own committed stage link.
 
-    Both file profiles retain a staging hardlink for crash reconciliation.
+    File profiles retain a staging hardlink for crash reconciliation.
     Only that exact, private, committed second name is accepted for export.
     """
     info = os.fstat(source.fd)
@@ -268,13 +323,18 @@ def _check_source_links(source, output, alias):
         stack.callback(files._discard, os.close, state_parent)
         _directory_policy(state_parent, private=True)
         proven = False
-        for profile in ("qlf6", "qlf5"):
+        for profile in ("qlf7", "qlf6", "qlf5"):
             try:
                 with ExitStack() as candidate:
                     state = os.open(_state_leaf(alias, output.leaf, profile),
                                     os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=state_parent)
                     candidate.callback(files._discard, os.close, state)
                     _directory_policy(state, private=True)
+                    if profile == "qlf7":
+                        proven = _committed_progressive_source(state, output, source, info)
+                        if proven:
+                            break
+                        continue
                     fd = os.open(b"checkpoint", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=state)
                     candidate.callback(files._discard, os.close, fd)
                     ft._check_regular(os.fstat(fd), private=True)
@@ -289,7 +349,8 @@ def _check_source_links(source, output, alias):
                               and cp.sender_pin == source.receiver_pin and cp.receiver_pin == source.sender_pin
                               and cp.service == crypto.service_id(crypto.FILE_SERVICE)
                               and cp.manifest.size == source.manifest.size
-                              and cp.manifest.digest == source.manifest.digest)
+                              and (not hasattr(source.manifest, "digest")
+                                   or cp.manifest.digest == source.manifest.digest))
                     if proven:
                         break
             except FileNotFoundError:
@@ -466,7 +527,7 @@ def _ready(ready, expected_profile=None):
     if expected_profile is not None and profile != _profile(expected_profile):
         raise ValueError("ready response differs from the selected copy profile")
     manifest = manifest_from_json(ready.get("manifest"), profile=profile)
-    if manifest.flags:
+    if profile != "qlf7" and manifest.flags:
         raise ValueError("QLCP does not accept a peer-selected basis")
     return port, token, manifest, profile
 
@@ -518,7 +579,7 @@ def run_transfer(direction, local_path, ready, identity, peer, host, *, source=N
             rendezvous_timeout = min(timeout, transport.remaining(owner.budget.end))
         _rendezvous(sock, addr, token, rendezvous_timeout, cancel)
         gate = _JobSocket(sock, host, peer=addr, cancel=cancel)
-        extra = {"metrics": metrics} if profile == "qlf6" else {}
+        extra = {"metrics": metrics} if profile in ("qlf6", "qlf7") else {}
         if direction == "push":
             return module.send_file_on(gate, addr, identity, peer, source, progress=progress, **extra)
         return module.receive_file_on(gate, identity, peer, store, progress=progress, **extra)
@@ -531,6 +592,9 @@ def receipt_details(receipt):
     if profile == "qlf6":
         value.update(merkle_root=receipt.merkle_root.hex(), verified_shards=receipt.verified_shards,
                      reassigned_shards=receipt.reassigned_shards, recovered_lanes=receipt.recovered_lanes,
+                     resumed_bytes=receipt.resumed_bytes)
+    elif profile == "qlf7":
+        value.update(merkle_root=receipt.merkle_root.hex(), verified_shards=receipt.verified_shards,
                      resumed_bytes=receipt.resumed_bytes)
     return value
 
@@ -581,7 +645,7 @@ class ServerJob:
         manifest = manifest_from_json(request.get("manifest"), profile=profile) if direction == "push" else None
         if direction == "pull" and "manifest" in request:
             raise ValueError("pull manifest is selected by the exporting server")
-        if manifest is not None and (manifest.size > maximum or manifest.flags):
+        if manifest is not None and (manifest.size > maximum or (profile != "qlf7" and manifest.flags)):
             raise ValueError("requested file exceeds server policy or selects a basis")
         family = carriers.family_for(peer_ip)
         peer_ip = carriers.ip_address(peer_ip, family)
@@ -679,7 +743,7 @@ class ServerJob:
                 self._update(state="transferring")
                 progress = lambda offset: self._update(offset=offset)
                 extra = ({"metrics": lambda values: self._update(**copy_metrics(values))}
-                         if profile == "qlf6" else {})
+                         if profile in ("qlf6", "qlf7") else {})
                 if direction == "push":
                     receipt = module.receive_file_on(gate, key, peer, owner, progress=progress, **extra)
                 else:

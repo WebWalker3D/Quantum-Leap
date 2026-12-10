@@ -33,7 +33,7 @@ import tempfile
 import tomllib
 
 
-VERSION = "6.2.0"
+VERSION = "6.2.1"
 PLATFORM = "linux-x86_64-gnu"
 TARGET = "x86_64-unknown-linux-gnu"
 NOTICE_PREFIXES = ("LICENSE", "COPYING", "NOTICE", "COPYRIGHT")
@@ -263,6 +263,7 @@ def build_release(root, binary, artifacts, platform):
     if assets != verified_python_assets(artifacts):
         raise ReleaseError("distribution input paths changed")
     manifest = {"version": VERSION, "wire_version": 5, "session_profile": "QLS6", "shard_profile": "QSH6",
+                "file_profiles": ["QLF7", "QLF6", "QLF5"], "preferred_file_profile": "QLF7",
                 "platform": platform, "target": TARGET,
                 "source_commit": source_commit, "source_dirty": source_dirty,
                 "rust_version": rust_version,

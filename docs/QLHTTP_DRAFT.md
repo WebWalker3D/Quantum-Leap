@@ -1,7 +1,7 @@
-# QLHttp application protocol — draft for 6.2.1
+# QLHttp application protocol — future draft
 
-**Status: specification only. Package 6.2.0 does not implement QLHttp.** This
-document proposes wire profile **QLH1**, version 1, for a future 6.2.1
+**Status: specification only. Package 6.2.1 does not implement QLHttp.** This
+document proposes wire profile **QLH1**, version 1, for a future
 implementation in Rust and Python. The requirements below describe that proposed
 profile; they are not statements that a handler, command, browser adapter or
 conformance suite already exists. Wire changes remain possible until shared
@@ -19,7 +19,7 @@ The initial profile handles complete bodies up to 16 MiB. It intentionally
 requires known lengths and hashes before sending a body. Indefinite event
 streams, WebSocket, CONNECT tunnels, server push, trailers, informational
 responses and transparent forward proxying need separate future profiles.
-Large durable files continue to use QLF5 and QLCP.
+Large durable files continue to use QLCP's independently versioned file profiles.
 
 QLH1 is not HTTP/1.1, HTTP/2 or HTTP/3 wire syntax. An ordinary browser or HTTP
 client cannot connect directly. This draft does not register a URI scheme or
@@ -92,7 +92,7 @@ heartbeats. It is not an untyped session pool. Sending QLH1 frames, opening an
 HTTP exchange stream or changing the tools hello on that connection would
 violate the implemented tools state machine.
 
-The recommended 6.2.1 ownership key is a **service-scoped connection**:
+The recommended future ownership key is a **service-scoped connection**:
 `(configured peer/pin, role, application, authority, scope_id)`. QLHttp can reuse
 6.1.0's identity provisioning, explicit host trust, private IPC discipline and
 agent lifecycle machinery while establishing a separate QLS6 connection for
@@ -108,7 +108,7 @@ version rather than making old commands silently change scope. IPC paths should
 use a bounded hash of the full ownership key; a remote authority must never
 become an unchecked local pathname.
 
-A simpler initial 6.2.1 implementation may instead provide a dedicated QLHttp
+A simpler initial implementation may instead provide a dedicated QLHttp
 listener/client process and UDP endpoint, with the same identity/trust store
 and clear ownership reporting. The current fixed-peer listener API makes that
 separation practical. Sharing one carrier/listener or multiplexing tools and
@@ -542,9 +542,11 @@ Peer authentication does not turn a gateway into an unrestricted proxy.
 
 ## 10. Implementation and compatibility gates
 
-**6.1.0 and 6.2.0:** this draft and ecosystem plan only; no executable QLHttp claim. The originally proposed 6.1.1 is skipped; 6.2.0 delivers SRP/3-inspired transfer and recovery work.
+**Through 6.2.1:** this draft and ecosystem plan only; no executable QLHttp claim.
+The originally proposed 6.1.1 was skipped; 6.2.0 delivered SRP/3 transfer work,
+and the user-directed 6.2.1 release integrates SRP/4 progressive delivery.
 
-**Planned 6.2.1 candidate:** freeze QLH1 after independent review; implement
+**Future candidate, without a reserved package version:** freeze QLH1 after independent review; implement
 bounded Rust and Python parsers and request/response state machines over the
 existing session API; add an explicit native QLHttp client/server example.
 Start with RAW, then enable negotiated QSH6 only after its vectors and negative
@@ -576,5 +578,5 @@ Release evidence must include:
 **Later, uncommitted milestones:** separately version streaming bodies, trailers,
 HTTP adapters, stronger idempotency services or cache extensions. Adding one
 must define its resource/commit/trust semantics and negotiation; do not reinterpret
-reserved bits or silently downgrade QLH1. Package version 6.2.1 and application
+reserved bits or silently downgrade QLH1. The eventual package version and application
 wire version 1 are separate version spaces, as are QLP5, QLS6 and QSH6.

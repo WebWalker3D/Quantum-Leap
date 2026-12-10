@@ -18,7 +18,7 @@
 
 [package]
 name = "quantum-leap"
-version = "6.2.0"
+version = "6.2.1"
 edition = "2024"
 publish = false
 license = "CPAL-1.0"

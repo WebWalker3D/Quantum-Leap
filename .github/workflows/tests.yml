@@ -58,6 +58,7 @@ jobs:
           python -c "import sys, cryptography; from cryptography.hazmat.backends.openssl.backend import backend; print(sys.version); print('cryptography', cryptography.__version__); print(backend.openssl_version_text())"
           python tools/check_vectors.py
           python tools/check_file_vectors.py
+          python tools/check_file7_vectors.py
       - name: Verify sdist-built wheel outside the source tree
         run: python tools/check_distribution.py
       - name: Verify 6.2 operator tools with working local IPC
@@ -90,7 +91,7 @@ jobs:
 
   rust:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -113,6 +114,7 @@ jobs:
         run: |
           python tools/check_vectors.py
           python tools/check_file_vectors.py
+          python tools/check_file7_vectors.py
       - name: Verify Rust UDP loopback
         run: |
           ./target/debug/quantum-leap demo
@@ -151,6 +153,18 @@ jobs:
           python tools/file_v6_interop.py --size 268435473 --mode mixed --expect-associations 2 --timeout 180
       - name: Verify QLF6 through bounded packet loss and latency
         run: python tools/file_v6_interop.py --size 262161 --resume --literal --ipv6 --drop-every 17 --delay-ms 10 --timeout 180
+      - name: Verify QLF7 SRP4 progressive readers and portable sparse recovery
+        run: |
+          python tools/file_v7_interop.py --size 0
+          python tools/file_v7_interop.py --size 262161
+          python tools/file_v7_interop.py --size 262161 --resume --ipv6
+          python tools/file_v7_interop.py --size 262161 --corrupt
+          python tools/file_v7_interop.py --size 262161 --bulk-close
+          python tools/file_v7_interop.py --size 262161 --complete-reader
+          python tools/file_v7_interop.py --size 262161 --resume --literal
+          python tools/file_v7_interop.py --size 268435473 --expect-associations 2 --timeout 240
+      - name: Verify QLF7 through bounded packet loss and latency
+        run: python tools/file_v7_interop.py --size 262161 --resume --ipv6 --drop-every 17 --delay-ms 10 --timeout 180
       - name: Verify cross-language failures, reordering and acceptance outcomes
         run: python -O tools/fault_matrix.py
       - name: Verify eight-MiB messages at injected latency
@@ -188,6 +202,12 @@ jobs:
           sudo "$(command -v python)" tools/file_v6_interop.py --ip-protocol 254 --size 262161 --resume
           sudo "$(command -v python)" tools/file_v6_interop.py --ip-protocol 253 --ipv6 --size 262161 --resume
           sudo "$(command -v python)" tools/file_v6_interop.py --ip-protocol 254 --ipv6 --size 262161 --resume
+      - name: Verify QLF7 over native IPv4 and IPv6
+        run: |
+          sudo "$(command -v python)" tools/file_v7_interop.py --ip-protocol 253 --size 262161 --resume
+          sudo "$(command -v python)" tools/file_v7_interop.py --ip-protocol 254 --size 262161 --corrupt
+          sudo "$(command -v python)" tools/file_v7_interop.py --ip-protocol 253 --ipv6 --size 262161 --resume
+          sudo "$(command -v python)" tools/file_v7_interop.py --ip-protocol 254 --ipv6 --size 262161 --complete-reader
       - name: Verify native socket fragmentation policy
         run: |
           test_bin=$(cargo +1.100.1 test --locked --lib --no-run --message-format=json | python -c 'import json,sys; print(next(x["executable"] for line in sys.stdin if (x:=json.loads(line)).get("profile",{}).get("test") and x.get("executable")))')

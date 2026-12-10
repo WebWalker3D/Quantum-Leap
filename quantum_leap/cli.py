@@ -30,7 +30,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey, MLDSA65PublicKey
 
 from . import __version__, carriers, crypto, file_transfer as ft, objects, transport as t
-from .files import preflight_output, read_pin, read_regular, validate_output_path, write_new
+from .files import output_parent, preflight_output, read_pin, read_regular, validate_output_path, write_new
 
 
 def keygen(private, public):
@@ -208,12 +208,18 @@ def _transfer_resource(resource):
 def _large_transfer(args, key, peer, port):
     crypto.distinct_pins(key, peer)
     module = ft
-    if args.protocol == "6":
+    reader_mode = getattr(args, "reader", False)
+    if reader_mode and args.protocol != "7":
+        raise ValueError("--reader requires the progressive --protocol 7 profile")
+    if args.protocol in ("6", "7"):
         if args.basis is not None:
-            raise ValueError("QLF6 does not accept an external basis; use --protocol 5 for explicit QLF5 basis reuse")
+            raise ValueError(f"QLF{args.protocol} does not accept an external basis; use --protocol 5 for explicit QLF5 basis reuse")
         if args.command == "receive-file" and args.credit != t.WINDOW:
-            raise ValueError("QLF6 uses fixed QLS6 credits; a custom --credit requires --protocol 5")
-        from . import file_v6 as module
+            raise ValueError(f"QLF{args.protocol} uses fixed QLS6 credits; a custom --credit requires --protocol 5")
+        if args.protocol == "7":
+            from . import file_v7 as module
+        else:
+            from . import file_v6 as module
     sending = args.command == "send-file"
     host = args.host if sending else args.bind
     family = carriers.family_for(host)
@@ -225,7 +231,12 @@ def _large_transfer(args, key, peer, port):
             with _transfer_resource(open_carrier(args.carrier, args.ip_protocol, family)) as sock:
                 if args.local_ip is not None:
                     sock.bind((args.local_ip, 0))
-                receipt = module.send_file_on(sock, (host, port), key, peer, prepared)
+                serve = module.serve_source_on if reader_mode else module.send_file_on
+                receipt = serve(sock, (host, port), key, peer, prepared)
+        if reader_mode and isinstance(receipt, module.PartialOutcome):
+            _report_success(f"Verified reader closed. Operation ID {receipt.operation_id.hex()}. "
+                            f"Logical bytes {receipt.size}. Profile QLF7. Publication none.")
+            return
         status = "Received authenticated file receipt"
     else:
         with _transfer_resource(module.Store(
@@ -239,7 +250,7 @@ def _large_transfer(args, key, peer, port):
                 endpoint = (f"{display_host}:{sock.getsockname()[1]}" if args.carrier == "udp"
                             else f"{host} (raw {version} protocol {args.ip_protocol})")
                 _write_output(f"Listening on {endpoint}\n", sys.stdout, readiness=True)
-                if args.protocol == "6":
+                if args.protocol in ("6", "7"):
                     receipt = module.receive_file_on(sock, key, peer, store)
                 else:
                     receipt = ft.receive_file_on(sock, key, peer, store, args.timeout,
@@ -249,10 +260,46 @@ def _large_transfer(args, key, peer, port):
                     f"Logical bytes {receipt.size}. Durable bytes {receipt.size}. "
                     f"Resumed from {receipt.resumed_from}. Encoded bytes {receipt.encoded_size}. "
                     f"SHA-256 {receipt.digest.hex()}" +
-                    (f". Profile QLF6. Merkle {receipt.merkle_root.hex()}. "
-                     f"Verified shards {receipt.verified_shards}. Reassigned shards {receipt.reassigned_shards}. "
-                     f"Recovered lanes {receipt.recovered_lanes}. Reused verified bytes {receipt.resumed_bytes}"
-                     if args.protocol == "6" else ""))
+                    (f". Profile QLF{args.protocol}. Merkle {receipt.merkle_root.hex()}. "
+                     f"Verified shards {receipt.verified_shards}. Reused verified bytes {receipt.resumed_bytes}"
+                     + (f". Reassigned shards {receipt.reassigned_shards}. Recovered lanes {receipt.recovered_lanes}"
+                        if args.protocol == "6" else "")
+                     if args.protocol in ("6", "7") else ""))
+
+
+def _read_range(args, key, peer, port):
+    """Read authenticated bytes while retaining an unpublished sparse cache."""
+    from . import file_v7
+    crypto.distinct_pins(key, peer)
+    if args.length > 8 * 1024 * 1024:
+        raise ValueError("a read-file result is limited to 8 MiB")
+    if args.credit != t.WINDOW:
+        raise ValueError("read-file uses fixed QLS6 credits")
+    if args.range_output is not None:
+        preflight_output(args.range_output)
+        with output_parent(args.output) as (parent, leaf), output_parent(args.range_output) as (other, other_leaf):
+            one, two = os.fstat(parent), os.fstat(other)
+            if (one.st_dev, one.st_ino, leaf) == (two.st_dev, two.st_ino, other_leaf):
+                raise ValueError("--range-output must differ from the whole-object --output target")
+    family = carriers.family_for(args.bind)
+    with _transfer_resource(file_v7.Store(
+            args.output, args.state_dir, key, peer, maximum=args.max_file_size,
+            timeout=args.timeout, transfer_timeout=args.transfer_timeout)) as store:
+        with _transfer_resource(open_carrier(args.carrier, args.ip_protocol, family)) as sock:
+            sock.bind((args.bind, port))
+            host = f"[{args.bind}]" if family == socket.AF_INET6 else args.bind
+            endpoint = (f"{host}:{sock.getsockname()[1]}" if args.carrier == "udp"
+                        else f"{host} (raw protocol {args.ip_protocol})")
+            _write_output(f"Listening on {endpoint}\n", sys.stdout, readiness=True)
+            with file_v7.VerifiedReader(sock, key, peer, store, args.timeout) as reader:
+                data = reader.read_at(args.offset, args.length)
+                if args.complete:
+                    reader.complete()
+    if args.range_output is not None:
+        write_new(args.range_output, data)
+    _report_success(f"Read offset {args.offset}. Read bytes {len(data)}. "
+                    f"Range SHA-256 {hashlib.sha256(data).hexdigest()}. Profile QLF7. "
+                    f"Complete {'yes' if args.complete else 'no'}.")
 
 
 def _unsigned_decimal(value):
@@ -349,11 +396,12 @@ def main(argv=None):
     rx_obj = commands.add_parser("receive-object", help="reconstruct and publish a verified object")
     tx_file = commands.add_parser("send-file", help="send a large file with verified durable resume")
     rx_file = commands.add_parser("receive-file", help="receive a large file into a durable checkpoint")
+    rx_range = commands.add_parser("read-file", help="read a verified remote range through SRP/4 without publishing the object")
     for command in (tx, tx_obj, tx_file):
         command.add_argument("--host", required=True, help="destination IP address")
         command.add_argument("--local-ip", help="local IP address to bind in raw-ip mode")
         command.add_argument("--input", required=True)
-    for command in (rx, rx_obj, rx_file):
+    for command in (rx, rx_obj, rx_file, rx_range):
         command.add_argument("--bind", default="127.0.0.1", help="local IP address (default 127.0.0.1)")
         command.add_argument("--output", required=True)
         command.add_argument("--credit", type=_unsigned_decimal, default=t.WINDOW,
@@ -363,22 +411,29 @@ def main(argv=None):
     tx_obj.add_argument("--literal", action="store_true", help="encode every shard literally")
     tx_obj.add_argument("--operation-id", type=_operation_id, help="32 hexadecimal digits (random by default)")
     tx_file.add_argument("--literal", action="store_true", help="encode every shard literally")
+    tx_file.add_argument("--reader", action="store_true", help="allow a partial verified reader instead of a full receipt (protocol 7 only)")
     tx_file.add_argument("--operation-id", type=_operation_id,
                          help="32 hexadecimal digits (manifest and peer derived by default)")
-    rx_file.add_argument("--state-dir", required=True, help="private durable checkpoint directory")
-    rx_file.add_argument("--max-file-size", type=_unsigned_decimal,
-                         default=ft.DEFAULT_MAX_FILE_SIZE, help="receiver quota in bytes (default 1 TiB)")
+    for command in (rx_file, rx_range):
+        command.add_argument("--state-dir", required=True, help="private durable checkpoint directory")
+        command.add_argument("--max-file-size", type=_unsigned_decimal,
+                             default=ft.DEFAULT_MAX_FILE_SIZE, help="receiver quota in bytes (default 1 TiB)")
+    rx_range.add_argument("--offset", required=True, type=_unsigned_decimal)
+    rx_range.add_argument("--length", required=True, type=_unsigned_decimal)
+    rx_range.add_argument("--range-output", help="write selected bytes to a separate new file")
+    rx_range.add_argument("--complete", action="store_true", help="verify all remaining content without publishing the object")
+    rx_range.add_argument("--transfer-timeout", type=_seconds, help="optional overall deadline")
     for command in (tx_file, rx_file):
-        command.add_argument("--protocol", choices=("5", "6"), default="5",
+        command.add_argument("--protocol", choices=("5", "6", "7"), default="5",
                              help="explicit large-file profile (default 5 for legacy compatibility)")
         command.add_argument("--transfer-timeout", type=_seconds,
                              help="optional overall deadline, including local file hashing")
-    for command in (tx, rx, tx_obj, rx_obj, tx_file, rx_file):
+    for command in (tx, rx, tx_obj, rx_obj, tx_file, rx_file, rx_range):
         command.add_argument("--port", type=_unsigned_decimal, help="UDP port (required for udp)")
         command.add_argument("--identity", required=True)
         command.add_argument("--peer", required=True)
         command.add_argument("--timeout", type=_seconds, default=600)
-    for command in (check, tx, rx, tx_obj, rx_obj, tx_file, rx_file):
+    for command in (check, tx, rx, tx_obj, rx_obj, tx_file, rx_file, rx_range):
         add_carrier_options(command)
     for command in (check, tx, rx):
         command.add_argument("--service", default=crypto.DEFAULT_SERVICE,
@@ -403,7 +458,9 @@ def main(argv=None):
         else:
             key = MLDSA65PrivateKey.from_seed_bytes(read_regular(args.identity, 32, secret=True))
             peer = MLDSA65PublicKey.from_public_bytes(read_pin(args.peer))
-            if args.command in ("send-file", "receive-file"):
+            if args.command == "read-file":
+                _read_range(args, key, peer, args.port or 0)
+            elif args.command in ("send-file", "receive-file"):
                 _large_transfer(args, key, peer, args.port or 0)
             else:
                 _transfer(args, key, peer, args.port or 0)

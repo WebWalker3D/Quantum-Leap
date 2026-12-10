@@ -526,6 +526,8 @@ class Store(crypto._Owned):
                     return True
                 except FileNotFoundError:
                     return False
+            if present(b"qlf7.marker"):
+                raise ValueError("QLF7 state cannot be opened by a legacy file profile")
             marked = present(b"qlf6.marker")
             if marked and not _file6:
                 raise ValueError("QLF6 state cannot be opened by the legacy file profile")

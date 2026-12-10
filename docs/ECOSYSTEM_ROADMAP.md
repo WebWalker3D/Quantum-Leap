@@ -1,7 +1,8 @@
-# Quantum Leap ecosystem: 6.2.0 and later
+# Quantum Leap ecosystem: 6.2.1 and later
 
 This document records the **6.1.0 operator-tool foundation**, the **6.2.0
-transfer and recovery implementation**, and proposed future products. The
+transfer and recovery implementation**, the **6.2.1 SRP/4 integration**, and
+proposed future products. The
 operator-tool foundation followed
 the earlier 0.6.0 package and does not rename QLP5, QLS6, QSH6, QLO5 or QLF5.
 An entry in a future table is a proposal with prerequisites, not a shipped
@@ -92,13 +93,26 @@ a domain-separated Merkle commitment alongside conventional SHA-256. Session
 fast recovery and profile/recovery diagnostics support the transfer work.
 See [the QLF6 contract](FILE_V6.md) and [6.2 tools guide](TOOLS_6_2.md).
 
-The previously proposed 6.1.1 is skipped. QLHttp implementation moves to 6.2.1;
-6.2.0 does not install an HTTP runtime.
+The previously proposed 6.1.1 was skipped. Neither 6.2.0 nor 6.2.1 installs an
+HTTP runtime.
 
-## Planned 6.2.1: QLHttp, after its specification gates
+## 6.2.1: SRP/4 progressive delivery
 
-[QLHTTP_DRAFT.md](QLHTTP_DRAFT.md) is **specification only through 6.2.0**. The planned
-6.2.1 candidate is a bounded native request/response service over QLS6, with
+QLCP now prefers QLF7 when the peer advertises it. QLF7 prepares a source without
+scanning payload, verifies receiver-selected blocks into a sparse cache and
+provides partial reads through independent Python/Rust APIs and `read-file`.
+A complete file is published only after whole-file SHA-256, an SRP/4 Merkle seal
+and durability barriers. QLF6/SRP/3 remains a selectable compatibility profile.
+See [FILE_V7.md](FILE_V7.md) and [6.2.1 release notes](releases/v6.2.1.md).
+
+This is a foundation for demand-driven model loading; expXa/GGUF loader changes
+and verified production inference before download completion are future runtime
+integrations. QLS6 and its security/record limits remain unchanged.
+
+## Future QLHttp: after its specification gates
+
+[QLHTTP_DRAFT.md](QLHTTP_DRAFT.md) is **specification only through 6.2.1**. Its
+candidate implementation is a bounded native request/response service over QLS6, with
 canonical authority/method/status/field framing, complete-body verification,
 explicit cancellation/outcome reporting and negotiated QSH6 bodies. It reuses
 the current protection rather than introducing new cryptography.
@@ -106,10 +120,10 @@ the current protection rather than introducing new cryptography.
 The first implementation should expose a small QLHttp client/server API and an
 explicit example command. It should start with RAW bodies; QSH6 can be advertised
 only after its cross-language vectors and rejection paths pass. Proposed command
-names such as `ql http` or `QLHttp` are not installed commands in 6.2.0.
+names such as `ql http` or `QLHttp` are not installed commands in 6.2.1.
 
 The 6.1.0 QLConnect agent owns a dedicated `quantum-leap/tools/1` session, not an
-arbitrary application multiplexer. The 6.2.1 integration should create separate
+arbitrary application multiplexer. A future QLHttp integration should create separate
 connections keyed by peer, application, authority and authorization scope while
 reusing identity/trust and private agent-control machinery. Typed QLStatus and
 QLDisconnect can expose and select those connections. A dedicated QLHttp
@@ -162,8 +176,9 @@ dependencies, not a promise that every item will ship.
 | Milestone | Status | Evidence needed before calling it complete |
 |---|---|---|
 | **6.1.0 operator tools** | Delivered foundation | Real-process identity/trust/connect/status/ping/push/pull/resume/disconnect tests; wrong-pin, path-escape, refused-write and stale-agent negatives; existing Rust/Python gates and installed-package checks |
-| **6.2.0 SRP/3 adaptation** | Current implementation/release scope | Shared policy/Merkle vectors, chunk recovery and durable resume, Rust/Python interoperability, profile compatibility and existing regressions |
-| **6.2.1 QLHttp v1** | Planned; draft only today | Reviewed frozen grammar, shared vectors, both implementations, bounded parsing/body verification, cancellation races, explicit Shard agreement and no false acceptance |
+| **6.2.0 SRP/3 adaptation** | Preserved compatibility profile | Shared policy/Merkle vectors, chunk recovery and durable resume, Rust/Python interoperability, profile compatibility and existing regressions |
+| **6.2.1 SRP/4 integration** | Current implementation/release scope | No-prehash preparation, verified partial ranges, exact SRP/4 vectors, cross-language sparse restart, final seal/no-replace publication, normal association rotation and faults |
+| **Unassigned: QLHttp v1** | Planned; draft only today | Reviewed frozen grammar, shared vectors, both implementations, bounded parsing/body verification, cancellation races, explicit Shard agreement and no false acceptance |
 | **6.3.x operations and integration** | Proposed | Stable SDK/JSON schemas, diagnostic/metrics coverage and, if included, isolated multi-client supervision with measured resource bounds |
 | **6.4.x synchronization/adapters** | Proposed | Reviewed directory conflict/deletion policy or explicit HTTP gateway boundary, independent interoperability and recovery evidence; components can be released separately |
 | **Unassigned: identity automation, reachability, mount/relay services** | Research/design required | Agreed threat/administration model, platform/network trials, external review where warranted and a deliberately versioned protocol |

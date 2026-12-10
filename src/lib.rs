@@ -23,6 +23,7 @@ pub mod carrier;
 pub mod crypto;
 pub mod file_transfer;
 pub mod file_v6;
+pub mod file_v7;
 pub mod files;
 pub mod message;
 pub mod object;

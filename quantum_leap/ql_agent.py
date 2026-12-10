@@ -428,8 +428,8 @@ class _Agent:
             token = _job_arguments({"token": args["token"]}, "finish")
             counters = copy_metrics(args["metrics"])
             if (self.remote_job is None or self.remote_job.get("token") != token
-                    or self.remote_job.get("profile") != "qlf6"):
-                raise ToolError("not_found", "QLF6 job token is no longer active")
+                    or self.remote_job.get("profile") not in ("qlf6", "qlf7")):
+                raise ToolError("not_found", "copy job token is no longer active")
             self.remote_job.update(counters)
             self.remote_job["state"] = "transferring"
             return {"updated": True, "token": token}
