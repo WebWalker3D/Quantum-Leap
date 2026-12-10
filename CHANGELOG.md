@@ -10,6 +10,8 @@
   Rust's COMMITTED checkpoint behavior after an interrupted final journal write.
 - Preserve Python CLI success and original transfer uncertainty when descriptor
   cleanup reports an error.
+- Remove filesystem-clock assumptions from mutation regressions and verify that
+  identical metadata timestamps cannot bypass whole-file content validation.
 - Add focused regressions for all four defects and retain the existing QLP5 wire
   format, checkpoint layout and cryptographic algorithms.
 - Publish checked Linux and Python artifacts with source provenance, SHA-256

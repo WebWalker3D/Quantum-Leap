@@ -87,6 +87,7 @@ test_preparing_checkpoint_recovers_missing_stage (test_file_transfer.FileTests.t
 test_publication_crash_recovers_only_same_inode (test_file_transfer.FileTests.test_publication_crash_recovers_only_same_inode) ... ok
 test_resume_requires_status_and_truncates_only_on_commit (test_file_transfer.FileTests.test_resume_requires_status_and_truncates_only_on_commit) ... ok
 test_same_size_source_mutation_rejected (test_file_transfer.FileTests.test_same_size_source_mutation_rejected) ... ok
+test_same_stamp_source_mutation_cannot_publish_wrong_content (test_file_transfer.FileTests.test_same_stamp_source_mutation_cannot_publish_wrong_content) ... ok
 test_sender_success_and_resume_through_real_store (test_file_transfer.FileTests.test_sender_success_and_resume_through_real_store) ... ok
 test_stage_mutation_during_reopen_hash_is_rejected (test_file_transfer.FileTests.test_stage_mutation_during_reopen_hash_is_rejected) ... ok
 test_stage_replacement_after_plan_fails_before_writing (test_file_transfer.FileTests.test_stage_replacement_after_plan_fails_before_writing) ... ok
@@ -247,6 +248,6 @@ test_handshake_reassembly (test_wire.WireTests.test_handshake_reassembly) ... ok
 test_header_and_bounds (test_wire.WireTests.test_header_and_bounds) ... ok
 
 ----------------------------------------------------------------------
-Ran 241 tests in 64.664s
+Ran 242 tests in 64.287s
 
 OK (skipped=3)

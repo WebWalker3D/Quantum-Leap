@@ -194,10 +194,15 @@ class FileTests(unittest.TestCase):
         def change_after_hash(fd, length, *args, **kwargs):
             result = original_hash(fd, length, *args, **kwargs)
             if length == src.manifest.size:
+                before = stage.stat()
                 with stage.open("r+b") as handle:
                     handle.write(b"x")
                     handle.flush()
                     os.fsync(handle.fileno())
+                # Metadata checks need an observable change even on a
+                # filesystem whose timestamps share a coarse clock tick.
+                os.utime(stage, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
+                self.assertNotEqual(stage.stat().st_mtime_ns, before.st_mtime_ns)
             return result
 
         with patch.object(f, "_hash_at", side_effect=change_after_hash):
@@ -206,9 +211,33 @@ class FileTests(unittest.TestCase):
 
     def test_same_size_source_mutation_rejected(self):
         src = self.prepared()
+        before = self.source.stat()
         self.source.write_bytes(b"x" * src.manifest.size)
+        os.utime(self.source, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
+        self.assertNotEqual(self.source.stat().st_mtime_ns, before.st_mtime_ns)
         with self.assertRaisesRegex(OSError, "changed"):
             src.segment(0)
+
+    def test_same_stamp_source_mutation_cannot_publish_wrong_content(self):
+        # Model an unchanged metadata stamp, as can occur for a same-size
+        # write within one filesystem timestamp tick. Hashes still bind the
+        # actual payload to the prehashed manifest before final DATA applies.
+        def same_tick(info):
+            return (info.st_dev, info.st_ino, info.st_size, 0, 0)
+
+        with patch.object(f, "_stamp", side_effect=same_tick):
+            src, store = self.prepared(), self.store()
+            self.begin(src, store)
+            before = (self.state / "checkpoint").read_bytes()
+            self.source.write_bytes(b"x" * src.manifest.size)
+            request = src.segment(0)
+            self.assertEqual(objects.decode(request.payload).data, b"x" * src.manifest.size)
+            with self.assertRaisesRegex(ValueError, "complete file digest differs from manifest"):
+                store.prepare(request.encode())
+            self.assertEqual(store.offset, 0)
+            self.assertEqual((self.state / "checkpoint").read_bytes(), before)
+            self.assertEqual(os.fstat(store._stage_fd).st_size, 0)
+            self.assertFalse(self.output.exists())
 
     def test_longer_basis_and_short_final_segment(self):
         data = b"b" * f.SEGMENT_SIZE + b"short final tail"

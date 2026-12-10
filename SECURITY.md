@@ -154,6 +154,10 @@ must explicitly configure the matching basis when the manifest declares one.
 A receiver's configured basis cannot be silently ignored by an unflagged request.
 Source metadata checks do not defend against a hostile same-UID process; use
 stable snapshots when another trusted process might update the model in place.
+Metadata stamps are an early change detector, not content hashes. Two same-size
+writes within a filesystem timestamp tick can have identical stamps. Segment and
+whole-file hash verification still reject content that differs from the declared
+manifest; this does not make concurrent modification a supported snapshot method.
 
 A private checkpoint binds the full manifest, ordered peer fingerprints, reserved
 service, output-parent identity, raw output leaf, staged inode, durable offset and

@@ -1883,7 +1883,14 @@ mod tests {
         let raw = Request::encode(&m, COMMIT, m.total, &[], 0);
         {
             let plan = store.prepare(&raw).unwrap();
-            fs::write(state.join(name), b"evil").unwrap();
+            let stage = state.join(name);
+            let before = fs::metadata(&stage).unwrap().modified().unwrap();
+            fs::write(&stage, b"evil").unwrap();
+            File::open(&stage)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(before + Duration::from_secs(2)))
+                .unwrap();
+            assert_ne!(fs::metadata(stage).unwrap().modified().unwrap(), before);
             assert!((plan.commit)().is_err());
         }
         assert!(!output.exists());
@@ -1902,9 +1909,14 @@ mod tests {
         apply(&mut store, &m, DATA, 0, &data[..SEGMENT_SIZE]);
         let checkpoint_before = fs::read(state.join("checkpoint")).unwrap();
         let stage = state.join(&store.checkpoint.as_ref().unwrap().stage);
+        let before = fs::metadata(&stage).unwrap().modified().unwrap();
         let mut changed = fs::OpenOptions::new().write(true).open(&stage).unwrap();
         changed.write_all(b"x").unwrap();
+        changed
+            .set_times(fs::FileTimes::new().set_modified(before + Duration::from_secs(2)))
+            .unwrap();
         changed.sync_all().unwrap();
+        assert_ne!(fs::metadata(&stage).unwrap().modified().unwrap(), before);
         let payload = object::encode(&data[SEGMENT_SIZE..], None, m.operation_id, false).unwrap();
         let raw = Request::encode(&m, DATA, SEGMENT_SIZE as u64, &payload, 1);
         assert!(store.prepare(&raw).is_err());

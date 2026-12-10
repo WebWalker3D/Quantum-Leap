@@ -12,11 +12,11 @@
     "ignored": 1
   },
   "python_tests": {
-    "run": 241,
+    "run": 242,
     "failures": 0,
     "skipped": 3
   },
-  "optimized_file_tests_passed": 55,
+  "optimized_file_tests_passed": 56,
   "independent_file_vectors": 30,
   "clippy": "passed",
   "formatting": "passed",
@@ -40,7 +40,7 @@
     "src/admission.rs": "65dd6350b2db7b999ce8718bbeb4116b1780653da0637acab934923b8132e737",
     "src/carrier.rs": "0ab9b2af7021a91724a9f03c58969247240e63f10284b277ebfbfe49e2bc4f5a",
     "src/crypto.rs": "1d934217c2aeecb13d573da328748b5c7c1b69a8e9c3d29ffd71bad2a9eb2cc0",
-    "src/file_transfer.rs": "f1e3dfcd763810c14a8fd873a738dd0b6334a1faceddf8e3c7568244442c365a",
+    "src/file_transfer.rs": "d4911a8ed00ebad9198b4f99b1b94f7abd5a3bfb65d3610024efcfb00c171f78",
     "src/files.rs": "57b0de4bbc547374eb73b689907400120eb23cf932e3ec664858c277da0f6ecc",
     "src/lib.rs": "00ed1bf729cf46726c92ba65a0570eaad72da3c79b745b614bc709c961112182",
     "src/main.rs": "3a49085a2dc731a19ce053c30e60d7b18721b8c59c1bd4875f990df6d1cf21f7",
@@ -53,6 +53,13 @@
   "installed_package_tests": {
     "run": 241,
     "failures": 0,
-    "skipped": 6
+    "skipped": 6,
+    "scope": "Initial local candidate before timestamp-fixture correction; final hosted source package is rebuilt and verified by the publishing job."
+  },
+  "final_suite_candidate_parent": "830fc7a7324403214b1e97723f01f21c6238dd83",
+  "post_transfer_changes": {
+    "scope": "Rust cfg(test) fixtures, Python test fixtures and documentation only; production code compared equal to the measured candidate.",
+    "same_stamp_mutation_witness": "Final DATA rejected by complete-file hash before checkpoint advancement or publication.",
+    "initial_hosted_attempt": "https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48447304711"
   }
 }

@@ -640,10 +640,12 @@ this handles a prior COMMIT whose receipt was lost.
 The sender opens regular source and optional basis descriptors without following
 their final symlinks, records identity and mutation metadata, prehashes them,
 and checks them again while reading. Treat configured ancestor directories and
-the same operating-system owner as trusted. These checks detect ordinary source
-mutation; they do not prevent a hostile same-owner process from forging metadata
-or changing memory. Use a filesystem snapshot or immutable artifact when the
-source might be written concurrently.
+the same operating-system owner as trusted. These checks detect observable
+metadata changes; same-size writes within one filesystem timestamp tick can have
+identical stamps. Content verification, including the final whole-file hash, is
+independent of that early detector. These checks do not prevent a hostile
+same-owner process from forging metadata or changing memory. Use a filesystem
+snapshot or immutable artifact when the source might be written concurrently.
 
 With an explicit basis, both peers prehash its complete length and content. Each
 DATA pack uses only the bounded same-offset slice corresponding to that logical
