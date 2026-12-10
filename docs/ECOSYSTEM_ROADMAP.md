@@ -1,8 +1,9 @@
-# Quantum Leap ecosystem: 6.2.2 and later
+# Quantum Leap ecosystem: 6.2.3 and later
 
 This document records the **6.1.0 operator-tool foundation**, the **6.2.0
-transfer and recovery implementation**, the **6.2.1 SRP/4 integration**, and
-proposed future products. The
+transfer and recovery implementation**, the **6.2.1 SRP/4 integration**, the
+**6.2.2 hybrid runtime**, the **6.2.3 formal analysis**, and proposed future
+products. The
 operator-tool foundation followed
 the earlier 0.6.0 package and does not rename QLP5, QLS6, QSH6, QLO5 or QLF5.
 An entry in a future table is a proposal with prerequisites, not a shipped
@@ -14,9 +15,10 @@ command, release date or security/performance claim.
 in both runtimes, including pinned operator policy, all file workers, native-IP
 carriers and QLS6 lanes. Suite 1 remains explicit compatibility. The
 [dependency review](CRYPTO_DEPENDENCY_REVIEW.md) records actual provider versions.
-6.2.3 is the subsequent formal-model and construction-review milestone; its
-results must distinguish symbolic properties, implementation regressions and
-the still-outstanding independent external audit.
+6.2.3 adds [executed ProVerif models](../formal/README.md), a separate internal
+[construction review](audits/V6_2_3_HANDSHAKE_REVIEW.md), complete archived output
+and a fresh-proof release gate. The evidence distinguishes symbolic properties,
+implementation regressions and the still-outstanding independent external audit.
 
 ## 6.1.0: useful tools around the existing protocols
 

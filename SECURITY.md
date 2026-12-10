@@ -1,4 +1,4 @@
-# Quantum Leap 6.2.2 security model
+# Quantum Leap 6.2.3 security model
 
 Quantum Leap is experimental. Its primitives are standardized, but QLP5's
 composition, state machines and implementations are new. Internal review,
@@ -8,7 +8,10 @@ codec contract is in [SHARD_V6.md](docs/SHARD_V6.md). The new file profile is in
 [FILE_V7.md](docs/FILE_V7.md); preserved file profiles are in
 [FILE_V6.md](docs/FILE_V6.md) and
 [PROTOCOL_V5.md](docs/PROTOCOL_V5.md). Current evidence is in
-[6.2.2 validation](docs/audits/V6_2_2_VALIDATION.md); the
+[6.2.3 validation](docs/audits/V6_2_3_VALIDATION.md), the
+[executed symbolic analysis](formal/README.md), the
+[construction review](docs/audits/V6_2_3_HANDSHAKE_REVIEW.md) and
+[6.2.2 implementation validation](docs/audits/V6_2_2_VALIDATION.md); the
 [6.2.1 validation](docs/audits/V6_2_1_VALIDATION.md),
 [6.2.0 validation](docs/audits/V6_2_VALIDATION.md),
 [V6 validation](docs/audits/V6_VALIDATION.md) and [V5 evidence](docs/VALIDATION.md)
@@ -26,13 +29,43 @@ admission work; there is no cryptographic downgrade or automatic fallback.
 implemented suite's compatibility, validation and transcript rules. Its
 historical filename is retained for existing links. Its hedge concerns
 session-key agreement: confidentiality still
-depend on the combiner, authentication, symmetric primitives and implementation.
+depends on the combiner, authentication, symmetric primitives and implementation.
 ML-DSA authentication remains a separate assumption; a forged peer signature
 during establishment is not repaired by combining two key exchanges.
 
 Traffic-key epoch updates and fresh transfer associations do not rotate the
 long-term signing identity or its pinned public key. Pin provisioning,
 replacement and peer-side revocation remain explicit operator responsibilities.
+
+## Executed formal analysis and its scope
+
+6.2.3 supplies 13 executable ProVerif 2.05 scenarios with 104 expected query
+outcomes, full compressed outputs, source/output hashes and a strict checker.
+The matrix includes secrecy, injective identity/key agreement, server
+authentication before client proof, and a required completion witness. The
+baseline and either-component-compromise cases satisfy their modeled secrecy
+and authentication properties. Negative controls reconstruct expected attacks
+after relevant compromise or removal of either signature check.
+
+The positive proofs and identity/signature negative cases use replicated roles
+without a session bound. The ephemeral-disclosure negative control uses one
+completed client/server execution to demonstrate disclosure of the four probe
+payloads. Late identity-key compromise applies only after phase-0 sessions
+complete and does not establish recovery or security of later sessions.
+
+The model assumes an ideal domain-separated KDF and ideal primitives except
+where a scenario explicitly compromises them. It is not a computational proof
+of the actual HKDF-SHA384 combiner or a refinement proof of either runtime.
+Byte parsing, provider behavior, physical secret erasure, nonce/owner failure
+paths, record budgets, sockets and file publication still require separate
+implementation evidence. The review identifies which obligations the runtime
+tests cover and which remain assumptions.
+
+CI runs the actual prover for the complete matrix before release. Archived
+output validation is a separate integrity check and is never presented as a
+new proof run. Unknown results, timeouts, missing queries, unexpected proofs
+or unexpected attacks fail the gate. Neither this symbolic analysis nor the
+separate internal review substitutes for an independent external audit.
 
 ## V6 persistent communication boundary
 

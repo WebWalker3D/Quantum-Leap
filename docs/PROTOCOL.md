@@ -1,6 +1,6 @@
 # Quantum Leap protocol specifications
 
-The current software release is **6.2.2**. Software versions and protocol-layer
+The current software release is **6.2.3**. Software versions and protocol-layer
 identifiers are independent: SRP/4 file delivery uses QLF7 over QLS6 sessions,
 whose authenticated establishment and record envelope use a locally pinned
 QLP5 suite: suite 1 (ML-KEM-768) or suite 2 (X25519 + ML-KEM-768).
@@ -28,6 +28,9 @@ select `--protocol 7` explicitly for SRP/4, as in the [current quickstart](../RE
 Current assurance and provider boundaries are documented in
 [SECURITY.md](../SECURITY.md) and the
 [cryptographic dependency review](CRYPTO_DEPENDENCY_REVIEW.md).
+The [executable ProVerif analysis](../formal/README.md) and
+[construction review](audits/V6_2_3_HANDSHAKE_REVIEW.md) qualify selected suite-2
+properties under explicit assumptions; they do not change the wire contract.
 
 Historical contracts remain: [QLP4](PROTOCOL_V4.md), [QLP3](PROTOCOL_V3.md),
 [QLP2](PROTOCOL_V2.md), and [QLP1](archive/PROTOCOL_V1.md).

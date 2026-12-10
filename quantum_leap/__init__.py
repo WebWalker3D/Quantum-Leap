@@ -18,4 +18,4 @@
 
 """Quantum Leap 6.2 tools, adaptive shard recovery and persistent communication."""
 
-__version__ = "6.2.2"
+__version__ = "6.2.3"

@@ -234,8 +234,41 @@ jobs:
           test_bin=$(cargo +1.100.1 test --locked --lib --no-run --message-format=json | python -c 'import json,sys; print(next(x["executable"] for line in sys.stdin if (x:=json.loads(line)).get("profile",{}).get("test") and x.get("executable")))')
           sudo "$test_bin" carrier::tests::raw_fragmentation_policy --ignored --exact
 
+  formal:
+    # Match the OCaml 4.13 toolchain used for the retained ProVerif 2.05 run.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Verify checker regressions and archived proof integrity
+        run: |
+          python -m unittest discover -s formal -p test_checker.py -v
+          python formal/check_models.py --verify-recorded
+          python formal/generate_models.py
+          git diff --exit-code -- formal/models
+      - name: Build the pinned ProVerif 2.05 source
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ocaml-nox
+          ql_proverif="$RUNNER_TEMP/ql-proverif"
+          mkdir -p "$ql_proverif"
+          curl --fail --show-error --location --retry 3 https://bblanche.gitlabpages.inria.fr/proverif/proverif2.05.tar.gz --output "$RUNNER_TEMP/proverif2.05.tar.gz"
+          printf '%s  %s\n' 4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4 "$RUNNER_TEMP/proverif2.05.tar.gz" | sha256sum --check -
+          tar -xzf "$RUNNER_TEMP/proverif2.05.tar.gz" --strip-components=1 -C "$ql_proverif"
+          cd "$ql_proverif"
+          ./build -nointeract
+          printf '%s\n' "$ql_proverif" >> "$GITHUB_PATH"
+      - name: Execute the complete proof and expected-attack matrix
+        run: |
+          python formal/check_models.py --proverif proverif --jobs 2 --output "$RUNNER_TEMP/ql-formal-results"
+          python formal/check_models.py --verify-recorded --output "$RUNNER_TEMP/ql-formal-results"
+          git diff --exit-code -- formal/models
+
   release:
-    needs: [reference, rust]
+    needs: [reference, rust, formal]
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       startsWith(github.event.head_commit.message, 'Release Quantum Leap v')
