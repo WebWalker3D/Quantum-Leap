@@ -1,0 +1,6 @@
+    Checking quantum-leap v6.1.0 (/workspace/scratch/ee659fe09e3d/quantum-leap)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.00s
+   Compiling quantum-leap v6.1.0 (/workspace/scratch/ee659fe09e3d/quantum-leap)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.54s
+   Compiling quantum-leap v6.1.0 (/workspace/scratch/ee659fe09e3d/quantum-leap)
+    Finished `release` profile [optimized] target(s) in 6.81s

@@ -1,0 +1,121 @@
+# QL tools control application v1
+
+This document describes the Python operator application's deployed 6.1.0
+contract. It is separate from the future [QLHttp profile](QLHTTP_DRAFT.md).
+The public [tools guide](TOOLS_6_1.md) covers normal operation.
+
+## Layers and identity
+
+The carrier is UDP over a concrete IPv4 or IPv6 endpoint. Each server listener
+is configured with one peer pin and permitted source address. It uses the
+existing QLS6 handshake service `quantum-leap/session/v6`, with no new keys,
+cryptographic primitives or fallback behavior. After that handshake, the tools
+application negotiates `quantum-leap/tools/1` explicitly.
+
+One client-initiated bidirectional QLS6 stream carries application control.
+Additional streams, stream termination, malformed application frames and
+unexpected application messages terminate this connection. Heartbeats use
+Direct messages so file preparation and ordered control replies do not block
+liveness checks.
+
+The first request is `hello` with exactly
+`{"app":"quantum-leap/tools/1"}`. The response confirms `app`, `bulk:"QLF5"`,
+the server's write policy and maximum file size. A connection becomes
+`connected` only after negotiation and a matching fresh authenticated pong.
+Trust records are checked again during use. A pin or endpoint change closes
+the old session.
+
+## Control framing
+
+Each message is a four-byte unsigned big-endian length followed by 1–8192 bytes
+of JSON. The current tools implementation uses Python's canonical encoder
+settings: ASCII escaping, lexicographically sorted keys, separators `,`/`:`,
+no whitespace and no nonfinite numbers. A decoder re-encodes and requires an
+exact byte match. This is this application's encoding rule, not a claim of
+RFC 8785 JSON canonicalization. Other-language implementations need matching
+encoding vectors before claiming this application profile's interoperability.
+
+Duplicate keys are rejected. Nesting is bounded to 12 levels. Integers fit
+`[-2^63, 2^64-1]`; only finite floating-point values are allowed. The retained
+incremental frame buffer is at most 8192 bytes. Eight network requests and eight
+local IPC requests can be pending; the outgoing framed-message queue is limited
+to 16 items, in addition to QLS6's own flow/queue limits.
+
+Requests are objects with exactly `id`, `command`, and `args`. `id` is a strictly
+increasing positive integer below 2^63 within this connection; `command` is text;
+`args` is an object. Replies echo the ID and carry either `ok:true,result` or
+`ok:false,code,error`. Each reply corresponds to one outstanding request.
+
+### File commands
+
+| Command | Arguments | Result |
+|---|---|---|
+| `prepare` | `direction`, relative `path`, `literal`, phase `timeout`, optional `transfer_timeout`; push also includes the complete `manifest` | Prepared worker's data port, random 32-byte token and exact manifest |
+| `finish` | Current or last job `token`; optional matching `operation_id` | Actual running status or the worker's terminal result |
+| `cancel` | Exact current job `token` | Cancellation requested, or an already completed result |
+
+One active worker is permitted per listener. Cancellation keeps the slot occupied
+until that worker actually exits, including across control-session turnover.
+`finish` never publishes a file or fabricates a receipt. A terminal worker emits
+`{"event":"bulk","token":...,"result":...}` on the same ordered stream;
+this clears stale outgoing job status. A client that abandoned its local prepare
+RPC cancels the matching token once the remote ready response arrives.
+
+The manifest has exactly `operation_id`, `size`, `digest`, `basis_size`,
+`basis_digest`, and `flags`, with fixed-length lowercase hexadecimal strings for
+binary values. It uses the existing QLF5 meanings. QLCP disallows a peer-selected
+basis, binds the operation identifier to the remote path, and requires the data
+channel's manifest to equal the control-authorized manifest before mutation.
+
+## Heartbeats and closure
+
+A heartbeat is exactly 53 bytes:
+
+```text
+"QLA1" || kind:u8 || SHA256(ASCII("quantum-leap/tools/1"))[32] || nonce[16]
+```
+
+Kind 1 is ping; kind 2 is pong. Nonces are freshly random and a pong updates
+liveness only when it matches an outstanding local ping. Authentication and
+replay protection come from QLS6. The normal heartbeat interval is 5 seconds;
+the liveness bound is 15 seconds. A missing or stale matched pong cannot produce
+`connected:true`.
+
+Disconnect drains/ends the connection within a bounded close period. Outbound
+agents then exit. Incoming servers return to listening. No operation or
+connection is automatically replayed after an ambiguous failure. The transport's
+finite record lifetime still applies; reconnect after exhaustion.
+
+## Bulk rendezvous and durable transfer
+
+`prepare` opens a separate UDP bulk socket, optionally at a configured fixed
+port. The client sends `"QLR6" || token[32]`; the selected server replies with
+`"QLA6" || token[32]`. The ready token is delivered through authenticated
+control, then echoed in the rendezvous datagrams. The source address must match the authenticated control peer's IP.
+The worker binds to the first valid token-bearing source endpoint. Replies to
+duplicate probes are bounded and rate limited so a lost acknowledgement can be
+recovered. Malformed or unrelated datagrams are discarded within deadlines.
+
+The token is rendezvous authorization, not an encryption key or a replacement
+for peer authentication. Bulk bytes use unchanged QLF5 mutual pinned handshakes,
+8 MiB segments, hashes, durable checkpointing and no-replace publication. Both
+sides enforce the authorized manifest. Control remains available while the
+worker hashes/transfers. Filesystem synchronization errors remain fatal; resource
+cleanup cannot replace a confirmed file receipt or the original failure.
+
+## Local RPC and storage
+
+Local IPC uses one request/response per private Unix-domain stream socket. Its
+framing and bounds match the control encoding; requests use `command,args`
+without a network request ID. Allowed operations are `status`, `ping`,
+`disconnect`, `prepare`, `finish`, and `cancel`. Filesystem ownership/modes,
+peer credentials where available, and per-role locks protect the endpoint.
+Stale sockets are replaced only after ownership and inode checks; no process is
+signalled using a PID read from status or a file. RPC uses one absolute monotonic
+deadline across connect, send and every receive.
+
+The active home contains an ML-DSA seed, public export, versioned host database
+and private runtime directory. No session traffic keys are saved. The file
+service excludes this home and overlapping export roots. Remote paths never
+follow symlinks or select internal `.ql*` checkpoint names. The local filesystem
+and same-UID/root processes remain trusted.

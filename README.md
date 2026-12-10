@@ -1,7 +1,18 @@
-# Quantum Leap V6
+# Quantum Leap 6.1.0
 
-**Experimental post-quantum communication with persistent sessions, multiplexed
-streams, content-defined Shard reuse and resumable large-file delivery.**
+**Post-quantum connected-host tools, persistent sessions, Shard reuse and resumable
+large-file delivery. Experimental software.**
+
+6.1.0 adds **QLCP, QLStatus, QLConnect and QLDisconnect**, plus QLServe, QLKeygen,
+QLTrust, QLPing and QLDoctor. Name trusted hosts, keep an authenticated connection
+open, and push or pull files with durable resume. Install the Python package for
+these tools; the independent Rust transport CLI remains available.
+
+Start with the [two-machine tools guide](docs/TOOLS_6_1.md). The
+[QLHttp protocol draft](docs/QLHTTP_DRAFT.md) is reserved for implementation in
+**6.1.1**; no HTTP runtime is included in this release. The
+[ecosystem roadmap](docs/ECOSYSTEM_ROADMAP.md) distinguishes delivered commands
+from future tool concepts and explains why each would be useful.
 
 V6 extends Quantum Leap from bounded transfers into an application communication
 transport. Authenticate once, exchange small Direct messages, keep independent
@@ -25,7 +36,7 @@ automatic.
 | Ownership and limits | Single-owner pump, bounded queues/streams/replay state and fail-closed record budgets |
 | Large files | Existing 64-bit QLF5 transfer, 8 MiB segments, durable cross-language checkpoints and no-replace publication |
 
-Software **0.6.0** adds the explicit **QLS6** session service and **QSH6** codec over
+The V6 transport introduced in software **0.6.0** adds the explicit **QLS6** session service and **QSH6** codec over
 the existing **QLP5** handshake/envelope. The V5 message, object, file and checkpoint
 formats remain compatible. Both peers need V6 for persistent-session communication.
 This remains experimental software without an independent external audit.
@@ -34,12 +45,35 @@ Start with the [V6 application guide](docs/COMMUNICATION_V6.md),
 [session contract](docs/SESSION_V6.md), [Shard format](docs/SHARD_V6.md),
 [Shard Rush integration](docs/SHARD_RUSH_INTEGRATION.md),
 [security model](SECURITY.md) and [V6 validation](docs/audits/V6_VALIDATION.md).
-[0.6.0 release notes](docs/releases/v0.6.0.md) describe the new package.
+[6.1.0 release notes](docs/releases/v6.1.0.md) describe the tools release;
+[0.6.0 release notes](docs/releases/v0.6.0.md) describe the preceding transport work.
 The existing [0.5.1 release](https://github.com/WebWalker3D/Quantum-Leap/releases/tag/v0.5.1)
 and its [validation record](docs/audits/V5_0_5_1.md) remain historical artifacts;
 they do not contain V6 communication.
 
-## Try persistent communication
+## Use the connected-host tools
+
+After exchanging public identity pins and starting `QLServe` on the receiving
+machine as described in the [setup guide](docs/TOOLS_6_1.md):
+
+```bash
+python -m pip install .
+QLConnect bob
+QLStatus
+QLPing bob
+QLCP model.gguf bob:model.gguf
+QLCP bob:model.gguf downloaded-model.gguf
+QLDisconnect bob
+```
+
+Lowercase commands (`qlcp`, `qlstatus`, and so on) and `ql <verb>` are equivalent.
+QLCP requires one local and one named remote endpoint. It authenticates the file
+manifest over persistent QLS6 control and transfers bounded QLF5 segments on a
+separate authenticated data channel. This preserves large-file resume across
+connection restarts. New tool listeners support POSIX and UDP over IPv4/IPv6,
+with an explicit pinned peer and export directory per listener.
+
+## Try persistent communication APIs
 
 ```bash
 cargo build --locked

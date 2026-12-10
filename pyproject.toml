@@ -22,8 +22,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quantum-leap-transport"
-version = "0.6.0"
-description = "Experimental post-quantum persistent sessions, streams, Shard reuse and resumable files over IPv4/IPv6"
+version = "6.1.0"
+description = "Quantum Leap pinned-host tools, persistent sessions and resumable post-quantum file copying"
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.11"
@@ -31,6 +31,25 @@ dependencies = ["cryptography>=51.0.1,<52.0.0"]
 
 [project.scripts]
 quantum-leap = "quantum_leap.cli:main"
+ql = "quantum_leap.ql_cli:main"
+qlcp = "quantum_leap.ql_cli:cp_main"
+QLCP = "quantum_leap.ql_cli:cp_main"
+qlstatus = "quantum_leap.ql_cli:status_main"
+QLStatus = "quantum_leap.ql_cli:status_main"
+qlconnect = "quantum_leap.ql_cli:connect_main"
+QLConnect = "quantum_leap.ql_cli:connect_main"
+qldisconnect = "quantum_leap.ql_cli:disconnect_main"
+QLDisconnect = "quantum_leap.ql_cli:disconnect_main"
+qlkeygen = "quantum_leap.ql_cli:keygen_main"
+QLKeygen = "quantum_leap.ql_cli:keygen_main"
+qltrust = "quantum_leap.ql_cli:trust_main"
+QLTrust = "quantum_leap.ql_cli:trust_main"
+qlserve = "quantum_leap.ql_cli:serve_main"
+QLServe = "quantum_leap.ql_cli:serve_main"
+qlping = "quantum_leap.ql_cli:ping_main"
+QLPing = "quantum_leap.ql_cli:ping_main"
+qldoctor = "quantum_leap.ql_cli:doctor_main"
+QLDoctor = "quantum_leap.ql_cli:doctor_main"
 
 [tool.setuptools]
 packages = ["quantum_leap"]

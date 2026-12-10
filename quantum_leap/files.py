@@ -25,10 +25,31 @@ the destination and syncing that directory.
 """
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import errno
 import os
 import secrets
 import stat
+
+
+@dataclass(frozen=True, slots=True)
+class AnchoredPath:
+    """A borrowed directory capability and one raw filename, never a pathname.
+
+    The caller retains ownership of ``parent_fd``. Operations that need to keep
+    the parent alive duplicate it, so an independently checked export walk is
+    not undone by reopening its original string pathname.
+    """
+
+    parent_fd: int
+    leaf: bytes
+
+    def __post_init__(self):
+        if type(self.parent_fd) is not int or self.parent_fd < 0:
+            raise ValueError("invalid parent descriptor")
+        if (type(self.leaf) is not bytes or not self.leaf or len(self.leaf) > 255
+                or self.leaf in (b".", b"..") or b"/" in self.leaf or b"\0" in self.leaf):
+            raise ValueError("anchored path requires one filename")
 
 _SUPPORTED = (
     os.name == "posix"
@@ -49,7 +70,8 @@ def read_regular(path, max, secret=False, *, trusted=False):
     if max < 0:
         raise ValueError("file limit must be nonnegative")
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
-    fd = os.open(path, flags)
+    fd = (os.open(path.leaf, flags, dir_fd=path.parent_fd) if isinstance(path, AnchoredPath)
+          else os.open(path, flags))
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -82,6 +104,8 @@ def read_pin(path, max=1952):
 
 def validate_output_path(path):
     """Validate original spelling before Path or application normalization."""
+    if isinstance(path, AnchoredPath):
+        return
     if os.path.split(os.fsdecode(path))[1] in ("", ".", ".."):
         raise ValueError("output must name a file")
 
@@ -147,19 +171,8 @@ def write_new(path, data, mode=0o600):
         raise ValueError("unsupported output mode")
     if type(data) is not bytes:
         raise TypeError("output data must be bytes")
-    validate_output_path(path)
-    directory, name = os.path.split(os.fsdecode(path))
-    # O_NOFOLLOW applies to the last component passed to open. Trailing dots
-    # would turn a parent symlink into an intermediate component. Preserve ..
-    # because its meaning depends on the filesystem after symlink traversal.
-    while os.path.basename(directory) == ".":
-        directory = os.path.dirname(directory)
-    with _open_directory(directory or ".") as parent:
-        info = os.fstat(parent)
-        wrong_owner = info.st_uid not in (0, os.geteuid())
-        unprotected = info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX
-        if wrong_owner or unprotected:
-            raise PermissionError(errno.EACCES, "output parent requires trusted ownership and protected entries", path)
+    with output_parent(path) as (parent, leaf):
+        name = os.fsdecode(leaf)
         with _private_stage(parent, name) as stage:
             flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
             fd = os.open("data", flags, mode, dir_fd=stage)
@@ -181,6 +194,18 @@ def output_parent(path):
     """Anchor a protected output parent and return its descriptor and raw leaf."""
     _check_platform()
     validate_output_path(path)
+    if isinstance(path, AnchoredPath):
+        parent = os.dup(path.parent_fd)
+        try:
+            info = os.fstat(parent)
+            if not stat.S_ISDIR(info.st_mode):
+                raise NotADirectoryError("anchored parent must be a directory")
+            if info.st_uid not in (0, os.geteuid()) or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+                raise PermissionError("output parent requires trusted ownership and protected entries")
+            yield parent, path.leaf
+        finally:
+            _discard(os.close, parent)
+        return
     directory, name = os.path.split(os.fsdecode(path))
     while os.path.basename(directory) == ".":
         directory = os.path.dirname(directory)

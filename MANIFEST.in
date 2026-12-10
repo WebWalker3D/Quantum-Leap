@@ -25,3 +25,4 @@ include tools/check_distribution.py tools/package_release.py tools/session_inter
 recursive-include tests *.py *.json
 
 recursive-include docs *.md *.json *.txt *.bin *.py
+include docs/audits/data/ql61-*.log

@@ -60,12 +60,22 @@ jobs:
           python tools/check_file_vectors.py
       - name: Verify sdist-built wheel outside the source tree
         run: python tools/check_distribution.py
+      - name: Verify 6.1 operator tools with working local IPC
+        run: |
+          python - <<'PY'
+          import unittest
+          suite = unittest.defaultTestLoader.discover('tests', pattern='test_ql_*.py')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.skipped:
+              raise SystemExit('QL tools require all operator tests to run and pass on this Linux runner')
+          PY
       - name: Preserve optimized security assertions
         run: |
           python -O -m unittest discover -s tests -p test_transport.py -v
           python -O -m unittest discover -s tests -p 'test_file*.py' -v
           python -O -m unittest discover -s tests -p 'test_session*.py' -v
           python -O -m unittest discover -s tests -p test_shards.py -v
+          python -O -m unittest discover -s tests -p 'test_ql_*.py' -v
       - name: Run native raw-IP carrier tests with local privileges
         if: matrix.python-version == '3.12'
         run: sudo "$(command -v python)" -m unittest discover -s tests -p test_carriers.py -v
@@ -195,7 +205,7 @@ jobs:
           cargo = tomllib.loads((root / 'Cargo.toml').read_text())['package']['version']
           subject = subprocess.check_output(['git', 'show', '-s', '--format=%s', 'HEAD'], text=True).strip()
           head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-          if not re.fullmatch(r'0\.6\.[0-9]+', version) or cargo != version:
+          if not re.fullmatch(r'6\.1\.[0-9]+', version) or cargo != version:
               raise SystemExit('Release versions must agree and belong to V6')
           if subject != f'Release Quantum Leap v{version}' or head != os.environ['GITHUB_SHA']:
               raise SystemExit('Release must name this exact tested source commit and version')

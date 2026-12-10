@@ -79,7 +79,8 @@ def main():
                          "docs/vectors/qlp5.txt", "docs/vectors/object5.bin", "docs/vectors/file5.txt",
                          "tools/check_file_vectors.py", "tools/file_interop.py", "docs/PROTOCOL_V5.md",
                          "tools/session_interop.py", "tests/shard_vectors.json", "docs/SESSION_V6.md",
-                         "docs/SHARD_V6.md", "docs/COMMUNICATION_V6.md", "docs/vectors/session6.txt"):
+                         "docs/SHARD_V6.md", "docs/COMMUNICATION_V6.md", "docs/vectors/session6.txt",
+                         "docs/TOOLS_6_1.md", "docs/TOOLS_CONTROL_V1.md", "docs/QLHTTP_DRAFT.md", "docs/ECOSYSTEM_ROADMAP.md"):
             if not (distribution / required).is_file():
                 raise RuntimeError(f"sdist omitted required verification artifact: {required}")
         build_wheel = "import setuptools.build_meta as b,sys; b.build_wheel(sys.argv[1])"
@@ -104,6 +105,14 @@ def main():
                                      text=True, capture_output=True, check=True, timeout=15).stdout.strip()
             if version != f"quantum-leap {expected_version}":
                 raise RuntimeError(f"installed entry point version mismatch: {version}")
+        operator_commands = ["ql", "qlcp", "QLCP", "qlstatus", "QLStatus", "qlconnect", "QLConnect",
+                             "qldisconnect", "QLDisconnect", "qlkeygen", "QLKeygen", "qltrust", "QLTrust",
+                             "qlserve", "QLServe", "qlping", "QLPing", "qldoctor", "QLDoctor"]
+        for name in operator_commands:
+            value = subprocess.run([str(installed / "bin" / name), "--version"], cwd=outside, env=env,
+                                   text=True, capture_output=True, check=True, timeout=15).stdout.strip()
+            if value != f"{name} {expected_version}":
+                raise RuntimeError(f"installed operator entry point version mismatch: {value}")
         run([sys.executable, str(distribution / "tools" / "check_vectors.py")], cwd=outside, env=env)
         run([sys.executable, "-O", str(distribution / "tools" / "check_vectors.py")], cwd=outside, env=env)
         run([sys.executable, "-O", str(distribution / "tools" / "check_file_vectors.py")], cwd=outside, env=env)
@@ -114,6 +123,7 @@ def main():
         result = {"version": expected_version, "setuptools": importlib.metadata.version("setuptools"),
                   "wheel_builder": importlib.metadata.version("wheel"), "artifacts": [],
                   "verified_test_files": suite,
+                  "verified_operator_entry_points": operator_commands,
                   "dependency_environment": "preinstalled site packages and supplied PYTHONPATH, pip --no-deps"}
         for artifact in (sdist, wheel):
             result["artifacts"].append({"name": artifact.name, "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
