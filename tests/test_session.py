@@ -1,0 +1,778 @@
+# SPDX-License-Identifier: CPAL-1.0
+#
+# The contents of this file are subject to the Common Public Attribution License Version 1.0
+# (the “License”); you may not use this file except in compliance with the License. You may
+# obtain a copy of the License at https://opensource.org/license/CPAL-1.0. The License is
+# based on the Mozilla Public License Version 1.1 but Sections 14 and 15 have been added to
+# cover use of software over a computer network and provide for limited attribution for the
+# Original Developer. In addition, Exhibit A has been modified to be consistent with Exhibit
+# B.
+# Software distributed under the License is distributed on an “AS IS” basis, WITHOUT WARRANTY
+# OF ANY KIND, either express or implied. See the License for the specific language governing
+# rights and limitations under the License.
+# The Original Code is Quantum Leap.
+# The Original Developer is the Initial Developer.
+# The Initial Developer of the Original Code is Blaine Bouvier. All portions of the code
+# written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
+# Contributor: none designated in this notice.
+
+"""Independent QLS6 bounds, state-machine, and real socket regressions."""
+import copy
+import hashlib
+import pickle
+import socket
+import struct
+import threading
+import time
+import unittest
+from pathlib import Path
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock, patch
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+from quantum_leap import crypto, session as s, transport as t, wire as w
+
+
+def pair(left_socket=None, right_socket=None):
+    sid = bytes(range(16))
+    client = crypto._Records(sid, bytes([1]) * 48, bytes([2]) * 48)
+    server = crypto._Records(sid, bytes([2]) * 48, bytes([1]) * 48)
+    client.open(server.seal(t.ESTABLISHED))
+    server.open(client.seal(s.OPEN))
+    client.open(server.seal(s.READY))
+    left = left_socket if left_socket is not None else Mock()
+    right = right_socket if right_socket is not None else Mock()
+    for sock in (left, right):
+        if isinstance(sock, Mock):
+            sock.sendto.side_effect = lambda data, addr: len(data)
+    addr = ('127.0.0.1', 9000)
+    return (s.Connection(left, addr, sid, client.export_session()),
+            s.Connection(right, addr, sid, server.export_session(), server=True))
+
+
+def feed(receiver, raw):
+    kind, sid, body = w.parse(raw)
+    receiver._receive((receiver.addr, kind, sid, body, raw), time.monotonic() + 5)
+
+
+def frame(sender, receiver, plain):
+    raw = sender._data.seal(plain)
+    feed(receiver, raw)
+    return raw
+
+
+def direct(identifier, data=b'', priority=1):
+    return bytes([s.DIRECT]) + struct.pack('!QBH', identifier, priority, len(data)) + data
+
+
+def stream_data(identifier, offset, data):
+    return bytes([s.STREAM_DATA]) + struct.pack('!QQH', identifier, offset, len(data)) + data
+
+
+class SessionProtection(unittest.TestCase):
+    def test_independent_public_session_vectors(self):
+        vector_path = Path(__file__).resolve().parents[1] / 'docs/vectors/session6.txt'
+        vectors = dict(line.split('=', 1) for line in vector_path.read_text().splitlines()
+                       if line and not line.startswith('#'))
+        value = lambda name: bytes.fromhex(vectors[name])
+        sid = value('base_sid')
+        self.assertEqual(s.CONTEXT, value('context'))
+        self.assertEqual(hashlib.sha384(b'QLS6/session lanes\0'+sid+s.CONTEXT).digest(), value('export_salt'))
+        client = crypto._Records(sid, value('client_root'), value('server_root'))
+        server = crypto._Records(sid, value('server_root'), value('client_root'))
+        client.open(server.seal(t.ESTABLISHED))
+        server.open(client.seal(s.OPEN))
+        client.open(server.seal(s.READY))
+        clients, servers = client.export_session(), server.export_session()
+        for index, lane in enumerate(('data', 'feedback')):
+            self.assertEqual(s._lane_sid(sid, ('QLS6/'+lane).encode()), value(lane+'_sid'))
+            for label, sender, receiver in (('client', clients[index], servers[index]),
+                                             ('server', servers[index], clients[index])):
+                with self.subTest(lane=lane, direction=label):
+                    self.assertEqual(sender._Records__tx._root, value(lane+'_'+label+'_root'))
+                    plain = value(lane+'_plain')
+                    for sequence in (0, 32767, 32768):
+                        sender._Records__next = sequence
+                        raw = sender.seal(plain)
+                        self.assertEqual(raw, value(f'{lane}_{label}_record_{sequence}'))
+                        altered = raw[:-1] + bytes([raw[-1]^1])
+                        with self.assertRaises(InvalidTag): receiver.open(altered)
+                        self.assertEqual(receiver.open(raw), plain)
+                        with self.assertRaises(ValueError): receiver.open(raw)
+
+    def test_consuming_exporter_and_domain_separation(self):
+        sid = bytes(range(16))
+        a = crypto._Records(sid, bytes([1]) * 48, bytes([2]) * 48)
+        b = crypto._Records(sid, bytes([2]) * 48, bytes([1]) * 48)
+        with self.assertRaises(crypto.SecurityLimitError):
+            a.export_session()
+        a.open(b.seal(t.ESTABLISHED))
+        b.open(a.seal(s.OPEN))
+        a.open(b.seal(s.READY))
+        left, right = a.export_session(), b.export_session()
+        for old in (a, b):
+            with self.assertRaises(crypto.SecurityLimitError): old.export_session()
+            with self.assertRaises(crypto.SecurityLimitError): old.seal(b'old')
+        for index in (0, 1):
+            raw = left[index].seal(b'traffic')
+            self.assertEqual(right[index].open(raw), b'traffic')
+            with self.assertRaises(ValueError): right[1-index].open(raw)
+            self.assertNotEqual(w.parse(raw)[1], sid)
+        self.assertNotEqual(s._lane_sid(sid, b'QLS6/data'), s._lane_sid(sid, b'QLS6/feedback'))
+
+    def test_feedback_epoch_cannot_age_missing_reliable_record(self):
+        a, b = pair()
+        delayed = a._data.seal(direct(1, b'old reliable data'))
+        ack = bytes([s.ACK]) + struct.pack('!QH', 0, 0)
+        for _ in range(crypto.SESSION_EPOCH + 2):
+            self.assertEqual(b._feedback.open(a._feedback.seal(ack)), ack)
+        feed(b, delayed)
+        self.assertEqual(b._event().data, b'old reliable data')
+
+    def test_data_epoch_boundary_retains_previous_material(self):
+        a, b = pair()
+        a._data._Records__next = crypto.SESSION_EPOCH - 2
+        delayed = a._data.seal(b'delayed')
+        before = a._data.seal(b'before')
+        after = a._data.seal(b'after')
+        self.assertEqual(b._data.open(before), b'before')
+        self.assertEqual(b._data.open(after), b'after')
+        self.assertEqual(b._data.open(delayed), b'delayed')
+        with self.assertRaises(ValueError): b._data.open(delayed)
+
+    def test_lane_confusion_and_malformed_ack_are_terminal_protocol_errors(self):
+        for plain in (direct(1), bytes([s.ACK]) + struct.pack('!QH', 1, 0),
+                      bytes([s.ACK]) + struct.pack('!QH', 0, 1) + b'\x01',
+                      bytes([s.ACK]) + struct.pack('!QH', 0, 1) + b'\x00'):
+            with self.subTest(plain=plain):
+                a, b = pair()
+                raw = a._feedback.seal(plain)
+                with self.assertRaises(crypto.ProtocolError): feed(b, raw)
+        a, b = pair()
+        with self.assertRaises(crypto.ProtocolError):
+            frame(a, b, bytes([s.ACK]) + struct.pack('!QH', 0, 0))
+
+    def test_budget_margin_and_provider_failure_close_whole_owner(self):
+        for lane in ('_tx_next', '_feedback_next'):
+            with self.subTest(lane=lane):
+                a, _ = pair()
+                setattr(a, lane, s.RECORD_LIMIT - s.CLOSE_RESERVE)
+                with self.assertRaises(crypto.SecurityLimitError): a.queue_direct(b'no')
+                self.assertTrue(a.closed)
+                self.assertIsNone(a._data)
+                self.assertIsNone(a._feedback)
+        a, _ = pair()
+        a.queue_direct(b'fail')
+        with patch.object(crypto._Records, 'seal', side_effect=crypto.ProviderError('provider failed')):
+            with self.assertRaises(crypto.ProviderError): a.poll(time.monotonic()+1)
+        self.assertTrue(a.closed)
+
+    def test_ownership_and_reserved_service(self):
+        a, _ = pair()
+        for operation in (copy.copy, copy.deepcopy, pickle.dumps):
+            with self.assertRaises(TypeError): operation(a)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with self.assertRaisesRegex(RuntimeError, 'different process or thread'):
+                pool.submit(a.queue_direct, b'x').result()
+        with self.assertRaises(ValueError): t._ordinary_service(s.SERVICE)
+        self.assertEqual(t._ordinary_service(crypto.DEFAULT_SERVICE), crypto.DEFAULT_SERVICE)
+
+
+class SessionState(unittest.TestCase):
+    def test_out_of_order_records_do_not_block_other_streams_or_direct(self):
+        a, b = pair()
+        frame(a, b, bytes([s.STREAM_OPEN])+struct.pack('!QB', 1, 2))
+        missing = a._data.seal(stream_data(1, 0, b'first'))
+        frame(a, b, bytes([s.STREAM_OPEN])+struct.pack('!QB', 3, 0))
+        frame(a, b, stream_data(3, 0, b'independent'))
+        frame(a, b, direct(1, b'interactive', 0))
+        events = [b._event() for _ in range(len(b._events))]
+        self.assertIn(('StreamData', 3, b'independent'), [(e.kind, e.stream, e.data) for e in events])
+        self.assertIn(('Direct', 0, b'interactive'), [(e.kind, e.stream, e.data) for e in events])
+        self.assertEqual(b._rx_base, 1)
+        feed(b, missing)
+        self.assertEqual(b._event().data, b'first')
+        self.assertEqual(b._rx_base, 5)
+
+    def test_fin_waits_for_ordered_prefix_and_overlaps_reject(self):
+        a, b = pair()
+        frame(a, b, bytes([s.STREAM_OPEN])+struct.pack('!QB', 1, 1))
+        frame(a, b, bytes([s.STREAM_FIN])+struct.pack('!QQ', 1, 6))
+        frame(a, b, stream_data(1, 3, b'def'))
+        self.assertEqual([e.kind for e in b._events], ['StreamOpened'])
+        with self.assertRaises(crypto.ProtocolError): frame(a, b, stream_data(1, 4, b'x'))
+        frame(a, b, stream_data(1, 0, b'abc'))
+        events = [b._event() for _ in range(len(b._events))]
+        self.assertEqual([(e.kind, e.data) for e in events],
+                         [('StreamOpened', b''), ('StreamData', b'abc'), ('StreamData', b'def'), ('StreamFinished', b'')])
+        with self.assertRaises(crypto.ProtocolError): frame(a, b, stream_data(1, 6, b'x'))
+        with self.assertRaises(crypto.ProtocolError):
+            frame(a, b, bytes([s.STREAM_FIN])+struct.pack('!QQ', 1, 7))
+
+    def test_reset_accounts_missing_bytes_once_and_discards_late_data(self):
+        a, b = pair()
+        frame(a, b, bytes([s.STREAM_OPEN])+struct.pack('!QB', 1, 1))
+        frame(a, b, stream_data(1, 3, b'def'))
+        frame(a, b, bytes([s.STREAM_RESET])+struct.pack('!QQH', 1, 6, 9))
+        self.assertEqual((b._received_bytes, b._consumed, b._rx_items), (6, 6, 0))
+        self.assertEqual(b._credits[1], (6, 6))
+        frame(a, b, stream_data(1, 0, b'abc'))
+        self.assertEqual((b._received_bytes, b._consumed), (6, 6))
+        self.assertEqual([e.kind for e in b._events], ['StreamOpened', 'StreamReset'])
+        with self.assertRaises(crypto.ProtocolError): frame(a, b, stream_data(1, 6, b'bad'))
+
+    def test_fresh_terminal_is_unique_and_exact_terminal_retry_is_acknowledged(self):
+        for kind in (s.STREAM_FIN, s.STREAM_RESET):
+            with self.subTest(kind=kind):
+                a, b = pair()
+                frame(a, b, bytes([s.STREAM_OPEN])+struct.pack('!QB', 1, 1))
+                plain = bytes([kind])+struct.pack('!QQ', 1, 0)
+                if kind == s.STREAM_RESET: plain += b'\x00\x01'
+                raw = frame(a, b, plain)
+                before = b._feedback_next
+                feed(b, raw)
+                self.assertEqual(b._feedback_next, before)
+                self.assertEqual(len(b._events), 2)
+                with self.assertRaises(crypto.ProtocolError): frame(a, b, plain)
+
+    def test_reset_discards_queued_events_but_preserves_other_directions(self):
+        a, b = pair()
+        frame(a, b, bytes([s.STREAM_OPEN])+struct.pack('!QB', 1, 1))
+        frame(a, b, stream_data(1, 0, b'abc'))
+        frame(a, b, direct(1, b'safe'))
+        frame(a, b, bytes([s.STREAM_RESET])+struct.pack('!QQH', 1, 3, 0))
+        self.assertEqual([e.kind for e in b._events], ['StreamOpened', 'Direct', 'StreamReset'])
+        self.assertEqual(b._rx_items, 1)
+        b.write_stream(1, b'opposite half remains usable')
+        self.assertEqual(b.stats['queued_bytes'], len(b'opposite half remains usable'))
+
+    def test_receive_item_bound_defers_before_replay_commit(self):
+        a, b = pair()
+        with patch.object(s, 'MAX_ITEMS', 2):
+            frame(a, b, direct(1))
+            frame(a, b, direct(2))
+            delayed = frame(a, b, direct(3))
+            self.assertEqual((b._rx_base, b._feedback_next, b._rx_items), (2, 2, 2))
+            b._event()
+            feed(b, delayed)
+            self.assertEqual((b._rx_base, b._feedback_next, b._rx_items), (3, 3, 2))
+
+    def test_credit_only_advances_when_events_are_consumed(self):
+        a, b = pair()
+        frame(a, b, direct(1, b'abc'))
+        self.assertEqual((b._received_bytes, b._consumed), (3, 0))
+        self.assertFalse(b._credits)
+        b._event()
+        self.assertEqual(b._credits[0], (3, 0))
+        a._sent_bytes = 3
+        frame(b, a, bytes([s.CREDIT])+struct.pack('!QQQ', 3, 0, 0))
+        frame(b, a, bytes([s.CREDIT])+struct.pack('!QQQ', 1, 0, 0))
+        self.assertEqual(a._peer_consumed, 3)
+        with self.assertRaises(crypto.ProtocolError):
+            frame(b, a, bytes([s.CREDIT])+struct.pack('!QQQ', 4, 0, 0))
+        with self.assertRaises(crypto.ProtocolError):
+            frame(b, a, bytes([s.CREDIT])+struct.pack('!QQQ', 3, 0, 1))
+
+    def test_flow_credit_and_lengths_checked_before_mutation(self):
+        a, b = pair()
+        with patch.object(s, 'CONNECTION_CREDIT', 2):
+            with self.assertRaises(crypto.ProtocolError): frame(a, b, direct(1, b'abc'))
+        self.assertEqual(b._received_bytes, 0)
+        for plain in (b'', b'\xff', direct(0), direct(1)+b'trailing',
+                      bytes([s.STREAM_DATA])+struct.pack('!QQH', 1, s.MAX_OFFSET, 1)+b'x'):
+            with self.subTest(plain=plain), self.assertRaises(crypto.ProtocolError): s._decode(plain)
+
+    def test_stream_caps_are_independent_per_initiator_and_ids_never_reused(self):
+        a, b = pair()
+        for _ in range(s.MAX_STREAMS):
+            a.open_stream()
+            b.open_stream()
+        with self.assertRaises(BufferError): a.open_stream()
+        for identifier in range(2, 2*s.MAX_STREAMS+1, 2):
+            frame(b, a, bytes([s.STREAM_OPEN])+struct.pack('!QB', identifier, 1))
+        self.assertEqual(len(a._streams), 2*s.MAX_STREAMS)
+        with self.assertRaises(crypto.ProtocolError):
+            frame(b, a, bytes([s.STREAM_OPEN])+struct.pack('!QB', 2, 1))
+        with self.assertRaises(crypto.ProtocolError):
+            frame(b, a, bytes([s.STREAM_OPEN])+struct.pack('!QB', 258, 1))
+        with self.assertRaises(crypto.ProtocolError):
+            frame(b, a, bytes([s.STREAM_OPEN])+struct.pack('!QB', 3, 1))
+
+    def test_send_queue_bytes_items_and_terminal_state(self):
+        a, _ = pair()
+        stream = a.open_stream()
+        with patch.object(s, 'MAX_QUEUED_BYTES', 3):
+            with self.assertRaises(BufferError): a.write_stream(stream, b'1234')
+            self.assertEqual(a.stats['queued_bytes'], 0)
+            a.write_stream(stream, b'123')
+            with self.assertRaises(BufferError): a.queue_direct(b'x')
+        a.reset_stream(stream, 1)
+        self.assertEqual(a.stats['queued_bytes'], 0)
+        with self.assertRaises(ValueError): a.write_stream(stream, b'x')
+        with patch.object(s, 'MAX_ITEMS', 2):
+            a.queue_direct(b'')
+            a.queue_direct(b'')
+            with self.assertRaises(BufferError): a.queue_direct(b'')
+        for value in (True, -1, 3):
+            with self.assertRaises(ValueError): a.open_stream(value)
+
+    def test_originator_waits_for_open_ack_and_reset_uses_dispatched_extent(self):
+        a, _ = pair()
+        stream = a.open_stream()
+        a.write_stream(stream, b'x'*2000)
+        a._send_one(time.monotonic()+5)
+        self.assertIsNone(a._next_frame())
+        a._acknowledge(bytes([s.ACK])+struct.pack('!QH', 1, 0))
+        a._tokens = 2*s.SMSS
+        a._send_one(time.monotonic()+5)
+        pending_data = a._pending[1].raw
+        a.reset_stream(stream, 7)
+        plain, _ = a._next_frame()
+        self.assertEqual(plain, bytes([s.STREAM_RESET])+struct.pack('!QQH', stream, 1000, 7))
+        self.assertEqual(a._pending[1].raw, pending_data)
+        self.assertEqual(a.stats['queued_bytes'], 0)
+
+    def test_weighted_fairness_round_robin_and_blocked_stream_bypass(self):
+        a, _ = pair()
+        for priority in range(3):
+            for _ in range(20): a.queue_direct(bytes([priority]), priority)
+        chosen = []
+        for _ in range(13):
+            plain, action = a._next_frame()
+            chosen.append(s._decode(plain)[2])
+            a._commit_frame(action)
+        self.assertEqual(Counter(chosen), {0: 8, 1: 4, 2: 1})
+        a, _ = pair()
+        first, second = a.open_stream(1), a.open_stream(1)
+        a._opens.clear()
+        for identifier in (first, second):
+            a._streams[identifier].open_acked = True
+            a.write_stream(identifier, b'x'*3000)
+        order = []
+        for _ in range(4):
+            plain, action = a._next_frame(); order.append(s._decode(plain)[1]); a._commit_frame(action)
+        self.assertEqual(order, [first, second, first, second])
+        a._streams[first].tx_dispatched = s.STREAM_CREDIT
+        plain, _ = a._next_frame()
+        self.assertEqual(s._decode(plain)[1], second)
+
+    def test_continuous_credit_controls_cannot_starve_runnable_application(self):
+        a, _ = pair()
+        for _ in range(3): a.queue_direct(b'outbound application')
+        sent = []
+        for index in range(27):
+            a._credits[0] = index, 0
+            plain, action = a._next_frame()
+            sent.append(plain[0])
+            a._commit_frame(action)
+        self.assertEqual([index for index, kind in enumerate(sent) if kind == s.DIRECT], [8, 17, 26])
+        a._control_burst = 8
+        a._credits[0] = 100, 0
+        a.queue_direct(b'blocked')
+        a._sent_bytes = s.CONNECTION_CREDIT
+        plain, _ = a._next_frame()
+        self.assertEqual(plain[0], s.CREDIT)
+
+    def test_outstanding_echo_is_excluded_after_fingerprint_cache_eviction(self):
+        a, _ = pair()
+        a.queue_direct(b'raw-IP echo')
+        a._send_one(time.monotonic()+1)
+        raw = a._pending[0].raw
+        a._echoes.clear()
+        before = a._data._Records__failed
+        feed(a, raw)
+        self.assertEqual(a._data._Records__failed, before)
+        self.assertFalse(a._events)
+
+    def test_duplicate_ack_is_exact_and_does_not_allocate_new_record(self):
+        a, b = pair()
+        raw = frame(a, b, direct(1, b'x'))
+        original = b._ack_image
+        count = b._feedback_next
+        for _ in range(20): feed(b, raw)
+        self.assertEqual((b._ack_image, b._feedback_next), (original, count))
+        self.assertEqual(len(b._events), 1)
+        altered = raw[:-1] + bytes([raw[-1]^1])
+        feed(b, altered)
+        self.assertEqual(b._feedback_next, count)
+
+    def test_retries_are_identical_and_single_rescue_respects_congestion(self):
+        a, _ = pair()
+        a.queue_direct(b'first')
+        a.queue_direct(b'second')
+        a._tokens = 2*s.SMSS
+        end = time.monotonic()+30
+        a._send_one(end); a._send_one(end)
+        original = a._pending[0].raw
+        for entry in a._pending.values(): entry.deadline = 0
+        a._tokens = 2*s.SMSS
+        a._send_one(end)
+        self.assertEqual(a._pending[0].raw, original)
+        self.assertEqual(a._pending[0].attempts, 2)
+        self.assertEqual(a._flight, len(original))
+        self.assertEqual(a._pending[1].charge, 0)
+        _, sent = a._send_one(end)
+        self.assertFalse(sent)
+        self.assertLessEqual(a._flight, a._cwnd)
+        before = a._cwnd
+        a._acknowledge(bytes([s.ACK])+struct.pack('!QH', 0, 1)+b'\x02')
+        self.assertEqual(a._cwnd, before)
+        old_sample = a._srtt
+        a._acknowledge(bytes([s.ACK])+struct.pack('!QH', 2, 0))
+        self.assertFalse(a._pending)
+        self.assertGreater(a._cwnd, before)
+        self.assertEqual(a._srtt, old_sample)
+
+    def test_packet_span_and_receive_window_bound(self):
+        a, b = pair()
+        a.queue_direct(b'x')
+        a._tx_next = s.SPAN
+        a._pending[0] = s._Sent(b'old', s.DIRECT)
+        _, sent = a._send_one(time.monotonic()+1)
+        self.assertFalse(sent)
+        a._data._Records__next = s.SPAN
+        raw = a._data.seal(direct(1))
+        feed(b, raw)
+        self.assertEqual(b._received_records, 0)
+
+    def test_reliable_span_reserves_control_capacity(self):
+        a, _ = pair()
+        a.queue_direct(b'application waits behind packet span')
+        a._tx_next = s.SPAN - s.CONTROL_SLOTS
+        a._pending[0] = s._Sent(b'old', s.DIRECT)
+        self.assertIsNone(a._next_frame())
+        a._credits[0] = 0, 0
+        plain, action = a._next_frame()
+        self.assertEqual((plain[0], action), (s.CREDIT, ('credit', 0)))
+
+    def test_poll_tick_preserves_crypto_and_close_ack_precedes_event(self):
+        with t.udp() as sock:
+            sock.bind(('127.0.0.1', 0))
+            a, _ = pair(left_socket=sock)
+            for _ in range(3): self.assertIsNone(a.poll(time.monotonic()+.005))
+            self.assertIsNotNone(a._data)
+            self.assertFalse(a.closed)
+            self.assertEqual(a._feedback_next, 0)
+        a, b = pair()
+        b.queue_direct(b'outbound now unconfirmed')
+        b._feedback_at = time.monotonic()+1
+        raw = frame(a, b, bytes([s.CLOSE])+b'\x00\x07')
+        event = b.poll(time.monotonic()+.01)
+        self.assertEqual((event.kind, event.code), ('Closed', 7))
+        self.assertFalse(b._ack_due)
+        self.assertEqual(b.sock.sendto.call_args.args[0], b._ack_image)
+        self.assertFalse(b.pending)
+        count = b._feedback_next
+        feed(b, raw)
+        self.assertEqual(b._feedback_next, count)
+        self.assertTrue(b.pending)
+
+    def test_release_and_reentrant_calls_reject_without_resetting_keys(self):
+        a, _ = pair()
+        original = a._data
+        with a._operation_lock:
+            with self.assertRaisesRegex(RuntimeError, 'already in progress'):
+                a.queue_direct(b'no nested operation')
+        self.assertIs(a._data, original)
+        a.release()
+        self.assertTrue(a.closed)
+        self.assertFalse(a.pending)
+        with self.assertRaisesRegex(RuntimeError, 'lease is released'):
+            a.poll(time.monotonic()+.01)
+        a.release()
+
+    def test_local_close_ack_is_one_terminal_event_and_stops_fresh_admission(self):
+        a, b = pair()
+        old = frame(b, a, direct(1, b'queued before close'))
+        a.close(19)
+        a._send_one(time.monotonic()+1)
+        ack = bytes([s.ACK])+struct.pack('!QH', 1, 0)
+        feed(a, b._feedback.seal(ack))
+        self.assertTrue(a._close_acked)
+        self.assertEqual([event.kind for event in a._events], ['Direct', 'Closed'])
+        received, feedback = a._received_records, a._feedback_next
+        frame(b, a, direct(2, b'fresh data must not be delivered'))
+        frame(b, a, bytes([s.STREAM_OPEN])+struct.pack('!QB', 2, 1))
+        frame(b, a, bytes([s.CLOSE])+b'\x00\x00')
+        self.assertEqual(a._received_records, received)
+        self.assertNotIn(2, a._streams)
+        self.assertEqual(a._feedback_next, feedback)
+        event = a.poll(time.monotonic()+.01)
+        self.assertEqual((event.kind, event.data), ('Direct', b'queued before close'))
+        self.assertFalse(a._credits)
+        event = a.poll(time.monotonic()+.01)
+        self.assertEqual((event.kind, event.code), ('Closed', 19))
+        feed(a, b._feedback.seal(ack))
+        self.assertFalse(a._events)
+        self.assertFalse(a.pending)
+        cached = a._ack_image
+        feed(a, old)
+        self.assertEqual((a._ack_image, a._feedback_next), (cached, feedback))
+        self.assertTrue(a._ack_due)
+        a._feedback_at = 0.
+        a._send_ack(time.monotonic()+1)
+        self.assertFalse(a.pending)
+        a.release()
+
+
+class _FaultSocket:
+    def __init__(self, sock, *, ready=False, close_ack=False):
+        self.sock, self.drop_ready = sock, ready
+        self.drop_close_ack = close_ack
+        self.owner = None
+        self.close_acks = []
+        self.close_ack_dropped = False
+        self.data_sid = None
+        self.recorded = []
+        self.base_sid = None
+        self.dropped = False
+        self.held = None
+        self.duplicated = False
+        self.reordered = False
+
+    def __getattr__(self, name):
+        return getattr(self.sock, name)
+
+    def sendto(self, raw, addr):
+        kind, sid, _ = w.parse(raw)
+        if kind == w.RECORD:
+            sequence = t._sequence(raw)
+            if (self.drop_close_ack and self.owner is not None and self.owner._remote_closed
+                    and sid == self.owner._feedback_sid):
+                self.close_acks.append(raw)
+                if not self.close_ack_dropped:
+                    self.close_ack_dropped = True
+                    return len(raw)
+            if self.base_sid is None:
+                self.base_sid = sid
+            if self.drop_ready and sid == self.base_sid and sequence == 1 and not self.dropped:
+                self.dropped = True
+                return len(raw)
+            if self.data_sid == sid:
+                self.recorded.append(raw)
+                if sequence == 0 and not self.dropped:
+                    self.dropped = True
+                    return len(raw)
+                if sequence == 1 and not self.duplicated:
+                    self.duplicated = True
+                    self.sock.sendto(raw, addr)
+                if sequence == 2 and not self.reordered:
+                    self.held = raw, addr
+                    self.reordered = True
+                    return len(raw)
+                if sequence == 3 and self.held is not None:
+                    self.sock.sendto(raw, addr)
+                    delayed, target = self.held
+                    self.held = None
+                    self.sock.sendto(delayed, target)
+                    return len(raw)
+        return self.sock.sendto(raw, addr)
+
+
+class SessionSocketTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client_key = MLDSA65PrivateKey.generate()
+        cls.server_key = MLDSA65PrivateKey.generate()
+
+    def live(self, client_work, server_work, *, ipv6=False, drop_ready=False, faults=False, drop_close_ack=False):
+        family, host = (socket.AF_INET6, '::1') if ipv6 else (socket.AF_INET, '127.0.0.1')
+        try:
+            listener = t.udp(family)
+            listener.bind((host, 0))
+        except OSError as exc:
+            if ipv6: self.skipTest(str(exc))
+            raise
+        endpoint = host, listener.getsockname()[1]
+        server_sock = (_FaultSocket(listener, ready=drop_ready, close_ack=drop_close_ack)
+                       if drop_ready or drop_close_ack else listener)
+        results, failures = [], []
+        def server():
+            try:
+                with s.accept(server_sock, self.server_key, self.client_key.public_key(), 6) as connection:
+                    if isinstance(server_sock, _FaultSocket): server_sock.owner = connection
+                    server_work(connection)
+                    # Closed sends its ACK before returning, but that UDP packet
+                    # can still be lost. Retain the owner for the first retry.
+                    linger = time.monotonic()+.5
+                    while connection.closed and time.monotonic()<linger:
+                        connection.poll(min(linger, time.monotonic()+.01))
+                    results.append(connection.stats)
+            except BaseException as exc:
+                failures.append(exc)
+            finally:
+                listener.close()
+        thread = threading.Thread(target=server, daemon=True)
+        thread.start()
+        try:
+            with t.udp(family) as sock:
+                carrier = _FaultSocket(sock) if faults else sock
+                with s.connect(carrier, endpoint, self.client_key, self.server_key.public_key(), 6) as connection:
+                    if faults: carrier.data_sid = connection._data_sid
+                    client_work(connection)
+                    connection.close()
+                    until = time.monotonic()+6
+                    while not connection.is_idle() and time.monotonic()<until:
+                        connection.poll(min(until, time.monotonic()+.01))
+                    self.assertTrue(connection._close_acked, connection.stats)
+                    results.append(connection.stats)
+                    if faults:
+                        grouped = defaultdict(list)
+                        for raw in carrier.recorded: grouped[t._sequence(raw)].append(raw)
+                        self.assertGreaterEqual(len(grouped[0]), 2)
+                        self.assertTrue(all(raw == grouped[0][0] for raw in grouped[0]))
+        finally:
+            thread.join(7)
+        self.assertFalse(thread.is_alive(), 'server did not stop on acknowledged CLOSE')
+        if failures: raise failures[0]
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(row['handshakes'] == 1 for row in results))
+        if drop_close_ack:
+            self.assertTrue(server_sock.close_ack_dropped)
+            self.assertGreaterEqual(len(server_sock.close_acks), 2)
+            self.assertTrue(all(raw == server_sock.close_acks[0] for raw in server_sock.close_acks))
+        return results
+
+    def test_real_duplex_streams_credit_cancel_and_direct(self):
+        for ipv6 in (False, True):
+            with self.subTest(ipv6=ipv6):
+                def server(connection):
+                    own = connection.open_stream(s.Priority.INTERACTIVE)
+                    connection.write_stream(own, b'from server')
+                    connection.finish_stream(own)
+                    until = time.monotonic()+10
+                    while time.monotonic()<until:
+                        event = connection.poll(min(until, time.monotonic()+.01))
+                        if event is None: continue
+                        if event.kind == 'Direct': connection.queue_direct(event.data, event.priority)
+                        elif event.kind == 'StreamData' and event.stream != own:
+                            connection.write_stream(event.stream, event.data)
+                        elif event.kind == 'StreamFinished' and event.stream != own:
+                            connection.finish_stream(event.stream)
+                        elif event.kind == 'StreamReset': connection.queue_direct(b'cancelled')
+                        elif event.kind == 'Closed': return
+                    self.fail('server session deadline')
+                def client(connection):
+                    expected = {}
+                    for priority, data in ((s.Priority.BULK, bytes(range(251))*1237),
+                                           (s.Priority.INTERACTIVE, b'interactive'*1099)):
+                        identifier = connection.open_stream(priority)
+                        expected[identifier] = data
+                        connection.write_stream(identifier, data)
+                        connection.finish_stream(identifier)
+                    cancelled = connection.open_stream()
+                    connection.write_stream(cancelled, b'never dispatched')
+                    connection.reset_stream(cancelled, 17)
+                    connection.queue_direct(b'')
+                    connection.queue_direct(b'control', s.Priority.INTERACTIVE)
+                    received, finished, directs = defaultdict(bytearray), set(), []
+                    until = time.monotonic()+10
+                    while time.monotonic()<until:
+                        event = connection.poll(min(until, time.monotonic()+.01))
+                        if event is not None:
+                            if event.kind == 'Direct': directs.append(event.data)
+                            elif event.kind == 'StreamData': received[event.stream].extend(event.data)
+                            elif event.kind == 'StreamFinished': finished.add(event.stream)
+                        if (set(expected) <= finished and 2 in finished
+                                and all(value in directs for value in (b'', b'control', b'cancelled'))):
+                            break
+                    for identifier, data in expected.items(): self.assertEqual(bytes(received[identifier]), data)
+                    self.assertEqual(bytes(received[2]), b'from server')
+                    self.assertTrue(set(expected) <= finished)
+                    self.assertEqual(Counter(directs), Counter([b'', b'control', b'cancelled']))
+                self.live(client, server, ipv6=ipv6)
+
+    def test_real_loss_reorder_duplicate_and_exact_retransmission(self):
+        accepted = []
+        def server(connection):
+            until = time.monotonic()+8
+            while time.monotonic()<until:
+                event = connection.poll(min(until, time.monotonic()+.01))
+                if event is None: continue
+                if event.kind == 'Direct':
+                    accepted.append(event.data)
+                    connection.queue_direct(event.data)
+                elif event.kind == 'Closed': return
+            self.fail('server deadline under loss')
+        def client(connection):
+            for item in range(8): connection.queue_direct(bytes([item]))
+            got = []
+            until = time.monotonic()+8
+            while len(got)<8 and time.monotonic()<until:
+                event = connection.poll(min(until, time.monotonic()+.01))
+                if event is not None and event.kind == 'Direct': got.append(event.data)
+            self.assertEqual(Counter(got), Counter(bytes([i]) for i in range(8)))
+        rows = self.live(client, server, faults=True)
+        self.assertEqual(Counter(accepted), Counter(bytes([i]) for i in range(8)))
+        self.assertNotEqual(accepted[0], b'\0')
+        self.assertGreater(max(row['retransmissions'] for row in rows), 0)
+
+    def test_real_lost_ready_reuses_base_open_and_ready(self):
+        def server(connection):
+            until = time.monotonic()+6
+            while time.monotonic()<until:
+                event = connection.poll(min(until, time.monotonic()+.01))
+                if event is not None:
+                    if event.kind == 'Direct': connection.queue_direct(event.data)
+                    elif event.kind == 'Closed': return
+            self.fail('server deadline after lost READY')
+        def client(connection):
+            connection.queue_direct(b'one handshake')
+            until = time.monotonic()+5
+            while time.monotonic()<until:
+                event = connection.poll(min(until, time.monotonic()+.01))
+                if event is not None and event.kind == 'Direct':
+                    self.assertEqual(event.data, b'one handshake')
+                    return
+            self.fail('no echo after recovered READY')
+        self.live(client, server, drop_ready=True)
+
+    def test_graceful_local_close_drains_queued_work_and_lost_records(self):
+        observed = []
+        output = bytearray()
+        def server(connection):
+            until = time.monotonic()+8
+            while time.monotonic()<until:
+                event = connection.poll(min(until, time.monotonic()+.01))
+                if event is None: continue
+                observed.append(event.kind)
+                if event.kind == 'StreamData': output.extend(event.data)
+                elif event.kind == 'Closed': return
+            self.fail('graceful CLOSE did not arrive')
+        def client(connection):
+            for item in range(4): connection.queue_direct(bytes([item]))
+            identifier = connection.open_stream()
+            connection.write_stream(identifier, b'queued before close'*1000)
+            connection.finish_stream(identifier)
+            # live() calls close immediately; it must retain every queued byte.
+        self.live(client, server, faults=True)
+        self.assertEqual(output, b'queued before close'*1000)
+        self.assertEqual(observed.count('Direct'), 4)
+        self.assertEqual(observed.count('StreamFinished'), 1)
+        self.assertEqual(observed[-1], 'Closed')
+
+    def test_closed_owner_replays_exact_ack_after_final_ack_loss(self):
+        def server(connection):
+            until = time.monotonic()+5
+            while time.monotonic()<until:
+                event = connection.poll(min(until, time.monotonic()+.01))
+                if event is not None:
+                    if event.kind == 'Direct': connection.queue_direct(event.data)
+                    elif event.kind == 'Closed': return
+            self.fail('server final-ACK recovery deadline')
+        def client(connection):
+            connection.queue_direct(b'before close')
+            until = time.monotonic()+5
+            while time.monotonic()<until:
+                event = connection.poll(min(until, time.monotonic()+.01))
+                if event is not None and event.kind == 'Direct':
+                    self.assertEqual(event.data, b'before close')
+                    return
+            self.fail('missing pre-close application receipt')
+        self.live(client, server, drop_close_ack=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

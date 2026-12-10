@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "recorded_date_utc": "2026-12-10",
+  "scope": "Completed local V6 working-tree validation; not a final commit identity, hosted CI result, or published release.",
+  "files": [
+    {
+      "path": "v6-baseline-summary.json",
+      "source": "baseline-summary.json",
+      "size_bytes": 1440,
+      "sha256": "947bd60bd618700c6c6ff86cebb8758c39331c88446484392a4cc15c9b356445"
+    },
+    {
+      "path": "v6-distribution-verification.json",
+      "source": "v6-distribution/verification.json",
+      "size_bytes": 1019,
+      "sha256": "f2bc0f4b58979889a7d708195a872b642a1b27a487a2ed2f2c46e5e8a39bf34c"
+    },
+    {
+      "path": "v6-distribution.log",
+      "source": "v6-distribution.log",
+      "size_bytes": 67497,
+      "sha256": "38e1190e405059df90b5fa3988bcb5fdaf68f96e134e3f6dff8f6b9b4a413b1e"
+    },
+    {
+      "path": "v6-legacy-file-resume.log",
+      "source": "v6-legacy-file-resume.log",
+      "size_bytes": 4874,
+      "sha256": "e771fe3ea29fd62f7fd3331f0eda78556d70ef8c14ffbfbbe7cc7aa90c2ae906"
+    },
+    {
+      "path": "v6-python-full.log",
+      "source": "v6-python-full.log",
+      "size_bytes": 44340,
+      "sha256": "a8afddf5bd98128c0a0685272a3f54dc7c98f4166ca0f2606e97e68e7db758b9"
+    },
+    {
+      "path": "v6-python-optimized.log",
+      "source": "v6-python-optimized.log",
+      "size_bytes": 7605,
+      "sha256": "13c71373873bfc1d10ca1f57520c7dc020182ea051090a9dde1975844df7cf6c"
+    },
+    {
+      "path": "v6-release-build.log",
+      "source": "v6-release-build.log",
+      "size_bytes": 2173,
+      "sha256": "8fa5c93782f26257823f7909dd1f95938a00a9aed4eefa76ddfd574dcb2680a2"
+    },
+    {
+      "path": "v6-release-demo.json",
+      "source": "v6-release-demo.json",
+      "size_bytes": 238,
+      "sha256": "01cb0cd44104f370069d37dc8619864b85505120c5ba060d94843f98e7ba157b"
+    },
+    {
+      "path": "v6-rust-gates.json",
+      "source": "v6-rust-gates.json",
+      "size_bytes": 868,
+      "sha256": "7e530f7f5fab40d09716f93dfb22070af081b211101e5a36bd84352c87974539"
+    },
+    {
+      "path": "v6-rust-gates.log",
+      "source": "v6-rust-gates.log",
+      "size_bytes": 11320,
+      "sha256": "907d148bcc68619e6dbaf5311b692d1110493ad955951b072640beeffa75c162"
+    },
+    {
+      "path": "v6-session-epoch.jsonl",
+      "source": "v6-session-epoch.jsonl",
+      "size_bytes": 1316,
+      "sha256": "a9063d4e9b90213472154a24a99a229b31f34998e7f5913b4f408d65adf7cfd0"
+    },
+    {
+      "path": "v6-session-faults.jsonl",
+      "source": "v6-session-faults.jsonl",
+      "size_bytes": 4394,
+      "sha256": "40676f574491b10b5613aaeea68ca4c08e89deefc2bb423096c003f0045b2603"
+    },
+    {
+      "path": "v6-session-interop.jsonl",
+      "source": "v6-session-interop.jsonl",
+      "size_bytes": 3754,
+      "sha256": "6ad1f2a70b7c737b35b3cec7ee339a875503c2a1a0d4abe5e025476c76699536"
+    },
+    {
+      "path": "v6-session-ipv6.jsonl",
+      "source": "v6-session-ipv6.jsonl",
+      "size_bytes": 3750,
+      "sha256": "385c9a12de465aaffba4cc38fc84bec4d278f08f0658d06247ad50d9bbf18da4"
+    },
+    {
+      "path": "v6-session-wrong-basis.jsonl",
+      "source": "v6-session-wrong-basis.jsonl",
+      "size_bytes": 206,
+      "sha256": "82f077649bd3e133432be3069cef2d850e2c5cd9b3d8cd746f7973a5f6e3ae52"
+    },
+    {
+      "path": "v6-session-wrong-context.jsonl",
+      "source": "v6-session-wrong-context.jsonl",
+      "size_bytes": 212,
+      "sha256": "223d2a53248be00ed2e6528d8df28c08f8f9cffe24c527e80f4d00fbcbae74ee"
+    }
+  ]
+}

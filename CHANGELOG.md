@@ -1,5 +1,27 @@
 # Quantum Leap changes
 
+## 0.6.0 / QLS6 + QSH6 over QLP5 — 10 December 2026
+
+- Add one-handshake persistent communication in independent Rust and Python implementations.
+- Add reliable Direct messages, bidirectional multiplexed Streams, per-stream byte ordering,
+  half-close/reset, absolute receive credit and bounded backpressure.
+- Derive independent reliable and ACK protection lanes with explicit profile parameters;
+  preserve V5 cryptographic defaults, wire vectors, objects and durable file checkpoints.
+- Add weighted interactive/normal/bulk scheduling, aggregate congestion control/pacing,
+  identical-ciphertext repairs, replay caches and bounded session lifetimes.
+- Add deterministic content-defined QSH6 packs for arbitrary immutable messages/state,
+  complete-basis verification, backward references, optional RLE1 and fixed RAW literal mode.
+- Add session APIs, runnable mixed-mode demos, request/receipt examples, codec commands,
+  cross-language vectors and a fault-injection interoperability harness.
+- Preserve verified application receipts if connection cleanup later fails; report close
+  confirmation separately. Do not automatically replay uncertain operations.
+- Keep the resumable large-file service and model-file workflows available unchanged.
+
+See [the application guide](docs/COMMUNICATION_V6.md), [session contract](docs/SESSION_V6.md),
+[codec contract](docs/SHARD_V6.md) and [completed validation](docs/audits/V6_VALIDATION.md).
+No Shard Rush C++/TCP/TLS implementation, Zstandard dependency or external benchmark claim
+is imported. This remains experimental software, not an external security certification.
+
 ## 0.5.1 / QLP5 — 9 December 2026
 
 - Reject staged-file mutation in Rust before acknowledging more progress using

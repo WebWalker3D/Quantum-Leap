@@ -44,6 +44,11 @@ SIGN_S = PREFIX + b"server signature\0"
 DEFAULT_SERVICE = "quantum-leap/file/v5"
 OBJECT_SERVICE = "quantum-leap/object/v5"
 FILE_SERVICE = "quantum-leap/large-file/v5"
+SESSION_SERVICE = "quantum-leap/session/v6"
+SESSION_EPOCH = 32768
+SESSION_REPLAY = 16384
+SESSION_CONTEXT = (b"QLS6\x01" + SESSION_EPOCH.to_bytes(4, "big")
+                   + SESSION_REPLAY.to_bytes(4, "big") + LIMIT.to_bytes(4, "big"))
 
 
 def service_id(label):
@@ -345,12 +350,17 @@ class _Epoch:
 
 class _Records(_Owned):
     __slots__ = ("__sid", "__tx", "__rx", "__speculative", "__next", "__highest", "__failed",
-                 "__previous", "__bitmap")
+                 "__previous", "__bitmap", "__epoch_size", "__replay_size", "__limit")
 
-    def __init__(self, sid, tx, rx, parent=None):
+    def __init__(self, sid, tx, rx, parent=None, *, epoch_size=RECORDS_PER_EPOCH,
+                 replay_size=REPLAY_WINDOW, limit=LIMIT):
         super().__init__(parent)
         w.header(w.RECORD, sid)
+        if (type(epoch_size) is not int or type(replay_size) is not int or type(limit) is not int
+                or not 1 <= replay_size <= epoch_size <= limit):
+            raise ValueError("invalid record profile")
         self.__sid = sid
+        self.__epoch_size, self.__replay_size, self.__limit = epoch_size, replay_size, limit
         self.__tx, self.__rx = self._provider(_Epoch, 0, tx), self._provider(_Epoch, 0, rx)
         self.__next, self.__highest, self.__failed = 0, -1, 0
         self.__speculative = self.__previous = None
@@ -365,13 +375,13 @@ class _Records(_Owned):
         if len(plaintext) > w.MAX_UDP - w.HEADER.size - 8 - 16:
             raise ValueError("oversized plaintext")
         seq = self.__next
-        if seq >= LIMIT:
+        if seq >= min(self.__limit, LIMIT):
             raise SecurityLimitError("record budget exhausted")
         number = seq.to_bytes(8, "big")
         aad = w.header(w.RECORD, self.__sid) + number
         self.__next += 1
         try:
-            if seq // RECORDS_PER_EPOCH != self.__tx.number:
+            if seq // self.__epoch_size != self.__tx.number:
                 self.__tx = self._provider(self.__tx.successor)
             material = self.__tx.material
             return aad + self._provider(material.cipher.encrypt, material.prefix + number, plaintext, aad)
@@ -391,11 +401,11 @@ class _Records(_Owned):
         number = body[:8]
         seq = int.from_bytes(number, "big")
         behind = self.__highest - seq
-        slot = seq % REPLAY_WINDOW
-        if (seq >= LIMIT or behind >= REPLAY_WINDOW
+        slot = seq % self.__replay_size
+        if (seq >= min(self.__limit, LIMIT) or behind >= self.__replay_size
                 or (behind >= 0 and self.__bitmap & (1 << slot))):
             raise ValueError("replayed or out-of-range record")
-        epoch = seq // RECORDS_PER_EPOCH
+        epoch = seq // self.__epoch_size
         if epoch == self.__rx.number:
             material = self.__rx.material
         elif epoch == self.__rx.number + 1:
@@ -423,16 +433,40 @@ class _Records(_Owned):
             self.__rx, self.__speculative = self.__speculative, None
         if seq > self.__highest:
             advance = seq - self.__highest
-            if advance >= REPLAY_WINDOW:
+            if advance >= self.__replay_size:
                 self.__bitmap = 0
             else:
                 # Recycle exactly the crossed circular slots, including wraps.
-                start = (self.__highest + 1) % REPLAY_WINDOW
-                run = min(advance, REPLAY_WINDOW - start)
+                start = (self.__highest + 1) % self.__replay_size
+                run = min(advance, self.__replay_size - start)
                 self.__bitmap &= ~(((1 << run) - 1) << start)
                 self.__bitmap &= ~((1 << (advance - run)) - 1)
             self.__highest = seq
-            if seq % RECORDS_PER_EPOCH >= REPLAY_WINDOW - 1:
+            if seq % self.__epoch_size >= self.__replay_size - 1:
                 self.__previous = None
         self.__bitmap |= 1 << slot
         return clear
+
+    @_exclusive
+    def export_session(self, context=SESSION_CONTEXT):
+        """Consume authenticated OPEN/READY traffic and return QLS6's two lanes."""
+        if (context != SESSION_CONTEXT or type(context) is not bytes
+                or self.__tx is None or self.__rx is None
+                or self.__tx.number or self.__rx.number
+                or self.__epoch_size != RECORDS_PER_EPOCH
+                or (self.__next, self.__highest) not in ((1, 1), (2, 0))):
+            raise SecurityLimitError("session exporter requires a fresh confirmed OPEN/READY owner")
+        tx, rx = self.__tx._root, self.__rx._root
+        # Consumption precedes provider calls: no failure can make the old owner
+        # reusable or allow a second derivation with reset nonces.
+        self.__tx = self.__rx = self.__speculative = self.__previous = None
+        salt = self._provider(digest, b"QLS6/session lanes\0" + self.__sid + context)
+        lanes = []
+        for label in (b"QLS6/data", b"QLS6/feedback"):
+            sid = self._provider(lambda value: hashlib.sha256(value).digest()[:16],
+                                 b"QLS6/lane sid\0" + self.__sid + context + label)
+            def expand(root):
+                return HKDF(algorithm=hashes.SHA384(), length=48, salt=salt, info=label).derive(root)
+            lanes.append(_Records(sid, self._provider(expand, tx), self._provider(expand, rx), self,
+                                  epoch_size=SESSION_EPOCH, replay_size=SESSION_REPLAY))
+        return tuple(lanes)

@@ -1,0 +1,38 @@
+{
+  "version": "0.6.0",
+  "setuptools": "84.2.1",
+  "wheel_builder": "0.48.0",
+  "artifacts": [
+    {
+      "name": "quantum_leap_transport-0.6.0.tar.gz",
+      "sha256": "399a102bce4be2013e2ee0c5988f7d53bf48b414916af214ca9b55b6c49c29f7",
+      "size": 704385
+    },
+    {
+      "name": "quantum_leap_transport-0.6.0-py3-none-any.whl",
+      "sha256": "2fc9d94bcf3daa790dfbdffe6b6114f8c731dcec03841ca11a2eb57cb581b0e4",
+      "size": 94483
+    }
+  ],
+  "verified_test_files": [
+    "shard_vectors.json",
+    "test_carriers.py",
+    "test_cli.py",
+    "test_crypto.py",
+    "test_fault_matrix.py",
+    "test_file_transfer.py",
+    "test_file_transport.py",
+    "test_files.py",
+    "test_fuzz.py",
+    "test_interop.py",
+    "test_network_benchmark.py",
+    "test_objects.py",
+    "test_session.py",
+    "test_session_cli.py",
+    "test_shards.py",
+    "test_transport.py",
+    "test_v2_state.py",
+    "test_wire.py"
+  ],
+  "dependency_environment": "preinstalled site packages and supplied PYTHONPATH, pip --no-deps"
+}

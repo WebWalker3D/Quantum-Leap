@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Command-line interface for the experimental QLP5 file and object profiles."""
+"""Command-line interface for QLS6 communication and QLP5 transfer profiles."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -307,9 +307,14 @@ def validate_options(parser, args):
 
 
 def main(argv=None):
+    actual = sys.argv[1:] if argv is None else list(argv)
+    if actual and actual[0] == "session":
+        from .session_cli import main as session_main
+        return session_main(actual[1:])
     parser = _ArgumentParser(prog="quantum-leap")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("session", help="V6 persistent communication, streams and Shard modes")
     gen = commands.add_parser("keygen", help="create a private identity and public pin")
     gen.add_argument("--private", required=True)
     gen.add_argument("--public", required=True)

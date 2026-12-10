@@ -1,35 +1,61 @@
-# Quantum Leap v5
+# Quantum Leap V6
 
-**Experimental post-quantum transport with resumable large-file delivery, including
-model files. Native IP carriers use neither TCP nor UDP.**
+**Experimental post-quantum communication with persistent sessions, multiplexed
+streams, content-defined Shard reuse and resumable large-file delivery.**
+
+V6 extends Quantum Leap from bounded transfers into an application communication
+transport. Authenticate once, exchange small Direct messages, keep independent
+bidirectional Streams open, and encode repeated or revised application data with
+Shard Rush-inspired content reuse. The Rust and Python APIs work on bytes; no
+file transfer is required.
 
 Quantum Leap authenticates both peers with pinned ML-DSA-65 identities, establishes
-fresh ML-KEM-768 secrets and encrypts application traffic with AES-256-GCM. Native
-Linux mode runs directly over IPv4 or IPv6 using experimental protocol 253/254.
-An explicitly selected UDP carrier supports compatible networks. There is no
-automatic carrier, version or cryptographic downgrade.
+fresh ML-KEM-768 secrets and encrypts traffic with AES-256-GCM. Native Linux mode
+runs directly over IPv4 or IPv6 using experimental protocol 253/254. Explicit UDP
+supports compatible networks. No carrier, version or cryptographic downgrade is
+automatic.
 
-**V5 adds bounded-memory large-file transfer, durable checkpoints and verified
-resume across process restarts and Rust/Python implementations.** It carries
-[Shard Rush's verified shard-reuse ideas](docs/SHARD_RUSH_INTEGRATION.md) into
-8 MiB segments, so large models can benefit from zero, repeat and explicit local
-basis references without being loaded into memory as one object.
+| V6 capability | Implemented behavior |
+|---|---|
+| Direct | Reliable messages up to 1000 bytes, independent of stream ordering |
+| Stream | Persistent bidirectional streams with offsets, half-close, reset and independent flow credit |
+| Shard | In-memory QSH6 packs, content-defined reuse across shifted data, RAW/ZERO/BASIS/REPEAT and optional bounded RLE1 |
+| Scheduling | Interactive/normal/bulk priorities; one aggregate congestion controller and pacer per connection |
+| Reliable control | Credit and lifecycle frames survive loss; ACKs use separate derived protection state |
+| Ownership and limits | Single-owner pump, bounded queues/streams/replay state and fail-closed record budgets |
+| Large files | Existing 64-bit QLF5 transfer, 8 MiB segments, durable cross-language checkpoints and no-replace publication |
 
-Wire **QLP5**, software **0.5.1**. Upgrade both endpoints together. This remains
-experimental software without an independent external cryptographic/code audit
-or production-readiness certification. See the [current contract](docs/PROTOCOL_V5.md),
-[security model](SECURITY.md), [V5 fixes](docs/audits/V5_REMEDIATION.md) and
-[actual validation](docs/VALIDATION.md).
+Software **0.6.0** adds the explicit **QLS6** session service and **QSH6** codec over
+the existing **QLP5** handshake/envelope. The V5 message, object, file and checkpoint
+formats remain compatible. Both peers need V6 for persistent-session communication.
+This remains experimental software without an independent external audit.
 
-**Release:** [v0.5.1 downloads](https://github.com/WebWalker3D/Quantum-Leap/releases/tag/v0.5.1)
-include an optimized Linux x86-64 executable, Python wheel/source distribution,
-third-party notices, source provenance and SHA-256 checksums. See
-[installation and release notes](docs/releases/v0.5.1.md) and
-[the v0.5.1 validation report](docs/audits/V5_0_5_1.md).
-The [0.5.0 validation record](docs/VALIDATION.md) remains separate historical evidence.
+Start with the [V6 application guide](docs/COMMUNICATION_V6.md),
+[session contract](docs/SESSION_V6.md), [Shard format](docs/SHARD_V6.md),
+[Shard Rush integration](docs/SHARD_RUSH_INTEGRATION.md),
+[security model](SECURITY.md) and [V6 validation](docs/audits/V6_VALIDATION.md).
+[0.6.0 release notes](docs/releases/v0.6.0.md) describe the new package.
+The existing [0.5.1 release](https://github.com/WebWalker3D/Quantum-Leap/releases/tag/v0.5.1)
+and its [validation record](docs/audits/V5_0_5_1.md) remain historical artifacts;
+they do not contain V6 communication.
 
-V0.5.1 fixes staging-mutation checks, interrupted-publication recovery and Python
-CLI cleanup outcomes. The QLP5 wire and checkpoint formats remain unchanged.
+## Try persistent communication
+
+```bash
+cargo build --locked
+./target/debug/quantum-leap session demo
+./target/debug/quantum-leap session demo --ipv6
+# Independent Python implementation:
+python -m pip install -e .
+python -m quantum_leap session demo
+```
+
+The demo pipelines Direct, Stream and Shard requests through **one handshake** and
+verifies the reconstructed responses. `session serve` and `session request` expose
+the same bounded verifier between pinned peers. Use `--mode direct --text ...
+--repeat 50` for repeated commands, `--mode stream` for raw bodies, or `--mode shard
+--basis ...` for revised state. The example verifier hashes requests; applications
+define their own commands and side effects through the public session APIs.
 
 Existing routers still route IP packets. Quantum Leap replaces transport and
 peer-authentication functions for participating applications; it cannot replace
@@ -37,7 +63,7 @@ IP across unchanged routers or force a NAT/firewall to permit an unfamiliar
 protocol. Outer addresses, carrier metadata, session IDs, lengths and timing
 remain visible. Application bytes are always encrypted and authenticated.
 
-## Large files in V5
+## Resumable large files
 
 | Capability | Implemented behavior |
 |---|---|

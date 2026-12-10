@@ -731,8 +731,8 @@ def _decode_ack(clear, mid):
 
 
 def _ordinary_service(service):
-    if type(service) is str and service in (crypto.OBJECT_SERVICE, crypto.FILE_SERVICE):
-        raise ValueError("reserved object or large-file service")
+    if type(service) is str and service in (crypto.OBJECT_SERVICE, crypto.FILE_SERVICE, crypto.SESSION_SERVICE):
+        raise ValueError("reserved object, large-file or session service")
     return service
 
 

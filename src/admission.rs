@@ -165,6 +165,7 @@ pub(crate) struct Listener<'a> {
     peer: &'a Pin,
     key: Zeroizing<Vec<u8>>,
     maximum: usize,
+    initial: Option<Vec<u8>>,
     service: [u8; 32],
     pub(crate) end: Instant,
     contexts: HashMap<(SocketAddr, Sid), Context<'a>>,
@@ -199,9 +200,14 @@ impl<'a> Listener<'a> {
             service,
             end,
             maximum,
+            initial: None,
             contexts: HashMap::new(),
             budgets: Budgets::new(Instant::now()),
         }
+    }
+    pub(crate) fn for_session(mut self, initial: Vec<u8>) -> Self {
+        self.initial = Some(initial);
+        self
     }
     pub(crate) fn expire(&mut self, now: Instant) {
         self.contexts.retain(|_, c| {
@@ -435,8 +441,16 @@ impl<'a> Listener<'a> {
                 };
                 if let Some(plain) = opened {
                     let mut message = Message::bounded(self.maximum);
-                    let Ok(done) = message.append(authenticated_sequence(&raw), &plain) else {
-                        return Ok(None);
+                    let done = if let Some(initial) = &self.initial {
+                        if authenticated_sequence(&raw) != 0 || &plain != initial {
+                            return Ok(None);
+                        }
+                        false
+                    } else {
+                        let Ok(done) = message.append(authenticated_sequence(&raw), &plain) else {
+                            return Ok(None);
+                        };
+                        done
                     };
                     if checked_now()? >= ctx.expires {
                         return Ok(None);
@@ -478,6 +492,7 @@ pub(crate) fn admit(
         peer,
         key: Zeroizing::new(key.to_vec()),
         maximum: MAX_MESSAGE,
+        initial: None,
         service,
         end,
         contexts: HashMap::new(),
@@ -598,6 +613,7 @@ mod tests {
                     peer: &cp,
                     key: Zeroizing::new(key.to_vec()),
                     maximum: MAX_MESSAGE,
+                    initial: None,
                     service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
                     end: at(end_ms),
                     contexts: HashMap::new(),
@@ -686,6 +702,7 @@ mod tests {
             peer: &peer,
             key: Zeroizing::new(key.to_vec()),
             maximum: MAX_MESSAGE,
+            initial: None,
             service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
             end: start + Duration::from_secs(60),
             contexts: HashMap::new(),
@@ -739,6 +756,7 @@ mod tests {
             peer: &cp,
             key: Zeroizing::new(key.to_vec()),
             maximum: MAX_MESSAGE,
+            initial: None,
             service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
             end: now + Duration::from_secs(20),
             contexts: HashMap::new(),
@@ -813,6 +831,7 @@ mod tests {
             peer: &cp,
             key: Zeroizing::new(key.to_vec()),
             maximum: MAX_MESSAGE,
+            initial: None,
             service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
             end: now + Duration::from_secs(120),
             contexts: HashMap::new(),
@@ -894,6 +913,7 @@ mod tests {
             peer: &cp,
             key: Zeroizing::new(key.to_vec()),
             maximum: MAX_MESSAGE,
+            initial: None,
             service: crypto::service_id(crypto::DEFAULT_SERVICE).unwrap(),
             end: now + Duration::from_secs(20),
             contexts: HashMap::new(),

@@ -18,6 +18,8 @@
 
 #![forbid(unsafe_code)]
 
+mod session_cli;
+
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use quantum_leap::{
     carrier::{Carrier, deadline, usable_ip},
@@ -38,7 +40,7 @@ use zeroize::Zeroizing;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Experimental mutually authenticated file and object transfer over IPv4 or IPv6"
+    about = "Experimental post-quantum communication, persistent streams and resumable file transfer"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -47,6 +49,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// V6 persistent communication, streams and content-defined Shard modes.
+    Session {
+        #[command(subcommand)]
+        command: session_cli::Command,
+    },
     Keygen {
         #[arg(long)]
         private: PathBuf,
@@ -188,8 +195,11 @@ fn usage(message: &'static str) -> ! {
 }
 
 fn service_label(value: &str) -> io::Result<String> {
-    if value == crypto::OBJECT_SERVICE || value == crypto::FILE_SERVICE {
-        return Err(error("reserved object or large-file service"));
+    if value == crypto::OBJECT_SERVICE
+        || value == crypto::FILE_SERVICE
+        || value == crypto::SESSION_SERVICE
+    {
+        return Err(error("reserved object, large-file or session service"));
     }
     crypto::service_id(value)?;
     Ok(value.to_owned())
@@ -588,6 +598,7 @@ fn receive_large_file(
 
 fn run(command: Command) -> io::Result<()> {
     match command {
+        Command::Session { command } => return session_cli::run(command),
         Command::Keygen { private, public } => {
             validate_output_path(&private)?;
             validate_output_path(&public)?;

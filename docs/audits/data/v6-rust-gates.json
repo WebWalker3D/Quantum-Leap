@@ -1,0 +1,62 @@
+[
+  {
+    "command": [
+      "cargo",
+      "+1.100.1",
+      "fmt",
+      "--all",
+      "--",
+      "--check"
+    ],
+    "exit_code": 0,
+    "seconds": 0.222
+  },
+  {
+    "command": [
+      "cargo",
+      "+1.100.1",
+      "fmt",
+      "--manifest-path",
+      "fuzz/Cargo.toml",
+      "--",
+      "--check"
+    ],
+    "exit_code": 0,
+    "seconds": 0.055
+  },
+  {
+    "command": [
+      "cargo",
+      "+1.100.1",
+      "clippy",
+      "--locked",
+      "--all-targets",
+      "--",
+      "-D",
+      "warnings"
+    ],
+    "exit_code": 0,
+    "seconds": 0.723
+  },
+  {
+    "command": [
+      "cargo",
+      "+1.100.1",
+      "test",
+      "--locked",
+      "--all-targets"
+    ],
+    "exit_code": 0,
+    "seconds": 4.66
+  },
+  {
+    "command": [
+      "cargo",
+      "+1.100.1",
+      "build",
+      "--locked"
+    ],
+    "exit_code": 0,
+    "seconds": 0.553
+  }
+]

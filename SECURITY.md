@@ -1,11 +1,53 @@
-# Quantum Leap V5 security model
+# Quantum Leap V6 security model
 
 Quantum Leap is experimental. Its primitives are standardized, but QLP5's
 composition, state machines and implementations are new. Internal review,
 regression tests and short fuzz campaigns are not an independent external audit
-or proof that every vulnerability has been found. The exact implemented profile
-is in [PROTOCOL_V5.md](docs/PROTOCOL_V5.md); actual evidence belongs in
-[VALIDATION.md](docs/VALIDATION.md).
+or proof that every vulnerability has been found. The V6 session contract is in [SESSION_V6.md](docs/SESSION_V6.md) and the
+codec contract is in [SHARD_V6.md](docs/SHARD_V6.md). The preserved file profiles
+are in [PROTOCOL_V5.md](docs/PROTOCOL_V5.md). Current evidence is in
+[V6 validation](docs/audits/V6_VALIDATION.md); earlier [V5 evidence](docs/VALIDATION.md)
+remains historical.
+
+## V6 persistent communication boundary
+
+V6 reuses QLP5 authentication and explicitly selects `quantum-leap/session/v6`.
+After authenticated OPEN/READY, a consuming exporter derives separate reliable
+DATA and ACK-only FEEDBACK roots and SIDs. Domain separation includes the base
+session ID, fixed profile and lane label. No old Records owner remains usable.
+Each lane has a 32,768-record epoch, 16,384-position replay horizon and 2^20-record
+lifetime; the reliable send span is 8,192. Delayed reliable data cannot be evicted
+merely because an independent ACK sequence advanced. V5 retains its own original
+4096/2048 profile. Retransmissions reuse exact sealed bytes; keys/counters are
+never checkpointed.
+
+The event pump multiplexes explicit stream offsets; a missing packet in one
+stream does not impose an application ordering dependency on other streams or
+Direct messages. All reliable controls consume the same packet/congestion
+budgets as data. Receive credit is separate and replenishes only when the
+application consumes an event. Reliable credit cannot be lost permanently with
+one dropped ACK. Fixed byte/item/stream limits bound both zero-byte floods and
+large payloads. An authorized peer can exhaust the permitted budget; this does
+not promise availability against a hostile endpoint.
+
+QSH6 is a pure in-memory codec. Applications must bind the expected context,
+select an authorized immutable basis, enforce aggregate buffering/deadlines and
+commit side effects only after full validation. Complete-basis and whole-output
+hashes are checked. RLE1 has bounded chunk output, no nested dictionaries and no
+unbounded expansion. Literal mode uses fixed RAW chunks; adaptive modes expose
+content-dependent sizes and acceptance/equality behavior. Avoid mixing secrets
+and attacker-controlled input in a shared adaptive context.
+
+The example QLE6 verifier binds application label, mode, operation ID, exact
+length and logical digest. It has no command executor or durable application
+state. A transport ACK is not application acceptance, an in-memory receipt is
+not durable commit, and an operation ID is not a durable exactly-once guarantee.
+Timeouts never trigger an automatic literal replay. The application must
+reconcile uncertain work when establishing a fresh session.
+
+Session reconnection, address migration, discovery/NAT traversal, negotiated
+compression dictionaries and identity rotation are not implemented. These
+limits are explicit; no security fallback fills them in.
 
 ## Threat and trust boundary
 
@@ -57,7 +99,8 @@ not a formal anonymity, deniability or unlinkability claim.
 
 ## State ownership and nonces
 
-The supported API is a whole send/receive operation. Low-level traffic
+V5 supports whole send/receive operations; V6 additionally exposes one-owner
+persistent connections and their event pump. Low-level traffic
 constructors and counters are internal. A successful pending handshake activates
 once. Retransmission reuses the exact original ciphertext. AUTH uses nonce zero
 only under a fresh key with one permitted encryption invocation; state claims
@@ -73,8 +116,8 @@ supported-programming mistakes. They are not a
 boundary against malicious code already in the interpreter, arbitrary memory
 writes, VM snapshots or complete state cloning.
 
-Every direction has its own update root and global sequence. The sequence never
-resets across epochs; an epoch permits 4096 fresh records and the whole direction
+In the retained V5 profile, every direction has its own update root and global
+sequence. The sequence never resets across epochs; an epoch permits 4096 fresh records and the whole direction
 permits at most 2^20. Authentication precedes receive epoch/replay-state commit.
 A 2048-position replay bitmap permits unseen delayed records. The current or
 immediately following epoch may be tried, with previous AES material retained
