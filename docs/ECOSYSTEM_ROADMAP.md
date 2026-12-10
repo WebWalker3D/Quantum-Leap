@@ -8,6 +8,16 @@ the earlier 0.6.0 package and does not rename QLP5, QLS6, QSH6, QLO5 or QLF5.
 An entry in a future table is a proposal with prerequisites, not a shipped
 command, release date or security/performance claim.
 
+## Cryptographic maintenance and hybrid design
+
+The [dependency review](CRYPTO_DEPENDENCY_REVIEW.md) records post-6.2.1 provider
+maintenance separately from the published release. The
+[hybrid-handshake draft](HYBRID_HANDSHAKE_DRAFT.md) proposes a separate X25519 +
+ML-KEM-768 suite with explicit compatibility and qualification requirements.
+Current code continues to implement only QLP5/suite 1. Implementing the draft,
+modeling its security properties and independently reviewing the construction
+are distinct future milestones; no date or release number is assigned here.
+
 ## 6.1.0: useful tools around the existing protocols
 
 The tools provide named pinned hosts, an actual persistent authenticated control

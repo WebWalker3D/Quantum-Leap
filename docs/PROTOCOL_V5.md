@@ -1,11 +1,18 @@
 # Quantum Leap V5: protocol and durable file contract
 
-Status: experimental implementation contract, 9 December 2026. Software 0.5.1,
-wire QLP5/version 5/suite 1. Upgrade both endpoints together. V5 has no version,
-carrier or cryptographic fallback. This document specifies the current profile;
-older specifications and their test records describe older releases. Actual
-verification is recorded in [VALIDATION.md](VALIDATION.md). Internal implementation
-review and tests do not constitute an external audit or a security proof.
+Status: experimental implementation contract, originally published with software
+0.5.1 on 9 December 2026. **QLP5/version 5/suite 1 remains the implemented
+handshake and record envelope in software 6.2.1.** This document also preserves
+the QLO5 object and QLF5 file contracts. Current persistent sessions are specified
+in [QLS6](SESSION_V6.md); preferred SRP/4 file delivery is specified separately in
+[QLF7](FILE_V7.md). See the [protocol-layer index](PROTOCOL.md).
+
+Upgrade compatible endpoints together. QLP5 has no version, carrier or
+cryptographic fallback. The [hybrid-suite draft](HYBRID_HANDSHAKE_DRAFT.md) is a
+proposal and does not change any suite-1 bytes or behavior specified here.
+Original V5 verification is recorded in [VALIDATION.md](VALIDATION.md); current
+release evidence is linked from [SECURITY.md](../SECURITY.md). Internal review
+and tests do not constitute an external audit or a security proof.
 
 ## 1. Scope, identities and carriers
 

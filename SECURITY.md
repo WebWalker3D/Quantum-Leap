@@ -13,6 +13,26 @@ codec contract is in [SHARD_V6.md](docs/SHARD_V6.md). The new file profile is in
 [V6 validation](docs/audits/V6_VALIDATION.md) and [V5 evidence](docs/VALIDATION.md)
 remain historical.
 
+## Implemented suite and proposed hybrid
+
+The implemented handshake is **QLP5/version 5/suite 1**: ephemeral ML-KEM-768,
+mutually pinned ML-DSA-65 identities, HKDF/HMAC-SHA384 and AES-256-GCM. The
+current release and development code do not implement X25519 hybrid key
+agreement. Unknown suites are rejected; there is no cryptographic downgrade or
+automatic fallback.
+
+[The hybrid-handshake draft](docs/HYBRID_HANDSHAKE_DRAFT.md) specifies a proposed
+separate suite and its compatibility, validation and transcript rules. It is a
+design for review, not an enabled feature, external audit or security proof.
+Its intended hedge concerns session-key agreement: confidentiality would still
+depend on the combiner, authentication, symmetric primitives and implementation.
+ML-DSA authentication remains a separate assumption; a forged peer signature
+during establishment is not repaired by combining two key exchanges.
+
+Traffic-key epoch updates and fresh transfer associations do not rotate the
+long-term signing identity or its pinned public key. Pin provisioning,
+replacement and peer-side revocation remain explicit operator responsibilities.
+
 ## V6 persistent communication boundary
 
 V6 reuses QLP5 authentication and explicitly selects `quantum-leap/session/v6`.
@@ -378,13 +398,21 @@ swap and hardware behavior require separate assessment. Python cannot guarantee
 erasure of immutable bytes or native backend copies. Neither implementation
 claims post-compromise security or proven constant-time behavior of its full stack.
 
-Cryptographic primitive implementations come from RustCrypto and PyCA/OpenSSL,
-not new mathematical algorithms. The current locked Rust versions and Python
-provider actually tested are recorded in VALIDATION.md. Rust forbids unsafe
-application code; that rule does not audit or eliminate native/unsafe dependency
-internals. Upstream RustCrypto PQ crate documentation discloses its own audit
-limitations. Algorithm names matching NIST standards are not FIPS module
-validation for this application.
+Rust cryptographic primitives come from RustCrypto. Python uses PyCA cryptography
+and its native OpenSSL provider for the cryptographic operations; the Python
+protocol/state implementation is not a pure-Python implementation of the lattice
+primitives. [The dependency review](docs/CRYPTO_DEPENDENCY_REVIEW.md) records the
+current development dependency changes, upstream sources, affected targets and
+verification. The checked release providers remain recorded in the linked
+release validation documents; a later dependency update does not change an
+already published release artifact.
+
+Rust forbids unsafe application code; that rule does not audit or eliminate
+native/unsafe dependency internals. Upstream RustCrypto PQ crate documentation
+discloses its own audit limitations. Provider timing properties depend on the
+version, target and compiler; wire/vector compatibility tests do not establish
+constant-time behavior on a target. Algorithm names matching NIST standards are
+not FIPS module validation for this application.
 
 ## Availability, routing and timing
 

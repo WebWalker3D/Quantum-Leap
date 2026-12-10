@@ -1,5 +1,25 @@
 # Quantum Leap changes
 
+## Unreleased — presentation and cryptographic maintenance
+
+- Explain software releases separately from handshake, session and file-profile
+  identifiers; make the low-level model-copy walkthrough explicitly select
+  QLF7/SRP/4 and label historical QLF5 measurements and compatibility examples.
+- Distinguish QLP5 and QLS6 traffic limits, traffic-key updates and long-term
+  identity-pin management; surface provider and implementation limitations.
+- Raise RustCrypto dependency floors to `ml-kem 0.3.7` and `ml-dsa 0.1.3` and
+  refresh both locks to include `module-lattice 0.2.6`. Record upstream
+  target-specific timing-hardening scope and compatibility verification in the
+  [dependency review](docs/CRYPTO_DEPENDENCY_REVIEW.md).
+- Specify a separate proposed X25519 + ML-KEM-768 suite in the
+  [hybrid-handshake draft](docs/HYBRID_HANDSHAKE_DRAFT.md), including exact framing,
+  transcript/key derivation, validation and downgrade boundaries. The draft is
+  not an implemented or enabled suite and does not change current suite-1 wire
+  behavior. Formal modeling and independent construction review remain future
+  qualification work.
+- Keep the published `v6.2.1` tag and release artifacts immutable. These entries
+  describe subsequent development changes, not a replacement release.
+
 ## 6.2.1 / SRP/4 progressive delivery — 10 December 2026
 
 - Add the independent Rust/Python QLF7 application over existing QLS6 sessions:

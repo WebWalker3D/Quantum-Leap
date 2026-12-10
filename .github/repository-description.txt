@@ -1,0 +1,1 @@
+Experimental post-quantum sessions and verified progressive artifact delivery. Rust/Python interoperability, SRP/4 sparse resume, verified partial reads and final integrity checks over IPv4/IPv6, using UDP or optional native IP.
