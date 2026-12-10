@@ -25,8 +25,22 @@ class ProfileNegotiationTests(unittest.TestCase):
 
     def test_future_profile_is_not_selected_without_local_support(self):
         offered = control.bulk_profiles({"app": control.APP, "bulk": "QLF5",
-                                         "bulk_profiles": ["qlf7", "qlf5"]})
+                                         "bulk_profiles": ["qlf8", "qlf5"]})
         self.assertEqual(control.select_bulk_profile(offered), "qlf5")
+
+    def test_srp4_offer_is_preferred_and_legacy_choices_remain_explicit(self):
+        offered = control.bulk_profiles({"app": control.APP, "bulk": "QLF5",
+                                         "bulk_profiles": ["qlf5", "qlf7", "qlf6"]})
+        self.assertEqual(offered, ("qlf7", "qlf6", "qlf5"))
+        self.assertEqual(control.select_bulk_profile(offered), "qlf7")
+        for version in ("5", "6", "7"):
+            self.assertEqual(control.select_bulk_profile(offered, version), "qlf" + version)
+
+    def test_required_srp4_fails_on_older_peer_before_preparation(self):
+        for offered in (("qlf5",), ("qlf6", "qlf5")):
+            with self.subTest(offered=offered), self.assertRaises(control.ToolError) as raised:
+                control.select_bulk_profile(offered, "7")
+            self.assertEqual(raised.exception.code, "unsupported_profile")
 
     def test_malformed_authenticated_offers_fail_closed(self):
         for value in (None, "qlf6", [], ["qlf6"], ["qlf5", "qlf5"], ["qlf5", True],
@@ -39,7 +53,7 @@ class ProfileNegotiationTests(unittest.TestCase):
                 control.bulk_profiles(value)
 
     def test_no_mutually_supported_profile_fails_before_copy(self):
-        for offered in ([], ["qlf7"], None, [True]):
+        for offered in ([], ["qlf8"], None, [True]):
             with self.subTest(offered=offered), self.assertRaises(control.ToolError):
                 control.select_bulk_profile(offered)
 
@@ -48,6 +62,7 @@ class ProfileNegotiationTests(unittest.TestCase):
         self.assertEqual(options.protocol, "auto")
         self.assertEqual(parser().parse_args(["cp", "source", "peer:destination", "--protocol", "5"]).protocol, "5")
         self.assertEqual(parser().parse_args(["cp", "source", "peer:destination", "--protocol", "6"]).protocol, "6")
+        self.assertEqual(parser().parse_args(["cp", "source", "peer:destination", "--protocol", "7"]).protocol, "7")
 
     def test_diagnostic_updates_cannot_replace_state_or_smuggle_unbounded_values(self):
         self.assertEqual(control.copy_metrics({"verified_shards": 3, "active_lanes": 4}),

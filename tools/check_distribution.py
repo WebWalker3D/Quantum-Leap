@@ -83,7 +83,8 @@ def main():
                          "docs/TOOLS_6_1.md", "docs/TOOLS_6_2.md", "docs/TOOLS_CONTROL_V1.md",
                          "docs/QLHTTP_DRAFT.md", "docs/ECOSYSTEM_ROADMAP.md", "docs/FILE_V6.md",
                          "tools/file_v6_interop.py", "tests/transfer_policy_vectors.tsv",
-                         "docs/vectors/file6.txt"):
+                         "docs/vectors/file6.txt", "docs/FILE_V7.md", "docs/vectors/file7.txt",
+                         "tools/check_file7_vectors.py", "tools/file_v7_interop.py"):
             if not (distribution / required).is_file():
                 raise RuntimeError(f"sdist omitted required verification artifact: {required}")
         build_wheel = "import setuptools.build_meta as b,sys; b.build_wheel(sys.argv[1])"
@@ -119,6 +120,7 @@ def main():
         run([sys.executable, str(distribution / "tools" / "check_vectors.py")], cwd=outside, env=env)
         run([sys.executable, "-O", str(distribution / "tools" / "check_vectors.py")], cwd=outside, env=env)
         run([sys.executable, "-O", str(distribution / "tools" / "check_file_vectors.py")], cwd=outside, env=env)
+        run([sys.executable, "-O", str(distribution / "tools" / "check_file7_vectors.py")], cwd=outside, env=env)
         run([sys.executable, "-m", "unittest", "discover", "-s", str(distribution / "tests"), "-v"],
             cwd=outside, env=env)
         run([str(installed / "bin" / "quantum-leap"), "demo"], cwd=outside, env=env, timeout=20)

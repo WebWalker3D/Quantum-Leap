@@ -348,6 +348,10 @@ pub(crate) struct Input {
     stamp: Stamp,
 }
 impl Input {
+    pub(crate) fn metadata(&self) -> io::Result<Metadata> {
+        self.check()?;
+        self.file.metadata()
+    }
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
         let file = File::from(rfs::open(path, READ, Mode::empty())?);
         let stamp = Stamp::of(&file)?;
@@ -965,6 +969,15 @@ impl Store {
                 format!("file state is already in use: {e}"),
             )
         })?;
+        match rfs::statat(&state, "qlf7.marker", AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => {
+                return Err(invalid(
+                    "QLF7 state cannot be opened by a legacy file profile",
+                ));
+            }
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
         let has_marker = match rfs::statat(&state, "qlf6.marker", AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => true,
             Err(rustix::io::Errno::NOENT) => false,

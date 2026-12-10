@@ -131,8 +131,8 @@ def parser(prog="ql"):
     cp.add_argument("--transfer-timeout", type=_seconds, help="cap the complete transfer including preparation")
     cp.add_argument("--state-dir", help="private checkpoint directory for a pull, on the destination filesystem")
     cp.add_argument("--literal", action="store_true", help="disable shard recipe savings for this copy")
-    cp.add_argument("--protocol", choices=("auto", "5", "6"), default="auto",
-                    help="copy profile: auto prefers negotiated QLF6; 5 selects legacy QLF5; 6 requires QLF6")
+    cp.add_argument("--protocol", choices=("auto", "5", "6", "7"), default="auto",
+                    help="auto prefers SRP/4 QLF7; 5/6 select compatibility profiles; 7 requires QLF7")
     cp.add_argument("--no-connect", action="store_true", help="require an already connected local agent")
     add("doctor", "check local provider, identity, permissions and host configuration")
     return root
@@ -403,9 +403,11 @@ def _human(result, command):
                     progress = bulk.get("durable_prefix", bulk.get("offset", 0))
                     lines.append(f"    {label}: {bulk.get('state', 'active')}; durable prefix {progress} bytes")
                     if "verified_shards" in bulk:
-                        lines.append(f"    Verified shards {bulk['verified_shards']}; "
-                                     f"reassignments {bulk.get('reassigned_shards', 0)}; "
-                                     f"recovered lanes {bulk.get('recovered_lanes', 0)}")
+                        detail = f"    Verified shards {bulk['verified_shards']}"
+                        if bulk.get("profile", "qlf5") == "qlf6":
+                            detail += (f"; reassignments {bulk.get('reassigned_shards', 0)}; "
+                                       f"recovered lanes {bulk.get('recovered_lanes', 0)}")
+                        lines.append(detail)
                 stats = connection.get("stats", {})
                 rtt = stats.get("srtt_seconds")
                 if isinstance(rtt, (int, float)):
@@ -418,8 +420,9 @@ def _human(result, command):
                 f"Profile {result['profile'].upper()}. Resumed from {result['resumed_from']}.\n"
                 f"SHA-256 {result['sha256']}\nOperation {result['operation_id']}" +
                 (f"\nReused verified bytes {result['resumed_bytes']}\nMerkle {result['merkle_root']}\nVerified shards {result['verified_shards']}; "
-                 f"reassignments {result['reassigned_shards']}; recovered lanes {result['recovered_lanes']}"
-                 if result['profile'] == 'qlf6' else ""))
+                 + (f"reassignments {result['reassigned_shards']}; recovered lanes {result['recovered_lanes']}"
+                    if result['profile'] == 'qlf6' else "progressive SRP/4 verification")
+                 if result['profile'] in ('qlf6', 'qlf7') else ""))
     if command == "keygen":
         return (f"{'Created' if result['created'] else 'Reused existing'} ML-DSA-65 identity.\n"
                 f"Public pin: {result.get('exported_public_key', result['public_key'])}\nSHA-256 {result['fingerprint']}")

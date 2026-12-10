@@ -23,7 +23,7 @@ mod session_cli;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use quantum_leap::{
     carrier::{Carrier, deadline, usable_ip},
-    crypto, file_transfer, file_v6,
+    crypto, file_transfer, file_v6, file_v7,
     files::{read_pin, read_regular, validate_output_path, write_new},
     message::MAX_MESSAGE,
     object, transport,
@@ -117,8 +117,11 @@ enum Command {
         operation_id: Option<[u8; 16]>,
         #[arg(long, value_parser = timeout_seconds)]
         transfer_timeout: Option<f64>,
-        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u8).range(5..=6))]
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u8).range(5..=7))]
         protocol: u8,
+        /// Serve a progressive reader; permit explicit partial closure (QLF7 only).
+        #[arg(long)]
+        reader: bool,
     },
     ReceiveFile {
         #[command(flatten)]
@@ -132,9 +135,33 @@ enum Command {
         max_file_size: u64,
         #[arg(long, value_parser = timeout_seconds)]
         transfer_timeout: Option<f64>,
-        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u8).range(5..=6))]
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u8).range(5..=7))]
         protocol: u8,
     },
+    /// Read authenticated QLF7 ranges without publishing the whole-object target.
+    ReadFile(RangeReceiver),
+}
+
+#[derive(Args)]
+struct RangeReceiver {
+    #[command(flatten)]
+    args: Receiver,
+    #[arg(long)]
+    state_dir: PathBuf,
+    #[arg(long)]
+    offset: u64,
+    #[arg(long, value_parser = clap::value_parser!(u64).range(..=file_v7::MAX_READ as u64))]
+    length: u64,
+    #[arg(long)]
+    range_output: Option<PathBuf>,
+    /// Verify the complete object without publishing its reserved output path.
+    #[arg(long)]
+    complete: bool,
+    #[arg(long, default_value_t = file_v7::DEFAULT_MAX_FILE_SIZE,
+          value_parser = clap::value_parser!(u64).range(..=file_v7::MAX_FILE_SIZE))]
+    max_file_size: u64,
+    #[arg(long, value_parser = timeout_seconds)]
+    transfer_timeout: Option<f64>,
 }
 
 #[derive(Args)]
@@ -515,7 +542,11 @@ fn send_large_file(
     operation_id: Option<[u8; 16]>,
     transfer_timeout: Option<f64>,
     file_profile: u8,
+    reader: bool,
 ) -> io::Result<()> {
+    if reader && file_profile != 7 {
+        return Err(error("--reader requires --protocol 7"));
+    }
     let (dest, protocol) = args.common.endpoint(args.host, true);
     let local = if let Some(ip) = args.local_ip {
         if protocol.is_none() {
@@ -531,6 +562,45 @@ fn send_large_file(
         Ipv4Addr::UNSPECIFIED.into()
     };
     let (me, peer) = args.common.keys()?;
+    if file_profile == 7 {
+        let mut prepared = file_v7::prepare_source(
+            &args.input,
+            &me,
+            &peer,
+            file_v7::SendOptions {
+                basis: basis.as_deref(),
+                operation_id,
+                literal_only: literal,
+                timeout: Duration::from_secs_f64(args.common.timeout),
+                transfer_timeout: transfer_timeout.map(Duration::from_secs_f64),
+            },
+        )?;
+        let mut socket = Carrier::bind(SocketAddr::new(local, 0), protocol)?;
+        if reader {
+            match file_v7::serve_reader_on(&mut socket, dest, &me, &peer, &mut prepared)? {
+                file_v7::ServeOutcome::Complete(receipt) => {
+                    report_v7_receipt("Received authenticated file receipt", &receipt)
+                }
+                file_v7::ServeOutcome::Partial {
+                    operation_id,
+                    verified_blocks,
+                    verified_prefix,
+                } => {
+                    writeln!(
+                        io::stdout().lock(),
+                        "Reader closed without publication. Operation ID {}. Profile QLF7. Verified shards {}. Durable prefix {}",
+                        hex(&operation_id),
+                        verified_blocks,
+                        verified_prefix
+                    )?;
+                }
+            }
+        } else {
+            let receipt = file_v7::send_file_on(&mut socket, dest, &me, &peer, &mut prepared)?;
+            report_v7_receipt("Received authenticated file receipt", &receipt);
+        }
+        return Ok(());
+    }
     if file_profile == 6 {
         if basis.is_some() {
             return Err(error(
@@ -591,6 +661,29 @@ fn receive_large_file(
 ) -> io::Result<()> {
     let (address, protocol) = args.common.endpoint(args.bind, false);
     let (me, peer) = args.common.keys()?;
+    if file_profile == 7 {
+        if args.credit != 2048 {
+            return Err(error("QLF7 uses fixed QLS6 credits"));
+        }
+        let mut store = file_v7::Store::open(
+            &args.output,
+            &state_dir,
+            &me,
+            &peer,
+            file_v7::StoreOptions {
+                basis: basis.as_deref(),
+                max_file_size,
+                timeout: Duration::from_secs_f64(args.common.timeout),
+                transfer_timeout: transfer_timeout.map(Duration::from_secs_f64),
+            },
+        )?;
+        let mut socket = Carrier::bind(address, protocol)?;
+        writeln!(io::stdout().lock(), "Listening on {}", socket.local_addr()?)?;
+        io::stdout().flush()?;
+        let receipt = file_v7::receive_file_on(&mut socket, &me, &peer, &mut store, args.credit)?;
+        report_v7_receipt("Accepted file", &receipt);
+        return Ok(());
+    }
     if file_profile == 6 {
         if basis.is_some() || args.credit != 2048 {
             return Err(error(
@@ -652,6 +745,82 @@ fn receive_large_file(
         receipt.encoded_size,
         hex(&receipt.digest)
     );
+    Ok(())
+}
+
+fn report_v7_receipt(status: &str, receipt: &file_v7::FileReceipt) {
+    let _ = writeln!(
+        io::stdout().lock(),
+        "{status}. Operation ID {}. Logical bytes {}. Durable bytes {}. Resumed from {}. Encoded bytes {}. SHA-256 {}. Profile QLF7. Merkle {}. Verified shards {}. Reused verified bytes {}",
+        hex(&receipt.operation_id),
+        receipt.size,
+        receipt.offset,
+        receipt.resumed_from,
+        receipt.encoded_size,
+        hex(&receipt.digest),
+        hex(&receipt.merkle_root),
+        receipt.verified_shards,
+        receipt.resumed_bytes
+    );
+}
+
+fn read_range_file(options: RangeReceiver) -> io::Result<()> {
+    use sha2::{Digest, Sha256};
+    let args = options.args;
+    if args.credit != 2048 {
+        return Err(error("QLF7 uses fixed QLS6 credits"));
+    }
+    if let Some(range_output) = &options.range_output {
+        validate_output_path(range_output)?;
+        let parent = |path: &std::path::Path| {
+            fs::canonicalize(
+                path.parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(std::path::Path::new(".")),
+            )
+        };
+        if range_output.file_name() == args.output.file_name()
+            && parent(range_output)? == parent(&args.output)?
+        {
+            return Err(error(
+                "range output must differ from the reserved whole-object output",
+            ));
+        }
+    }
+    let (address, protocol) = args.common.endpoint(args.bind, false);
+    let (me, peer) = args.common.keys()?;
+    let mut store = file_v7::Store::open(
+        &args.output,
+        &options.state_dir,
+        &me,
+        &peer,
+        file_v7::StoreOptions {
+            basis: None,
+            max_file_size: options.max_file_size,
+            timeout: Duration::from_secs_f64(args.common.timeout),
+            transfer_timeout: options.transfer_timeout.map(Duration::from_secs_f64),
+        },
+    )?;
+    let mut socket = Carrier::bind(address, protocol)?;
+    writeln!(io::stdout().lock(), "Listening on {}", socket.local_addr()?)?;
+    io::stdout().flush()?;
+    let mut reader = file_v7::VerifiedReader::accept(&mut socket, &me, &peer, &mut store)?;
+    let bytes = reader.read_at(options.offset, options.length as usize)?;
+    if options.complete {
+        reader.complete()?;
+    }
+    reader.close()?;
+    if let Some(path) = &options.range_output {
+        write_new(path, &bytes, 0o600)?;
+    }
+    writeln!(
+        io::stdout().lock(),
+        "Read offset {}. Read bytes {}. Range SHA-256 {}. Profile QLF7. Complete {}.",
+        options.offset,
+        bytes.len(),
+        hex(&Sha256::digest(&bytes)),
+        if options.complete { "yes" } else { "no" }
+    )?;
     Ok(())
 }
 
@@ -750,6 +919,7 @@ fn run(command: Command) -> io::Result<()> {
             operation_id,
             transfer_timeout,
             protocol,
+            reader,
         } => {
             return send_large_file(
                 args,
@@ -758,8 +928,10 @@ fn run(command: Command) -> io::Result<()> {
                 operation_id,
                 transfer_timeout,
                 protocol,
+                reader,
             );
         }
+        Command::ReadFile(args) => return read_range_file(args),
         Command::ReceiveFile {
             args,
             state_dir,

@@ -1,5 +1,28 @@
 # Quantum Leap changes
 
+## 6.2.1 / SRP/4 progressive delivery — 10 December 2026
+
+- Add the independent Rust/Python QLF7 application over existing QLS6 sessions:
+  metadata-only source preparation, bounded receiver-selected blocks, sparse
+  verified caching and exact SRP/4 chunk/Merkle construction.
+- Expose verified positional reads and completion without publication through
+  `VerifiedReader` and `read-file`; distinguish partial source service from a
+  successful full-file receipt.
+- Require final whole-file SHA-256, SRP/4 seal and durable no-replace publication
+  for bulk completion. Revalidate cache bytes on demand and refetch damaged
+  incomplete blocks without silently repairing a committed destination.
+- Prefer QLF7 in authenticated QLCP capability negotiation; retain explicit
+  QLF6/SRP/3 and QLF5 compatibility and isolated checkpoint namespaces.
+- Rotate drained associations with fresh keys before session limits, preserving
+  sparse application state and never persisting traffic keys or counters.
+- Add independent fixed vectors, cross-language progressive/restart/fault
+  harnesses, operator regressions, release gates and installed-package checks.
+- Move the QLHttp implementation draft to a future milestone. This release is
+  SRP/4 integration; it does not include an HTTP runtime or an expXa model pager.
+
+See [release notes](docs/releases/v6.2.1.md), [tools guide](docs/TOOLS_6_2.md),
+[QLF7 contract](docs/FILE_V7.md) and [validation](docs/audits/V6_2_1_VALIDATION.md).
+
 ## 6.2.0 / SRP/3 transfer and recovery — 10 December 2026
 
 - Fix persistent-session polling so a scheduling wake cannot discard an already
