@@ -1,4 +1,30 @@
-# Shard Rush concepts in Quantum Leap V5
+# Shard Rush concepts in Quantum Leap V6
+
+## V6: reuse for protocol communication
+
+V6 carries these ideas beyond files. A QLS6 session keeps authentication alive
+while Direct messages and multiple bidirectional Streams share one scheduler.
+The independent QSH6 codec accepts immutable application bytes and an explicit
+basis; it neither selects files nor opens another network connection.
+
+QSH6 adds deterministic content-defined chunks (4 KiB minimum, 64 KiB maximum),
+checked arbitrary basis offsets and complete-basis commitment. Shifted inserts
+can reuse later matching chunks. RAW/ZERO/BASIS/REPEAT are joined by optional
+bounded RLE1 compression. Fixed RAW literal mode disables content-dependent
+chunking and all references. See [the exact format](SHARD_V6.md) and
+[communication examples](COMMUNICATION_V6.md).
+
+This implementation is independently written Rust/Python. It imports no Shard
+Rush C++ engine or separate TCP/TLS lanes. It does not import Zstandard: RLE1 is a
+small explicit run-length format with different compression properties. Shared
+fixed vectors test identical output from both implementations. Savings in
+representation bytes do not establish network speedups.
+
+The following V5 section documents the preserved object/file path; its fixed-grid
+format is unchanged by V6. The newer QSH6 representation is an explicit mode,
+not an incompatible reinterpretation of existing QLO5 packs or checkpoints.
+
+## Preserved V5 integration
 
 V5 independently implements selected mechanisms from
 [Shard Rush](https://github.com/WebWalker3D/Shard-Rush/tree/ebb03c16f5f191372a97f8a19fe47e68e9613cb1),

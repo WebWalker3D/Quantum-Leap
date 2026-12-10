@@ -16,6 +16,6 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Experimental Quantum Leap v0.5 message, object and resumable file transport."""
+"""Experimental Quantum Leap v0.6 persistent communication and resumable file transport."""
 
-__version__ = "0.5.1"
+__version__ = "0.6.0"

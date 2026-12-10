@@ -1,0 +1,46 @@
+{
+  "recorded_at": "2026-12-10T09:43:17.208734+00:00",
+  "commit": "d831a8d3c83b3c2cb9994c3d7f60bbddc2739e6d",
+  "tracked_files_modified": false,
+  "python": "/workspace/scratch/ee659fe09e3d/venv/bin/python",
+  "python_version": "3.12.16",
+  "cryptography": "51.0.1",
+  "openssl": "OpenSSL 4.1.1 1 Dec 2026",
+  "rustc": "1.100.1 (20ddd0171 2026-11-25)",
+  "cargo_home": "/workspace/scratch/ee659fe09e3d/toolchain/cargo",
+  "rustup_home": "/workspace/scratch/ee659fe09e3d/toolchain/rustup",
+  "binary": "/workspace/scratch/ee659fe09e3d/quantum-leap/target/debug/quantum-leap",
+  "results": {
+    "rust_test_all_targets_locked": {
+      "passed": 100,
+      "failed": 0,
+      "ignored": 1,
+      "ignored_reason": "CAP_NET_RAW required"
+    },
+    "rust_build_locked": "pass",
+    "rust_fmt_check": "pass",
+    "rust_clippy_all_targets_locked_deny_warnings": "pass",
+    "python_unittest_discover_initial": {
+      "ran": 242,
+      "result": "OK",
+      "skipped": 6,
+      "duration_seconds": 50.048
+    },
+    "python_cli_after_build": {
+      "ran": 7,
+      "result": "OK",
+      "skipped": 0
+    },
+    "python_interop_after_build": {
+      "ran": 4,
+      "result": "OK",
+      "skipped": 0
+    },
+    "python_remaining_skips": "3 raw-IP privilege skips; all 3 initially Rust-dependent skips passed after build",
+    "fixed_crypto_vectors": "pass",
+    "fixed_file_vectors": {
+      "verified": 30,
+      "result": "pass"
+    }
+  }
+}

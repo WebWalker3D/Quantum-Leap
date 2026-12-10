@@ -25,6 +25,8 @@ pub mod file_transfer;
 pub mod files;
 pub mod message;
 pub mod object;
+pub mod session;
+pub mod shard;
 pub mod transport;
 pub mod wire;
 

@@ -46,6 +46,7 @@ const EPOCH: u64 = 4096;
 const REPLAY: u64 = 2048;
 pub const OBJECT_SERVICE: &str = "quantum-leap/object/v5";
 pub const FILE_SERVICE: &str = "quantum-leap/large-file/v5";
+pub const SESSION_SERVICE: &str = "quantum-leap/session/v6";
 
 pub const DEFAULT_SERVICE: &str = "quantum-leap/file/v5";
 
@@ -490,7 +491,9 @@ pub(crate) struct Records {
     rx: Direction,
     candidate: Option<Direction>,
     previous: Option<Material>,
-    bitmap: [u64; REPLAY as usize / 64],
+    bitmap: Vec<u64>,
+    epoch_size: u64,
+    replay: u64,
     next: u64,
     highest: Option<u64>,
     failures: u16,
@@ -499,18 +502,107 @@ pub(crate) struct Records {
 const FAILURES: u16 = 1024;
 impl Records {
     fn new(sid: Sid, tx: Root, rx: Root) -> Self {
+        Self::with_profile(sid, tx, rx, EPOCH, REPLAY)
+    }
+    fn with_profile(sid: Sid, tx: Root, rx: Root, epoch_size: u64, replay: u64) -> Self {
         Self {
             sid,
             tx: Direction::new(tx, 0),
             rx: Direction::new(rx, 0),
             candidate: None,
             previous: None,
-            bitmap: [0; REPLAY as usize / 64],
+            bitmap: vec![0; replay as usize / 64],
+            epoch_size,
+            replay,
             next: 0,
             highest: None,
             failures: 0,
             send_closed: false,
         }
+    }
+    pub(crate) fn sid(&self) -> Sid {
+        self.sid
+    }
+    pub(crate) fn next_number(&self) -> u64 {
+        self.next
+    }
+    pub(crate) fn remaining(&self) -> u64 {
+        LIMIT.saturating_sub(self.next)
+    }
+    #[cfg(test)]
+    pub(crate) fn session_test_pair() -> ((Self, Self), (Self, Self)) {
+        let data = || {
+            (
+                Self::with_profile(
+                    [90; 16],
+                    Zeroizing::new([1; 48]),
+                    Zeroizing::new([2; 48]),
+                    32768,
+                    16384,
+                ),
+                Self::with_profile(
+                    [90; 16],
+                    Zeroizing::new([2; 48]),
+                    Zeroizing::new([1; 48]),
+                    32768,
+                    16384,
+                ),
+            )
+        };
+        let feedback = || {
+            (
+                Self::with_profile(
+                    [91; 16],
+                    Zeroizing::new([3; 48]),
+                    Zeroizing::new([4; 48]),
+                    32768,
+                    16384,
+                ),
+                Self::with_profile(
+                    [91; 16],
+                    Zeroizing::new([4; 48]),
+                    Zeroizing::new([3; 48]),
+                    32768,
+                    16384,
+                ),
+            )
+        };
+        let (cd, sd) = data();
+        let (cf, sf) = feedback();
+        ((cd, cf), (sd, sf))
+    }
+    #[cfg(test)]
+    pub(crate) fn exhaust_session_test_budget(&mut self) {
+        self.next = LIMIT - 64;
+    }
+    /// Consume the base owner; session traffic can never reuse its record state.
+    pub(crate) fn into_session_lanes(self, context: &[u8]) -> io::Result<(Self, Self)> {
+        if self.tx.epoch != 0
+            || self.rx.epoch != 0
+            || self.send_closed
+            || self.epoch_size != EPOCH
+            || !matches!((self.next, self.highest), (1, Some(1)) | (2, Some(0)))
+        {
+            return Err(invalid("invalid session exporter state"));
+        }
+        let salt = digest(&[b"QLS6/session lanes\0", &self.sid, context]);
+        let lane = |label: &[u8]| {
+            let sid_hash = Sha256::new()
+                .chain_update(b"QLS6/lane sid\0")
+                .chain_update(self.sid)
+                .chain_update(context)
+                .chain_update(label)
+                .finalize();
+            let sid = sid_hash[..16].try_into().expect("lane SID length");
+            Self::with_profile(
+                sid,
+                derive(self.tx.root.as_ref(), &salt, label),
+                derive(self.rx.root.as_ref(), &salt, label),
+                32768,
+                16384,
+            )
+        };
+        Ok((lane(b"QLS6/data"), lane(b"QLS6/feedback")))
     }
     pub(crate) fn seal(&mut self, plain: &[u8]) -> io::Result<Vec<u8>> {
         self.seal_with(plain, |cipher, nonce, payload| {
@@ -529,7 +621,7 @@ impl Records {
             return Err(invalid("oversized record"));
         }
         let n = self.next;
-        if n / EPOCH != self.tx.epoch {
+        if n / self.epoch_size != self.tx.epoch {
             self.tx = self.tx.next();
         }
         let (cipher, nonce) = cipher_nonce(&self.tx.material, n);
@@ -568,12 +660,13 @@ impl Records {
             return Ok(None);
         }
         let n = u64::from_be_bytes(body[..8].try_into().unwrap());
-        let epoch = n / EPOCH;
+        let epoch = n / self.epoch_size;
         if n >= LIMIT {
             return Ok(None);
         }
         if let Some(behind) = self.highest.and_then(|h| h.checked_sub(n))
-            && (behind >= REPLAY || self.bitmap[(n % REPLAY / 64) as usize] & (1 << (n % 64)) != 0)
+            && (behind >= self.replay
+                || self.bitmap[(n % self.replay / 64) as usize] & (1 << (n % 64)) != 0)
         {
             return Ok(None);
         }
@@ -611,25 +704,25 @@ impl Records {
                 }
                 if self.highest.is_none_or(|h| n > h) {
                     match self.highest {
-                        Some(h) if n - h < REPLAY => {
+                        Some(h) if n - h < self.replay => {
                             // Clear only slots newly entering the circular window.
                             let mut start = h + 1;
                             while start <= n {
                                 let offset = start % 64;
                                 let width = (64 - offset).min(n - start + 1);
                                 let mask = (u64::MAX >> (64 - width)) << offset;
-                                self.bitmap[(start % REPLAY / 64) as usize] &= !mask;
+                                self.bitmap[(start % self.replay / 64) as usize] &= !mask;
                                 start += width;
                             }
                         }
                         _ => self.bitmap.fill(0),
                     }
                     self.highest = Some(n);
-                    if n % EPOCH >= REPLAY - 1 {
+                    if n % self.epoch_size >= self.replay - 1 {
                         self.previous = None;
                     }
                 }
-                self.bitmap[(n % REPLAY / 64) as usize] |= 1 << (n % 64);
+                self.bitmap[(n % self.replay / 64) as usize] |= 1 << (n % 64);
                 Ok(Some(plain))
             }
             Err(_) => {
@@ -1084,6 +1177,97 @@ mod tests {
             let mut provisional = Provisional(Some(state()));
             assert!(provisional.confirm(&p).is_err());
             assert!(provisional.0.is_none());
+        }
+    }
+
+    #[test]
+    fn qls6_public_exporter_lane_ciphertexts_epoch_and_replay_vectors() {
+        let v: HashMap<&str, Vec<u8>> = include_str!("../docs/vectors/session6.txt")
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(name, hex)| {
+                (
+                    name,
+                    hex.as_bytes()
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap())
+                        .collect(),
+                )
+            })
+            .collect();
+        let sid: Sid = v["base_sid"].as_slice().try_into().unwrap();
+        let croot: Root = Zeroizing::new(v["client_root"].as_slice().try_into().unwrap());
+        let sroot: Root = Zeroizing::new(v["server_root"].as_slice().try_into().unwrap());
+        assert_eq!(
+            digest(&[b"QLS6/session lanes\0", &sid, &v["context"]]).as_slice(),
+            v["export_salt"]
+        );
+        let mut c = Records::new(sid, croot.clone(), sroot.clone());
+        c.next = 1;
+        c.highest = Some(1);
+        let mut s = Records::new(sid, sroot, croot);
+        s.next = 2;
+        s.highest = Some(0);
+        let (cd, cf) = c.into_session_lanes(&v["context"]).unwrap();
+        let (sd, sf) = s.into_session_lanes(&v["context"]).unwrap();
+        for (name, mut client, mut server) in [("data", cd, sd), ("feedback", cf, sf)] {
+            assert_eq!(client.sid.as_slice(), v[format!("{name}_sid").as_str()]);
+            assert_eq!(
+                client.tx.root.as_slice(),
+                v[format!("{name}_client_root").as_str()]
+            );
+            assert_eq!(
+                server.tx.root.as_slice(),
+                v[format!("{name}_server_root").as_str()]
+            );
+            assert_eq!((client.epoch_size, client.replay), (32768, 16384));
+            let plain = &v[format!("{name}_plain").as_str()];
+            let mut packets = Vec::new();
+            for number in [0, 32767, 32768] {
+                client.next = number;
+                server.next = number;
+                let c = client.seal(plain).unwrap();
+                let s = server.seal(plain).unwrap();
+                assert_eq!(c, v[format!("{name}_client_record_{number}").as_str()]);
+                assert_eq!(s, v[format!("{name}_server_record_{number}").as_str()]);
+                packets.push((c, s));
+            }
+            assert_eq!(
+                server.try_open(&packets[0].0).unwrap().as_ref(),
+                Some(plain)
+            );
+            assert_eq!(
+                client.try_open(&packets[0].1).unwrap().as_ref(),
+                Some(plain)
+            );
+            let mut forged = packets[2].0.clone();
+            *forged.last_mut().unwrap() ^= 1;
+            assert!(server.try_open(&forged).unwrap().is_none());
+            assert_eq!((server.rx.epoch, server.highest), (0, Some(0)));
+            assert_eq!(
+                server.try_open(&packets[2].0).unwrap().as_ref(),
+                Some(plain)
+            );
+            assert_eq!(
+                server.try_open(&packets[1].0).unwrap().as_ref(),
+                Some(plain)
+            );
+            assert!(server.try_open(&packets[1].0).unwrap().is_none());
+            assert_eq!(
+                client.try_open(&packets[2].1).unwrap().as_ref(),
+                Some(plain)
+            );
+            assert_eq!(
+                client.try_open(&packets[1].1).unwrap().as_ref(),
+                Some(plain)
+            );
+            client.next = 32768 + 16383;
+            let far = client.seal(plain).unwrap();
+            assert!(server.try_open(&far).unwrap().is_some());
+            assert!(server.previous.is_none());
+            assert!(server.try_open(&packets[1].0).unwrap().is_none());
         }
     }
 }

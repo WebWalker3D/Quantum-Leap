@@ -64,6 +64,8 @@ jobs:
         run: |
           python -O -m unittest discover -s tests -p test_transport.py -v
           python -O -m unittest discover -s tests -p 'test_file*.py' -v
+          python -O -m unittest discover -s tests -p 'test_session*.py' -v
+          python -O -m unittest discover -s tests -p test_shards.py -v
       - name: Run native raw-IP carrier tests with local privileges
         if: matrix.python-version == '3.12'
         run: sudo "$(command -v python)" -m unittest discover -s tests -p test_carriers.py -v
@@ -104,6 +106,16 @@ jobs:
         run: |
           ./target/debug/quantum-leap demo
           ./target/debug/quantum-leap demo --ipv6
+      - name: Verify V6 sessions, Shard communication and cross-language faults
+        run: |
+          ./target/debug/quantum-leap session demo
+          python -m quantum_leap session demo --ipv6
+          python tools/session_interop.py
+          python tools/session_interop.py --ipv6
+          python tools/session_interop.py --faults --timeout 90
+          python tools/session_interop.py --mode shard --wrong-basis --timeout 4
+          python tools/session_interop.py --mode direct --wrong-context --timeout 4
+          python tools/session_interop.py --mode stream --size 33554449 --repeat 1 --timeout 120
       - name: Verify both implementations across automatic key rotation
         run: |
           python tools/interop.py --size 8388608 --timeout 120
@@ -130,6 +142,12 @@ jobs:
           sudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 254
           sudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 253 --ipv6
           sudo ./target/debug/quantum-leap demo --carrier raw-ip --ip-protocol 254 --ipv6
+      - name: Verify V6 native IPv4 and IPv6 sessions
+        run: |
+          sudo ./target/debug/quantum-leap session demo --carrier raw-ip --ip-protocol 253
+          sudo ./target/debug/quantum-leap session demo --carrier raw-ip --ip-protocol 254 --ipv6
+          sudo "$(command -v python)" tools/session_interop.py --ip-protocol 253 --mode stream
+          sudo "$(command -v python)" tools/session_interop.py --ip-protocol 254 --ipv6 --mode shard
       - name: Verify native cross-language transfer
         run: |
           sudo "$(command -v python)" tools/interop.py --ip-protocol 253
@@ -177,8 +195,8 @@ jobs:
           cargo = tomllib.loads((root / 'Cargo.toml').read_text())['package']['version']
           subject = subprocess.check_output(['git', 'show', '-s', '--format=%s', 'HEAD'], text=True).strip()
           head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-          if not re.fullmatch(r'0\.5\.[0-9]+', version) or cargo != version:
-              raise SystemExit('Release versions must agree and belong to V5')
+          if not re.fullmatch(r'0\.6\.[0-9]+', version) or cargo != version:
+              raise SystemExit('Release versions must agree and belong to V6')
           if subject != f'Release Quantum Leap v{version}' or head != os.environ['GITHUB_SHA']:
               raise SystemExit('Release must name this exact tested source commit and version')
           if not (root / f'docs/releases/v{version}.md').is_file():

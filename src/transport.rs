@@ -232,7 +232,7 @@ fn exchange<T>(
 }
 
 #[derive(Default)]
-struct ProofBudget {
+pub(crate) struct ProofBudget {
     spent: usize,
     rejected: Vec<[u8; 48]>,
 }
@@ -267,7 +267,7 @@ impl ProofBudget {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handshake(
+pub(crate) fn handshake(
     socket: &dyn DatagramIo,
     carrier: u8,
     addr: Address,
@@ -758,8 +758,14 @@ pub fn send_for_service(
     service: &str,
     end: Instant,
 ) -> Result<MessageDigest, SendError> {
-    if service == crypto::OBJECT_SERVICE || service == crypto::FILE_SERVICE {
-        return Err(invalid("reserved object or large-file service").into());
+    if [
+        crypto::OBJECT_SERVICE,
+        crypto::FILE_SERVICE,
+        crypto::SESSION_SERVICE,
+    ]
+    .contains(&service)
+    {
+        return Err(invalid("reserved service requires its protocol API").into());
     }
     let addr = addr.into();
     socket.check_peer(addr)?;
@@ -1231,8 +1237,14 @@ pub fn receive_for_service_with_credit(
     credit: usize,
     end: Instant,
 ) -> io::Result<MessageDigest> {
-    if service == crypto::OBJECT_SERVICE || service == crypto::FILE_SERVICE {
-        return Err(invalid("reserved object or large-file service"));
+    if [
+        crypto::OBJECT_SERVICE,
+        crypto::FILE_SERVICE,
+        crypto::SESSION_SERVICE,
+    ]
+    .contains(&service)
+    {
+        return Err(invalid("reserved service requires its protocol API"));
     }
     receive_bound(socket, me, peer, deliver, service, credit, end)
 }
@@ -2659,31 +2671,22 @@ mod tests {
         let client = crypto::identity(&[8; 32]).unwrap();
         let peer = crypto::identity(&[9; 32]).unwrap().verifying_key();
         let end = deadline(1.).unwrap();
-        let send = send_for_service(
-            &mut socket,
-            dest,
-            &client,
-            &peer,
-            b"x",
+        for service in [
             crypto::OBJECT_SERVICE,
-            end,
-        )
-        .unwrap_err();
-        assert_eq!(send.outcome, SendOutcome::NotSent);
-        assert_eq!(send.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(
-            receive_for_service(
-                &mut socket,
-                &client,
-                &peer,
-                |_| panic!(),
-                crypto::OBJECT_SERVICE,
-                end
-            )
-            .unwrap_err()
-            .kind(),
-            io::ErrorKind::InvalidData
-        );
+            crypto::FILE_SERVICE,
+            crypto::SESSION_SERVICE,
+        ] {
+            let send = send_for_service(&mut socket, dest, &client, &peer, b"x", service, end)
+                .unwrap_err();
+            assert_eq!(send.outcome, SendOutcome::NotSent);
+            assert_eq!(send.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                receive_for_service(&mut socket, &client, &peer, |_| panic!(), service, end)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
         for invalid in [0, WINDOW + 1] {
             assert_eq!(
                 receive_with_credit(&mut socket, &client, &peer, |_| panic!(), invalid, end)
