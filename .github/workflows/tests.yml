@@ -237,7 +237,8 @@ jobs:
   release:
     needs: [reference, rust]
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&
       startsWith(github.event.head_commit.message, 'Release Quantum Leap v')
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -250,6 +251,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
@@ -263,15 +265,19 @@ jobs:
           cargo = tomllib.loads((root / 'Cargo.toml').read_text())['package']['version']
           subject = subprocess.check_output(['git', 'show', '-s', '--format=%s', 'HEAD'], text=True).strip()
           head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-          if not re.fullmatch(r'6\.[0-9]+\.[0-9]+', version) or cargo != version:
+          if not re.fullmatch(r'6\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', version) or cargo != version:
               raise SystemExit('Release versions must agree and belong to V6')
           if subject != f'Release Quantum Leap v{version}' or head != os.environ['GITHUB_SHA']:
               raise SystemExit('Release must name this exact tested source commit and version')
+          if os.environ['GITHUB_REF'] not in ('refs/heads/main', f'refs/heads/release/{version}'):
+              raise SystemExit('Release branch must match the package version')
           if not (root / f'docs/releases/v{version}.md').is_file():
               raise SystemExit('Release notes are missing')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write(f'tag=v{version}\n')
           PY
+      - name: Verify release packaging regressions
+        run: python -m unittest discover -s tests -p test_package_release.py -v
       - name: Build and smoke-test the optimized Linux executable
         run: |
           rustup toolchain install 1.100.1 --profile minimal
@@ -333,7 +339,8 @@ jobs:
               ['gh', 'release', 'view', tag, '--json', 'assets'], text=True))['assets']
           if {a['name'] for a in uploaded} != {pathlib.Path(p).name for p in files}:
               raise SystemExit('Draft contains missing or unexpected assets; refusing publication')
-          subprocess.run(['gh', 'release', 'edit', tag, '--draft=false', '--latest'], check=True)
+          latest = '--latest' if os.environ['GITHUB_REF'] == 'refs/heads/main' else '--latest=false'
+          subprocess.run(['gh', 'release', 'edit', tag, '--draft=false', latest], check=True)
           PY
 
   fuzz:

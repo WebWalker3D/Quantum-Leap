@@ -110,13 +110,22 @@ hardware and traffic load.
 
 ## Build and publication gates
 
-Fresh local checks: Rust all-targets **175 passed, zero failed, one privileged
+Initial local runtime qualification: Rust all-targets **175 passed, zero failed, one privileged
 raw-IP test ignored**; formatting, clippy and build passed. The isolated
 sdist-built wheel ran **522 discovered Python tests, zero failures and 12
 expected skips** (raw privileges, local Unix IPC and unavailable packaged Rust
 binary). All 21 operator entry points reported version 6.2.2. The test inventory
 in the sdist matched the repository, and suite-1/suite-2 installed smoke checks
 passed outside the checkout.
+
+The first publication attempt exposed a stale `6.2.1` constant in the release
+packager after the runtime and distribution checks had passed. Before any tag
+or asset was published, packaging was corrected to derive one matching stable
+version from Cargo and Python metadata. Twelve packaging regressions exercise
+both 6.2.2 and 6.2.3, wrong versions/notes/input bytes, archive contents and source
+provenance. The corrected release is qualified again through the full workflow.
+A version-bound maintenance branch permits the 6.2.2 release without moving the
+6.2.3 main branch backward; exact commit, tag and clean-source checks still apply.
 
 The workflow requires formatting, clippy with warnings denied, all Rust targets,
 Python provider checks, original and hybrid vectors, installed sdist/wheel

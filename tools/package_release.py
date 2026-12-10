@@ -33,7 +33,6 @@ import tempfile
 import tomllib
 
 
-VERSION = "6.2.1"
 PLATFORM = "linux-x86_64-gnu"
 TARGET = "x86_64-unknown-linux-gnu"
 NOTICE_PREFIXES = ("LICENSE", "COPYING", "NOTICE", "COPYRIGHT")
@@ -41,6 +40,19 @@ NOTICE_PREFIXES = ("LICENSE", "COPYING", "NOTICE", "COPYRIGHT")
 
 class ReleaseError(RuntimeError):
     """An input did not satisfy the release contract."""
+
+
+def release_version(root):
+    """Read one matching stable V6 release version from the source manifests."""
+    try:
+        cargo = tomllib.loads((root / "Cargo.toml").read_text())["package"]["version"]
+        project = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    except (KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
+        raise ReleaseError("Cargo and Python package versions are missing or invalid") from exc
+    if (type(cargo) is not str or type(project) is not str or cargo != project
+            or re.fullmatch(r"6\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", cargo) is None):
+        raise ReleaseError("Cargo and Python package versions must match as a stable 6.x.y release")
+    return cargo
 
 
 def command(args, root, label):
@@ -80,17 +92,17 @@ def file_record(path):
     return {"name": path.name, "sha256": digest.hexdigest(), "size": size}
 
 
-def verified_python_assets(artifacts):
+def verified_python_assets(artifacts, version):
     if (artifacts / "verification.json").is_symlink():
         raise ReleaseError("verification.json must not be a symlink")
     verification = checked_file(artifacts / "verification.json", artifacts, "verification.json")
     report = json.loads(verification.read_text())
-    names = {f"quantum_leap_transport-{VERSION}.tar.gz",
-             f"quantum_leap_transport-{VERSION}-py3-none-any.whl"}
+    names = {f"quantum_leap_transport-{version}.tar.gz",
+             f"quantum_leap_transport-{version}-py3-none-any.whl"}
     if type(report) is not dict:
         raise ReleaseError("invalid distribution verification record")
     entries = report.get("artifacts")
-    if report.get("version") != VERSION or type(entries) is not list or len(entries) != 2:
+    if report.get("version") != version or type(entries) is not list or len(entries) != 2:
         raise ReleaseError("distribution verification version or artifact count mismatch")
     seen = set()
     paths = []
@@ -226,15 +238,12 @@ def write_archive(path, top, files, third_party, timestamp):
 def build_release(root, binary, artifacts, platform):
     if platform != PLATFORM:
         raise ReleaseError("unsupported release platform")
-    cargo = tomllib.loads((root / "Cargo.toml").read_text())
-    project = tomllib.loads((root / "pyproject.toml").read_text())
-    if cargo["package"]["version"] != VERSION or project["project"]["version"] != VERSION:
-        raise ReleaseError(f"Cargo and Python package versions must both be {VERSION}")
+    version = release_version(root)
     if not artifacts.is_dir():
         raise ReleaseError("tested artifact directory is missing")
     artifacts = artifacts.resolve(strict=True)
     binary = checked_file(binary, binary.parent, "release binary")
-    if command([str(binary), "--version"], root, "binary version check") != f"quantum-leap {VERSION}":
+    if command([str(binary), "--version"], root, "binary version check") != f"quantum-leap {version}":
         raise ReleaseError("release binary version mismatch")
     rust_version = command(["rustc", "--version"], root, "Rust version check")
     if f"host: {TARGET}" not in command(["rustc", "-vV"], root, "Rust host check").splitlines():
@@ -245,24 +254,24 @@ def build_release(root, binary, artifacts, platform):
     timestamp = int(command(["git", "show", "-s", "--format=%ct", "HEAD"], root, "source timestamp check"))
     source_dirty = bool(command(["git", "status", "--porcelain", "--untracked-files=no"], root,
                                 "source state check"))
-    assets = verified_python_assets(artifacts)
+    assets = verified_python_assets(artifacts, version)
     notices, third_party = dependency_notices(root, rust_version)
     files = [(binary, "quantum-leap", True)]
     project_files = {"LICENSE", "ATTRIBUTION.md", "README.md", "SECURITY.md", "CHANGELOG.md",
-                     f"docs/releases/v{VERSION}.md"}
+                     f"docs/releases/v{version}.md"}
     # Keep relative documentation links usable in the binary archive, without
     # collecting untracked files or generated artifacts from the working tree.
-    project_files.update(command(["git", "ls-files", "--", "docs"], root,
+    project_files.update(command(["git", "ls-files", "--", "docs", "formal"], root,
                                  "tracked documentation inventory").splitlines())
     for name in sorted(project_files):
         files.append((checked_file(root / name, root, name), name, False))
-    top = f"quantum-leap-{VERSION}-{platform}"
+    top = f"quantum-leap-{version}-{platform}"
     archive = artifacts / f"{top}.tar.gz"
     write_archive(archive, top, files + notices, third_party, timestamp)
     # Recheck the tested Python inputs after collecting notices and writing the archive.
-    if assets != verified_python_assets(artifacts):
+    if assets != verified_python_assets(artifacts, version):
         raise ReleaseError("distribution input paths changed")
-    manifest = {"version": VERSION, "wire_version": 5, "session_profile": "QLS6", "shard_profile": "QSH6",
+    manifest = {"version": version, "wire_version": 5, "session_profile": "QLS6", "shard_profile": "QSH6",
                 "file_profiles": ["QLF7", "QLF6", "QLF5"], "preferred_file_profile": "QLF7",
                 "platform": platform, "target": TARGET,
                 "source_commit": source_commit, "source_dirty": source_dirty,
@@ -292,7 +301,7 @@ def main():
         parser.exit(1, f"release packaging failed: {exc.strerror or type(exc).__name__}\n")
     except (ValueError, KeyError, TypeError) as exc:
         parser.exit(1, f"release packaging failed: invalid metadata ({type(exc).__name__})\n")
-    print(json.dumps({"version": VERSION, "source_commit": manifest["source_commit"],
+    print(json.dumps({"version": manifest["version"], "source_commit": manifest["source_commit"],
                       "source_dirty": manifest["source_dirty"],
                       "assets": [record["name"] for record in manifest["artifacts"]]
                       + ["release-manifest.json", "SHA256SUMS"]}, sort_keys=True))
