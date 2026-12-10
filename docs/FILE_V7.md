@@ -89,9 +89,16 @@ generation[32] | size:u64 | block_size:u64
 
 QLCP additionally retains its destination path binding. The open source's
 identity and metadata are checked before/after reads, before replies, at final
-sealing and at reassociation. A changed source terminates the operation. The
-same buffer is hashed and sent, and any later descriptor for the same block
-and generation must match the previous descriptor.
+sealing and at reassociation. An observed identity or metadata change terminates
+the operation. The same buffer is hashed and sent, and any later descriptor for
+the same block and generation must match the previous descriptor.
+
+The source must remain quiescent for the operation, or be supplied from an
+externally created filesystem snapshot. Stat-only preparation does not freeze
+the file. Rapid same-size writes can share filesystem timestamps, so metadata
+checks alone cannot detect every concurrent mutation. Final sealing still
+rereads and checks every previously emitted descriptor; a changed described
+block prevents a valid seal even when its metadata appears unchanged.
 
 ## Verification and trust
 

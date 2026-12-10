@@ -402,22 +402,47 @@ class FileV6Tests(unittest.TestCase):
         self.assertEqual([stream for stream, _ in writes], [5, 5])
 
     def test_all_lane_failure_uses_fresh_association_and_preserves_attempts(self):
-        encode = f._encode_shard
-        failed, attempts = set(), []
+        encode, grant, connect = f._encode_shard, f._Receiver.grant, session.connect
+        failed, attempts, associations, first_owner, retired = set(), [], [], [], []
+
+        def observed_connect(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            associations.append(connection._data_sid)
+            return connection
+
+        def simultaneous_outage(receiver):
+            # Model one simultaneous four-lane outage. Without this boundary,
+            # staggered RESET/QUIESCED delivery can spend a shard's retry budget
+            # on other lanes whose first producer failure is still pending.
+            if first_owner and receiver is first_owner[0]:
+                if len(receiver.retired) != f.LANES:
+                    return
+                retired.append((set(receiver.reset_seen), set(receiver.quiesced)))
+            grant(receiver)
+            if not first_owner and receiver.granted:
+                first_owner.append(receiver)
 
         def fail_once_each_lane(source, base, lease):
-            attempts.append(lease.attempt)
+            attempts.append((len(associations), lease.index, lease.lane, lease.attempt))
             if lease.lane not in failed:
                 failed.add(lease.lane)
                 raise f._LaneFailure()
             return encode(source, base, lease)
 
-        with patch.object(f, "_encode_shard", side_effect=fail_once_each_lane):
+        with (patch.object(f, "_encode_shard", side_effect=fail_once_each_lane),
+              patch.object(f._Receiver, "grant", simultaneous_outage),
+              patch.object(session, "connect", side_effect=observed_connect)):
             sender, receiver, _ = self.transfer(b"r" * (f.SHARD_SIZE * 12), timeout=2)
         self.assertEqual(failed, {0, 1, 2, 3})
+        self.assertEqual(retired, [({0, 1, 2, 3}, {0, 1, 2, 3})])
+        self.assertEqual(len(associations), 2)
+        self.assertNotEqual(associations[0], associations[1])
+        self.assertEqual(sender, receiver)
         self.assertEqual(sender.recovered_lanes, 4)
-        self.assertIn(2, attempts)
-        self.assertLessEqual(max(attempts), 4)
+        self.assertEqual({attempt for association, _, _, attempt in attempts if association == 1}, {1})
+        self.assertEqual({index for association, index, _, _ in attempts if association == 2}, set(range(12)))
+        self.assertEqual({attempt for association, _, _, attempt in attempts if association == 2}, {2})
+        self.assertLessEqual(max(attempt for _, _, _, attempt in attempts), 4)
 
     def test_window_boundary_rotation_uses_fresh_qls6_keys(self):
         connect = session.connect

@@ -35,11 +35,19 @@ class FileV7AdversarialTests(unittest.TestCase):
     def demand(self, request, index, have=0, digest=bytes(32)):
         return 1, f.DEMAND, struct.pack(">QQB7s32s", request, index, have, bytes(7), digest)
 
+    def mutate_source(self, source, data):
+        with self.fixture.input.open("r+b") as output:
+            output.write(data)
+        # A rapid same-size write need not advance filesystem timestamps.
+        # These fixtures specifically exercise an observable metadata change.
+        info = self.fixture.input.stat()
+        os.utime(self.fixture.input, ns=(info.st_atime_ns, source.stamp[3] + 2_000_000_000))
+        self.assertNotEqual(ft._stamp(self.fixture.input.stat()), source.stamp)
+
     def test_prepared_source_and_seal_reject_mutation(self):
         source = self.fixture.source(b"unchanged" * 10000)
         source.block(0)
-        with self.fixture.input.open("r+b") as output:
-            output.write(b"changed")
+        self.mutate_source(source, b"changed")
         with self.assertRaisesRegex(OSError, "changed"):
             source.block(0)
         with self.assertRaisesRegex(OSError, "changed"):
@@ -52,12 +60,37 @@ class FileV7AdversarialTests(unittest.TestCase):
             result = original(fd, length, offset)
             if fd == source.fd and not changed:
                 changed.append(True)
-                with self.fixture.input.open("r+b") as output:
-                    output.write(b"mutated")
+                self.mutate_source(source, b"mutated")
             return result
         with patch.object(os, "pread", read), self.assertRaisesRegex(OSError, "changed"):
             source.block(0)
         self.assertFalse(f._has(source._seen, 0))
+
+    def test_final_seal_rejects_mutation_hidden_by_unchanged_metadata(self):
+        payload = b"original" * 10000
+        source = self.fixture.source(payload)
+        original_read, original_stat = os.pread, os.fstat
+        snapshot, changed = original_stat(source.fd), []
+        def read(fd, length, offset):
+            result = original_read(fd, length, offset)
+            if fd == source.fd and not changed:
+                changed.append(True)
+                self.mutate_source(source, b"mutated")
+            return result
+        def stat(fd):
+            return snapshot if fd == source.fd else original_stat(fd)
+        # Model unchanged/coalesced metadata while mutating the real payload.
+        # The returned block is exactly the buffer that was read and hashed;
+        # it cannot authorize sealing the subsequently changed source.
+        with patch.object(os, "pread", read), patch.object(os, "fstat", stat):
+            data, digest = source.block(0)
+            self.assertTrue(changed)
+            self.assertEqual(data, payload[:source.manifest.block_size])
+            self.assertEqual(digest, f.chunk_hash(data))
+            self.assertTrue(f._has(source._seen, 0))
+            self.assertNotEqual(self.fixture.input.read_bytes(), payload)
+            with self.assertRaisesRegex(ValueError, "descriptor changed"):
+                source.seal()
 
     def test_sealing_rechecks_previously_emitted_descriptors(self):
         source = self.fixture.source(b"stable payload")
