@@ -19,11 +19,11 @@ implementation. The original profiles and new profile are tested together.
 
 | Gate | Observed result |
 |---|---|
-| Final sdist-built wheel, installed and tested outside the checkout | 484 tests, successful with 12 environment/absent-Rust-binary skips; complete test inventory, all 19 operator entry points, fixed vectors and both installed demos verified |
+| Final sdist-built wheel, installed and tested outside the checkout | 485 tests, successful with 12 environment/absent-Rust-binary skips; complete test inventory, all 19 operator entry points, fixed vectors and both installed demos verified |
 | Full source Python suite after diagnostics integration | 478 tests, successful with nine environment-restricted skips |
 | Optimized Python file suite after metadata-temp recovery | 128 tests passed |
 | Optimized Python operator suite | 88 tests, successful with six Unix-IPC environment skips |
-| Final focused QLF7 Python/core/adversarial/vector suite, including metadata-temp and terminal-outcome recovery | 50 tests passed |
+| Final focused QLF7 Python/core/adversarial/vector suite, including metadata-temp recovery, terminal outcomes and unchanged-stat mutation rejection | 51 tests passed |
 | Final focused QLF7 Rust suite, including four actual process-exit boundaries and partial-close feedback loss | 20 tests passed |
 | Final full Rust all-target suite | 169 passed, zero failures; one preexisting raw-IP privilege test ignored locally |
 | Final Rust formatting, all-target Clippy with `-D warnings`, and build | Passed |
@@ -33,9 +33,10 @@ implementation. The original profiles and new profile are tested together.
 | Preserved fixed vectors | QLP5 transcript/epoch and all 30 QLF5/QLR5/QLC5 vectors verified |
 | Interoperability tests loaded from a newly built installed wheel | 9 passed; installed package provenance checked, checkout root absent from `sys.path` |
 
-The earlier full source run preceded five metadata-temp recovery tests and the
-partial-close regression. Focused tests cover the final fixes, and the final
-installed-distribution run includes all 484 tests. The nine local source-suite
+The earlier full source run preceded five metadata-temp recovery tests, the
+partial-close regression and the unchanged-stat mutation regression. Focused
+tests cover the final fixes, and the final installed-distribution run includes
+all 485 tests. The nine local source-suite
 skips are three raw-socket cases without `CAP_NET_RAW` and six unavailable
 Unix-domain IPC cases. The isolated distribution adds three missing-Rust-binary
 skips; Rust CLI outcomes were exercised locally with the binary and are required
@@ -140,6 +141,37 @@ Findings were repaired rather than being excused by passing happy-path tests.
 - **Current documentation retained the old QLHttp milestone.** Security,
   operator and roadmap documents now consistently identify 6.2.1 as SRP/4
   integration and QLHttp as future work. Historical release records remain intact.
+- **Release packaging exposed a timestamp-dependent mutation fixture.** The
+  first main [release run](https://github.com/WebWalker3D/Quantum-Leap/actions/runs/48632942416)
+  passed all three Python reference jobs and the Rust/native job, but its
+  separate installed-package run failed the early source-mutation test and
+  stopped before asset assembly or publication. The fixture assumed a rapid
+  same-size write must immediately change the visible metadata. Linux documents
+  [timestamp granularity that can invalidate that assumption](https://docs.kernel.org/filesystems/multigrain-ts.html).
+  The runner did not record the before/after timestamps, so this is a supported
+  explanation rather than a directly observed timestamp trace. Both relevant
+  fixtures now explicitly advance the source mtime and verify their changed-stat
+  premise. A new regression changes real bytes after the read while freezing
+  only the source descriptor's visible stat result: the original buffer remains
+  correctly hashed, and final sealing rejects the changed descriptor. Independent
+  review passed all three affected tests normally and under `-O`. No production
+  check or required workflow gate was weakened. The protocol and release notes
+  now explicitly require a quiescent source or externally supplied filesystem
+  snapshot; stat-only preparation does not create a snapshot.
+- **Legacy all-lane recovery depended on injected-fault ordering.** A subsequent
+  local installed-package run passed the repaired mutation tests but exposed
+  the older QLF6 fixture's success assumption. Its staggered first-use failures
+  could reassign a shard to another lane whose injected failure was still
+  pending, correctly consuming the four-attempt budget before reconnect.
+  The fixture now models a simultaneous outage: the initial grants and actual
+  producer failures run normally, and further grants pause only for that first
+  receiver owner until all four RESET/QUIESCED retirements complete. Normal
+  reassociation and the new owner remain unchanged. Assertions require two
+  distinct session IDs, equal receipts, all twelve shards at attempt two after
+  reconnect, and the original four-attempt ceiling. The affected three-test
+  recovery set passed normally and under `-O`; independent review repeated the
+  targeted network test in both modes. Production scheduling and retry limits
+  are unchanged.
 
 Other focused tests exercise source mutation before/during demand and seal,
 no-prehash preparation, upstream odd-tree vectors, malformed and unsolicited
