@@ -16,7 +16,7 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Package the verified V5 release with dependency notices and checksums."""
+"""Package the verified Quantum Leap release with notices and checksums."""
 
 import argparse
 import gzip
@@ -33,7 +33,7 @@ import tempfile
 import tomllib
 
 
-VERSION = "0.6.0"
+VERSION = "6.1.0"
 PLATFORM = "linux-x86_64-gnu"
 TARGET = "x86_64-unknown-linux-gnu"
 NOTICE_PREFIXES = ("LICENSE", "COPYING", "NOTICE", "COPYRIGHT")

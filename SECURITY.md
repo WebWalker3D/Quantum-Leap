@@ -360,6 +360,36 @@ Client proof verification is bounded to 16 dispatches across all pre-DATA attemp
 Cached invalid proofs cost no new signature check. An attacker able to supply
 traffic to a live path can still force failure or expend the finite budgets.
 
+## 6.1.0 operator tools
+
+The Python QL tools add an explicit trust database and an authorized file service
+above the existing transport. A saved alias pins an ML-DSA-65 public key and a
+literal endpoint; it is not evidence of a live connection. QLConnect holds actual
+QLS6 state in a local agent, and QLStatus queries that state. Traffic keys are not
+serialized into the private home. Trust configuration and local agent sockets
+require owner-only directories and protected files. Removing trust prevents the
+agent from continuing to authorize requests; peer-side revocation is a separate
+configuration change.
+
+QLServe exposes an explicitly configured directory to one pinned peer per
+listener. Writes require `--allow-write`. Remote file traversal uses directory
+descriptors, refuses symlinks at every component, and rejects absolute paths,
+parent traversal and internal checkpoint names. Existing unrelated outputs are
+never overwritten. Same-UID processes and root remain trusted; the sandbox does
+not isolate a compromised local user from that user's files or keys.
+
+Each bulk worker is bound to the exact manifest authorized over QLS6. The data
+port and rendezvous token are exchanged inside authenticated control messages;
+the token does not replace QLF5 peer authentication. Bulk transfers retain the
+existing file integrity, checkpoint, final fsync and uncertainty semantics.
+One active job per listener bounds file workers. Configured quotas, deadlines
+and transport budgets remain necessary availability limits.
+
+The tools initially use UDP over IPv4/IPv6 and POSIX local IPC. They do not
+silently downgrade or reuse a native raw-IP socket for competing admissions.
+There is no remote shell, automatic pin acceptance, network-wide discovery or
+QLHttp handler. QLHttp in this release is a proposed application specification.
+
 ## Evidence and disclosure
 
 [The V5 disposition](docs/audits/V5_REMEDIATION.md),

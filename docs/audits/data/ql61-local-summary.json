@@ -1,0 +1,121 @@
+{
+  "base_commit": "2d0eef5e2b25f4f369217ead3c628a5a900e1d0b",
+  "distribution": {
+    "artifacts": [
+      {
+        "name": "quantum_leap_transport-6.1.0.tar.gz",
+        "sha256": "ecb7c392c7eb965a12d9487cc7e230b52035d957d94cc76b3a2139e1b70864b3",
+        "size": 784706
+      },
+      {
+        "name": "quantum_leap_transport-6.1.0-py3-none-any.whl",
+        "sha256": "17773983a0ffdbeaf39699a8107e0d3296d3c85624bf7bc02b2688ddb4cc327d",
+        "size": 130210
+      }
+    ],
+    "dependency_environment": "preinstalled site packages and supplied PYTHONPATH, pip --no-deps",
+    "setuptools": "84.2.1",
+    "verified_operator_entry_points": [
+      "ql",
+      "qlcp",
+      "QLCP",
+      "qlstatus",
+      "QLStatus",
+      "qlconnect",
+      "QLConnect",
+      "qldisconnect",
+      "QLDisconnect",
+      "qlkeygen",
+      "QLKeygen",
+      "qltrust",
+      "QLTrust",
+      "qlserve",
+      "QLServe",
+      "qlping",
+      "QLPing",
+      "qldoctor",
+      "QLDoctor"
+    ],
+    "verified_test_files": [
+      "shard_vectors.json",
+      "test_carriers.py",
+      "test_cli.py",
+      "test_crypto.py",
+      "test_fault_matrix.py",
+      "test_file_transfer.py",
+      "test_file_transport.py",
+      "test_files.py",
+      "test_fuzz.py",
+      "test_interop.py",
+      "test_network_benchmark.py",
+      "test_objects.py",
+      "test_ql_agent.py",
+      "test_ql_cli.py",
+      "test_ql_config.py",
+      "test_ql_copy.py",
+      "test_session.py",
+      "test_session_cli.py",
+      "test_shards.py",
+      "test_transport.py",
+      "test_v2_state.py",
+      "test_wire.py"
+    ],
+    "version": "6.1.0",
+    "wheel_builder": "0.48.0"
+  },
+  "hosted_ci": "Pending when this prepublication local record was written; exact-head status is in the PR",
+  "installed_distribution_tests": {
+    "additional_skip_reason": "Rust binary intentionally absent outside checkout",
+    "outcome": "OK",
+    "skips_reported": 12,
+    "tests_run": 362
+  },
+  "local_review": "independent focused review and reproductions; not external certification",
+  "logs": [
+    {
+      "bytes": 53115,
+      "path": "docs/audits/data/ql61-python-tests.log",
+      "sha256": "6cf33472c3bd5683b836fdea87bc2293783d731a0fffd4a4cea957ea71005690"
+    },
+    {
+      "bytes": 8887,
+      "path": "docs/audits/data/ql61-optimized-tools.log",
+      "sha256": "1717f2c7f21507dad55c799e00725b6db217a677b3a17b4010e51986491c6245"
+    },
+    {
+      "bytes": 446,
+      "path": "docs/audits/data/ql61-rust-gates.log",
+      "sha256": "87242efb1d6ff745ef3425d7ebc84d3bae26629d87bd04e07454243e5794f4e9"
+    }
+  ],
+  "optimized_tools": {
+    "outcome": "OK",
+    "skip_reason": "Unix-domain sockets rejected with EPERM",
+    "skips_reported": 6,
+    "tests_run": 59
+  },
+  "python": {
+    "outcome": "OK",
+    "skip_reasons": [
+      "native raw-IP privilege unavailable",
+      "Unix-domain sockets rejected with EPERM"
+    ],
+    "skips_reported": 9,
+    "tests_run": 362
+  },
+  "rust": {
+    "clippy": "pass (-D warnings)",
+    "debug_build": "pass",
+    "failed": 0,
+    "fmt": "pass",
+    "ignored": 1,
+    "ignored_reason": "native raw-IP privilege unavailable",
+    "passed": 120,
+    "release_build": "pass"
+  },
+  "vectors": {
+    "QLF5_QLR5_QLC5": 30,
+    "QLP5": "pass"
+  },
+  "version": "6.1.0"
+}

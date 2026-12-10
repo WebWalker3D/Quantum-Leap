@@ -308,12 +308,16 @@ def validate_options(parser, args):
 
 def main(argv=None):
     actual = sys.argv[1:] if argv is None else list(argv)
+    if actual and actual[0] == "tools":
+        from .ql_cli import main as tools_main
+        return tools_main(actual[1:], prog="quantum-leap tools")
     if actual and actual[0] == "session":
         from .session_cli import main as session_main
         return session_main(actual[1:])
     parser = _ArgumentParser(prog="quantum-leap")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("tools", help="QL6.1 pinned hosts, connections, status and resumable copies (Python tools)")
     commands.add_parser("session", help="V6 persistent communication, streams and Shard modes")
     gen = commands.add_parser("keygen", help="create a private identity and public pin")
     gen.add_argument("--private", required=True)

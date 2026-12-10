@@ -1,0 +1,64 @@
+test_cancel_requires_current_token_and_abandoned_prepare_is_cancelled (test_ql_agent.AgentTests.test_cancel_requires_current_token_and_abandoned_prepare_is_cancelled) ... ok
+test_context_nonce_and_status_cannot_invent_liveness (test_ql_agent.AgentTests.test_context_nonce_and_status_cannot_invent_liveness) ... ok
+test_export_home_overlap_rejected_before_listener_creation (test_ql_agent.AgentTests.test_export_home_overlap_rejected_before_listener_creation) ... ok
+test_persistent_full_duplex_ping_and_incoming_disconnect (test_ql_agent.AgentTests.test_persistent_full_duplex_ping_and_incoming_disconnect) ... ok
+test_real_copy_keeps_control_session_and_finishes_by_receipt (test_ql_agent.AgentTests.test_real_copy_keeps_control_session_and_finishes_by_receipt) ... ok
+test_trust_revocation_stops_existing_owner (test_ql_agent.AgentTests.test_trust_revocation_stops_existing_owner) ... ok
+test_canonical_json_and_fragmented_frames (test_ql_agent.ControlTests.test_canonical_json_and_fragmented_frames) ... ok
+test_concurrent_daemon_start_waits_for_winning_owner (test_ql_agent.ControlTests.test_concurrent_daemon_start_waits_for_winning_owner) ... ok
+test_noncanonical_and_unbounded_messages_fail (test_ql_agent.ControlTests.test_noncanonical_and_unbounded_messages_fail) ... ok
+test_read_deadline_is_total_even_with_continuous_progress (test_ql_agent.ControlTests.test_read_deadline_is_total_even_with_continuous_progress) ... ok
+test_token_bound_commands_validate_exact_shape (test_ql_agent.ControlTests.test_token_bound_commands_validate_exact_shape) ... ok
+test_private_ipc_one_request_and_duplicate_owner_lock (test_ql_agent.UnixIPCTests.test_private_ipc_one_request_and_duplicate_owner_lock) ... skipped 'Unix IPC unavailable in this environment: [Errno 1] Operation not permitted'
+test_real_slow_drip_respects_absolute_deadline (test_ql_agent.UnixIPCTests.test_real_slow_drip_respects_absolute_deadline) ... skipped 'Unix IPC unavailable in this environment: [Errno 1] Operation not permitted'
+test_symlink_rejected_and_cleanup_never_unlinks_replacement (test_ql_agent.UnixIPCTests.test_symlink_rejected_and_cleanup_never_unlinks_replacement) ... skipped 'Unix IPC unavailable in this environment: [Errno 1] Operation not permitted'
+test_explicit_command_and_path_errors (test_ql_cli.CommandTests.test_explicit_command_and_path_errors) ... ok
+test_ipv6_copy_and_disconnect_all (test_ql_cli.CommandTests.test_ipv6_copy_and_disconnect_all) ... skipped 'Unix-domain IPC unavailable on this runner: [Errno 1] Operation not permitted'
+test_keygen_export_trust_and_doctor (test_ql_cli.CommandTests.test_keygen_export_trust_and_doctor) ... ok
+test_module_and_alias_help_and_version (test_ql_cli.CommandTests.test_module_and_alias_help_and_version) ... ok
+test_read_only_server_allows_pull_but_rejects_push (test_ql_cli.CommandTests.test_read_only_server_allows_pull_but_rejects_push) ... skipped 'Unix-domain IPC unavailable on this runner: [Errno 1] Operation not permitted'
+test_two_machine_commands_push_pull_resume_and_disconnect (test_ql_cli.CommandTests.test_two_machine_commands_push_pull_resume_and_disconnect) ... skipped 'Unix-domain IPC unavailable on this runner: [Errno 1] Operation not permitted'
+test_concurrent_trust_updates_keep_every_host (test_ql_config.ConfigurationTests.test_concurrent_trust_updates_keep_every_host) ... ok
+test_config_duplicate_fields_and_oversize_rejected (test_ql_config.ConfigurationTests.test_config_duplicate_fields_and_oversize_rejected) ... ok
+test_corrupt_public_export_is_not_replaced (test_ql_config.ConfigurationTests.test_corrupt_public_export_is_not_replaced) ... ok
+test_explicit_trust_idempotent_and_removal (test_ql_config.ConfigurationTests.test_explicit_trust_idempotent_and_removal) ... ok
+test_home_ancestor_symlink_and_runtime_symlink_rejected (test_ql_config.ConfigurationTests.test_home_ancestor_symlink_and_runtime_symlink_rejected) ... ok
+test_identity_is_reused_and_never_rotated (test_ql_config.ConfigurationTests.test_identity_is_reused_and_never_rotated) ... ok
+test_interrupted_publication_recovers_only_proven_staging_link (test_ql_config.ConfigurationTests.test_interrupted_publication_recovers_only_proven_staging_link) ... ok
+test_missing_public_export_repair_preserves_seed (test_ql_config.ConfigurationTests.test_missing_public_export_repair_preserves_seed) ... ok
+test_no_implicit_endpoint_or_pin_replacement (test_ql_config.ConfigurationTests.test_no_implicit_endpoint_or_pin_replacement) ... ok
+test_pin_digest_corruption_rejected (test_ql_config.ConfigurationTests.test_pin_digest_corruption_rejected) ... ok
+test_private_modes_and_hardlinked_seed_rejected (test_ql_config.ConfigurationTests.test_private_modes_and_hardlinked_seed_rejected) ... ok
+test_read_only_home_object_does_not_create_storage (test_ql_config.ConfigurationTests.test_read_only_home_object_does_not_create_storage) ... ok
+test_socket_paths_separate_roles_and_bound_path_length (test_ql_config.ConfigurationTests.test_socket_paths_separate_roles_and_bound_path_length) ... ok
+test_unsafe_names_addresses_ports_and_pins_rejected (test_ql_config.ConfigurationTests.test_unsafe_names_addresses_ports_and_pins_rejected) ... ok
+test_wrong_fingerprint_and_self_identity_rejected (test_ql_config.ConfigurationTests.test_wrong_fingerprint_and_self_identity_rejected) ... ok
+test_anchored_publication_survives_parent_rename_without_reopening (test_ql_copy.CopyTests.test_anchored_publication_survives_parent_rename_without_reopening) ... ok
+test_cancel_ready_worker_is_bounded_and_preserves_unpublished_state (test_ql_copy.CopyTests.test_cancel_ready_worker_is_bounded_and_preserves_unpublished_state) ... ok
+test_cleanup_wrapper_preserves_required_fsync_errors (test_ql_copy.CopyTests.test_cleanup_wrapper_preserves_required_fsync_errors) ... ok
+test_duplicate_rendezvous_after_lost_ack_during_receiver_wait (test_ql_copy.CopyTests.test_duplicate_rendezvous_after_lost_ack_during_receiver_wait) ... ok
+test_existing_output_and_symlink_are_never_replaced (test_ql_copy.CopyTests.test_existing_output_and_symlink_are_never_replaced) ... ok
+test_export_rejects_traversal_internal_names_and_all_symlinks (test_ql_copy.CopyTests.test_export_rejects_traversal_internal_names_and_all_symlinks) ... ok
+test_external_hardlink_cannot_be_exported (test_ql_copy.CopyTests.test_external_hardlink_cannot_be_exported) ... ok
+test_internal_state_symlink_and_unprotected_directory_rejected (test_ql_copy.CopyTests.test_internal_state_symlink_and_unprotected_directory_rejected) ... ok
+test_large_file_resume_uses_durable_segment_after_worker_restart (test_ql_copy.CopyTests.test_large_file_resume_uses_durable_segment_after_worker_restart) ... ok
+test_malformed_network_endpoints_are_discarded_before_rendezvous (test_ql_copy.CopyTests.test_malformed_network_endpoints_are_discarded_before_rendezvous) ... ok
+test_manifest_binding_rejects_first_unapproved_begin (test_ql_copy.CopyTests.test_manifest_binding_rejects_first_unapproved_begin) ... ok
+test_manifest_json_strict_and_operation_bound_to_destination (test_ql_copy.CopyTests.test_manifest_json_strict_and_operation_bound_to_destination) ... ok
+test_precommit_error_survives_source_socket_and_directory_cleanup (test_ql_copy.CopyTests.test_precommit_error_survives_source_socket_and_directory_cleanup) ... ok
+test_private_home_and_both_ancestry_directions_are_excluded (test_ql_copy.CopyTests.test_private_home_and_both_ancestry_directions_are_excluded) ... ok
+test_progress_failure_cannot_undo_authenticated_commit (test_ql_copy.CopyTests.test_progress_failure_cannot_undo_authenticated_commit) ... ok
+test_pull_quota_checks_the_actual_opened_source_before_hashing (test_ql_copy.CopyTests.test_pull_quota_checks_the_actual_opened_source_before_hashing) ... ok
+test_push_pull_and_committed_stage_hardlink_round_trip (test_ql_copy.CopyTests.test_push_pull_and_committed_stage_hardlink_round_trip) ... ok
+test_ready_manifest_cannot_replace_prepared_push (test_ql_copy.CopyTests.test_ready_manifest_cannot_replace_prepared_push) ... ok
+test_real_ipv6_push (test_ql_copy.CopyTests.test_real_ipv6_push) ... ok
+test_real_transfers_preserve_receipts_through_all_cleanup_failures (test_ql_copy.CopyTests.test_real_transfers_preserve_receipts_through_all_cleanup_failures) ... ok
+test_rendezvous_rejects_wrong_control_peer_ip (test_ql_copy.CopyTests.test_rendezvous_rejects_wrong_control_peer_ip) ... ok
+test_server_policy_and_fixed_port_do_not_silently_fallback (test_ql_copy.CopyTests.test_server_policy_and_fixed_port_do_not_silently_fallback) ... ok
+test_server_total_budget_includes_waiting_for_rendezvous (test_ql_copy.CopyTests.test_server_total_budget_includes_waiting_for_rendezvous) ... ok
+test_source_hash_reads_are_bounded (test_ql_copy.CopyTests.test_source_hash_reads_are_bounded) ... ok
+
+----------------------------------------------------------------------
+Ran 59 tests in 27.620s
+
+OK (skipped=6)

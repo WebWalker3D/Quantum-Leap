@@ -219,17 +219,22 @@ class FileReceiveError(OSError):
 
 
 class _Budget:
-    def __init__(self, timeout, overall=None):
+    def __init__(self, timeout, overall=None, cancel=None):
         # Reuse transport's strict finite timeout validation.
         now = time.monotonic()
         self.phase_seconds = transport.deadline(timeout) - now
         self.end = transport.deadline(overall) if overall is not None else None
+        if cancel is not None and not callable(cancel):
+            raise TypeError("cancel must be a callable")
+        self.cancel = cancel
 
     def phase(self):
         end = time.monotonic() + self.phase_seconds
         return min(end, self.end) if self.end is not None else end
 
     def check(self, end):
+        if self.cancel is not None and self.cancel():
+            raise InterruptedError("file transfer cancelled")
         if self.end is not None:
             end = min(end, self.end)
         transport.remaining(end)
@@ -247,13 +252,17 @@ def _check_regular(info, *, private=False):
 
 
 def _open_read(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+    if isinstance(path, files.AnchoredPath):
+        fd = os.open(path.leaf, flags, dir_fd=path.parent_fd)
+    else:
+        fd = os.open(path, flags)
     try:
         info = os.fstat(fd)
         _check_regular(info)
         return fd, _stamp(info)
     except BaseException:
-        os.close(fd)
+        files._discard(os.close, fd)
         raise
 
 
@@ -307,11 +316,13 @@ def _fingerprints(identity, peer):
 
 class PreparedSource(crypto._Owned):
     def __init__(self, path, identity, peer, timeout=600, *, basis=None,
-                 operation_id=None, literal_only=False, transfer_timeout=None):
+                 operation_id=None, literal_only=False, transfer_timeout=None, cancel=None,
+                 maximum=MAX_FILE_SIZE):
         super().__init__()
         self._closed = False
         self._stack = ExitStack()
-        self.budget = _Budget(timeout, transfer_timeout)
+        self.budget = _Budget(timeout, transfer_timeout, cancel)
+        maximum = _integer(maximum, "maximum source size")
         if type(literal_only) is not bool:
             raise TypeError("literal_only must be a boolean")
         self.literal_only = literal_only
@@ -319,6 +330,8 @@ class PreparedSource(crypto._Owned):
         try:
             self.fd, self.stamp = _open_read(path)
             self._stack.callback(os.close, self.fd)
+            if self.stamp[2] > maximum:
+                raise ValueError("source exceeds maximum file size")
             digest = _hash_at(self.fd, self.stamp[2], self.budget, self.budget.phase()).digest()
             _stable(self.fd, self.stamp)
             self.basis_fd, self.basis_stamp = None, None
@@ -338,8 +351,8 @@ class PreparedSource(crypto._Owned):
             self._prefix = sha256()
             self._prefix_offset = 0
         except BaseException:
-            self._stack.close()
             self._closed = True
+            files._discard(self._stack.close)
             raise
 
     def __enter__(self):
@@ -360,8 +373,8 @@ class PreparedSource(crypto._Owned):
     def close(self):
         self._check_owner()
         if not self._closed:
-            self._stack.close()
             self._closed = True
+            self._stack.close()
 
     def prefix(self, offset):
         self._check_live()
@@ -457,12 +470,16 @@ class _Checkpoint:
 
 class Store(crypto._Owned):
     def __init__(self, output, state_dir, identity, peer, *, basis=None,
-                 maximum=DEFAULT_MAX_FILE, timeout=600, transfer_timeout=None):
+                 maximum=DEFAULT_MAX_FILE, timeout=600, transfer_timeout=None,
+                 expected_manifest=None, cancel=None):
         super().__init__()
         self._closed = False
         self._tainted = False
         self._stack = ExitStack()
-        self.budget = _Budget(timeout, transfer_timeout)
+        self.budget = _Budget(timeout, transfer_timeout, cancel)
+        if expected_manifest is not None and not isinstance(expected_manifest, Manifest):
+            raise TypeError("expected_manifest must be a Manifest")
+        self.expected_manifest = expected_manifest
         self.maximum = _integer(maximum, "maximum file size")
         receiver, sender = _fingerprints(identity, peer)
         self.sender_pin, self.receiver_pin = sender, receiver
@@ -508,9 +525,12 @@ class Store(crypto._Owned):
                 self.basis_digest = _hash_at(self.basis_fd, self.basis_stamp[2], self.budget, self.budget.phase()).digest()
                 _stable(self.basis_fd, self.basis_stamp)
             self._load()
+            if (expected_manifest is not None and self.manifest is not None
+                    and self.manifest != expected_manifest):
+                raise ValueError("checkpoint differs from authorized file manifest")
         except BaseException:
-            self._stack.close()
             self._closed = True
+            files._discard(self._stack.close)
             raise
 
     @property
@@ -535,8 +555,8 @@ class Store(crypto._Owned):
     def close(self):
         self._check_owner()
         if not self._closed:
-            self._stack.close()
             self._closed = True
+            self._stack.close()
 
     def _check_live(self):
         self._check_owner()
@@ -592,7 +612,7 @@ class Store(crypto._Owned):
             raw = _read_at(fd, 0, 768, self.budget, self.budget.phase())
             cp = _Checkpoint.decode(raw)
         finally:
-            os.close(fd)
+            files._discard(os.close, fd)
         if (cp.sender_pin != self.sender_pin or cp.receiver_pin != self.receiver_pin
                 or cp.service != self.service or (cp.parent_dev, cp.parent_ino) != self.parent_identity
                 or cp.leaf != self.leaf or cp.manifest.size > self.maximum):
@@ -636,7 +656,7 @@ class Store(crypto._Owned):
             fd = None
         finally:
             if fd is not None:
-                os.close(fd)
+                files._discard(os.close, fd)
 
     def _basis_matches(self, manifest):
         if bool(manifest.flags) != (self.basis_fd is not None):
@@ -729,6 +749,8 @@ class Store(crypto._Owned):
         end = self.budget.phase()
         self.budget.check(end)
         noop = lambda: None
+        if self.expected_manifest is not None and m != self.expected_manifest:
+            return self._planned(Response(m, REJECTED), noop)
         if m.size > self.maximum or not self._basis_matches(m):
             return self._planned(Response(m, REJECTED), noop)
         if self._cp is not None and m != self._cp.manifest:
@@ -861,13 +883,23 @@ class Store(crypto._Owned):
 Store.plan = Store.prepare
 
 
+def _report_progress(callback, offset):
+    # Progress is diagnostic. In particular, a reporting failure must never
+    # undo a durable commit or change an authenticated COMMITTED receipt.
+    if callback is not None:
+        try:
+            callback(offset)
+        except Exception:
+            pass
+
+
 def send_file_on(sock, addr, identity, peer, source, timeout=600, *, basis=None,
-                 operation_id=None, literal_only=False, transfer_timeout=None):
+                 operation_id=None, literal_only=False, transfer_timeout=None, progress=None):
     """Send or reconcile a whole file using fresh authenticated segment sessions."""
     if not isinstance(source, PreparedSource):
         with prepare_source(source, identity, peer, timeout, basis=basis, operation_id=operation_id,
                             literal_only=literal_only, transfer_timeout=transfer_timeout) as prepared:
-            return send_file_on(sock, addr, identity, peer, prepared)
+            return send_file_on(sock, addr, identity, peer, prepared, progress=progress)
     source._check_live()
     if (basis is not None or operation_id is not None or literal_only or transfer_timeout is not None):
         raise ValueError("prepared source options cannot be replaced")
@@ -877,12 +909,12 @@ def send_file_on(sock, addr, identity, peer, source, timeout=600, *, basis=None,
     if not source._operation_lock.acquire(blocking=False):
         raise RuntimeError("prepared source is already in use")
     try:
-        return _send_prepared(sock, addr, identity, peer, source)
+        return _send_prepared(sock, addr, identity, peer, source, progress)
     finally:
         source._operation_lock.release()
 
 
-def _send_prepared(sock, addr, identity, peer, source):
+def _send_prepared(sock, addr, identity, peer, source, progress_callback=None):
     m = source.manifest
     confirmed = 0
     observed_receiving = False
@@ -938,6 +970,7 @@ def _send_prepared(sock, addr, identity, peer, source):
                         resumed = response.offset
                     observed_receiving = True
                     confirmed = response.offset
+                    _report_progress(progress_callback, confirmed)
                     if response.state == COMMITTED:
                         return FileReceipt(m.operation_id, m.digest, m.size, resumed, encoded_size)
                     progress = (RECEIVING, confirmed)
@@ -959,7 +992,7 @@ def _send_prepared(sock, addr, identity, peer, source):
         raise FileTransferError(m.operation_id, confirmed, outcome, exc) from exc
 
 
-def receive_file_on(sock, identity, peer, store, timeout=600, *, transfer_timeout=None, credit=2048):
+def receive_file_on(sock, identity, peer, store, timeout=600, *, transfer_timeout=None, credit=2048, progress=None):
     """Serve one durable file operation, including bounded final reconciliation."""
     if not isinstance(store, Store):
         raise TypeError("receive_file_on requires an open Store")
@@ -994,6 +1027,7 @@ def receive_file_on(sock, identity, peer, store, timeout=600, *, transfer_timeou
                             application_failure = True
                             raise
                         affirmed = response.state == COMMITTED and response.manifest == store.manifest
+                        _report_progress(progress, store.offset)
                     return transport.PreparedReply(prepared.response, apply)
 
                 admission = final_end if final_end is not None else store.budget.phase()

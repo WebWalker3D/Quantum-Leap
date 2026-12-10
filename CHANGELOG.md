@@ -1,5 +1,26 @@
 # Quantum Leap changes
 
+## 6.1.0 / connected-host tools — 10 December 2026
+
+- Add QLCP, QLStatus, QLConnect and QLDisconnect, with lowercase aliases and the
+  `ql` umbrella command in the Python distribution.
+- Add QLKeygen, QLTrust, QLServe, QLPing and QLDoctor for identity, explicit trust,
+  serving, authenticated liveness and local diagnostics.
+- Hold real QLS6 connections in private per-host agents, expose incoming and
+  outgoing status, and keep file preparation independent of heartbeat processing.
+- Authorize exact QLF5 file manifests over the persistent control channel and
+  support resumable push/pull, bounded bulk workers and fixed or ephemeral UDP
+  data ports. Preserve no-replace publication and explicit uncertain outcomes.
+- Add descriptor-relative export traversal, private versioned host configuration,
+  manifest-bound file stores and cooperative file-job cancellation.
+- Draft QLHttp for 6.1.1 without implementing it. Document future ecosystem tools
+  and the reason for each proposal.
+- Adopt the requested 6.1.x package numbering from 0.6.0 while preserving QLP5,
+  QLS6, QLO5 and QLF5 compatibility. Rust protocol functionality remains unchanged.
+
+See [the tools guide](docs/TOOLS_6_1.md), [release notes](docs/releases/v6.1.0.md),
+[QLHttp draft](docs/QLHTTP_DRAFT.md), and [ecosystem roadmap](docs/ECOSYSTEM_ROADMAP.md).
+
 ## 0.6.0 / QLS6 + QSH6 over QLP5 — 10 December 2026
 
 - Add one-handshake persistent communication in independent Rust and Python implementations.
