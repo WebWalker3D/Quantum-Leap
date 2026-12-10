@@ -23,7 +23,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "quantum-leap-transport"
 version = "6.2.1"
-description = "Quantum Leap pinned-host tools, persistent sessions and resumable post-quantum file copying"
+description = "Quantum Leap pinned-host tools, post-quantum sessions and verified progressive artifact delivery"
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.11"

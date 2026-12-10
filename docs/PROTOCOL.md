@@ -1,8 +1,31 @@
 # Quantum Leap protocol specifications
 
-The current implementation is [QLP5, wire version 5](PROTOCOL_V5.md), software
-0.5.1. It includes a dedicated durable large-file profile. Both endpoints must
-select the same carrier and profile; there is no automatic downgrade.
+The current software release is **6.2.1**. Software versions and protocol-layer
+identifiers are independent: SRP/4 file delivery uses QLF7 over QLS6 sessions,
+whose authenticated establishment and record envelope remain QLP5/suite 1.
+The package's earlier 0.6.0-to-6.1.0 numbering change did not rename the wire
+protocols. See [the changelog](../CHANGELOG.md) for release history.
+
+| Contract | Responsibility and status |
+|---|---|
+| [QLP5/version 5/suite 1](PROTOCOL_V5.md) | Implemented mutual authentication, envelope and base records; also specifies retained QLO5/QLF5 compatibility services |
+| [QLS6](SESSION_V6.md) | Implemented persistent sessions, separate data/feedback protection lanes and explicit session limits |
+| [QSH6](SHARD_V6.md) | Implemented content representation; used by QLF6 and explicitly selected communication modes |
+| [QLF7 / SRP/4](FILE_V7.md) | Preferred QLCP profile: receiver-selected verified blocks, sparse recovery, partial reads and final whole-file sealing |
+| [QLF6 / SRP/3](FILE_V6.md) | Preserved verified-window file-transfer profile |
+| [QLH1](QLHTTP_DRAFT.md) | Separate HTTP-like application draft; not an HTTP runtime in Quantum Leap 6.2.1 |
+| [Hybrid suite proposal](HYBRID_HANDSHAKE_DRAFT.md) | Proposed X25519 + ML-KEM-768 handshake; not implemented or negotiated by current code |
+
+Both endpoints must select the same carrier. Current code fixes the handshake
+to suite 1 and rejects every other suite; the proposed hybrid suite is not
+selectable. QLCP selects a supported file profile inside an authenticated connection; that
+application capability selection cannot downgrade authentication or change the
+carrier. The low-level file commands retain QLF5 defaults for compatibility;
+select `--protocol 7` explicitly for SRP/4, as in the [current quickstart](../README.md).
+
+Current assurance and provider boundaries are documented in
+[SECURITY.md](../SECURITY.md) and the
+[cryptographic dependency review](CRYPTO_DEPENDENCY_REVIEW.md).
 
 Historical contracts remain: [QLP4](PROTOCOL_V4.md), [QLP3](PROTOCOL_V3.md),
 [QLP2](PROTOCOL_V2.md), and [QLP1](archive/PROTOCOL_V1.md).
