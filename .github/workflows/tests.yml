@@ -245,6 +245,10 @@ jobs:
           python tools/check_distribution.py --artifacts "$RUNNER_TEMP/quantum-leap-release"
       - name: Assemble licenses, source provenance and checksums
         run: |
+          rustc_bin="$(rustup which rustc)"
+          test -x "$rustc_bin"
+          export PATH="$(dirname "$rustc_bin"):$PATH"
+          rustc --version
           python tools/package_release.py --binary target/release/quantum-leap --artifacts "$RUNNER_TEMP/quantum-leap-release" --platform linux-x86_64-gnu
       - name: Publish the checked release assets
         env:
