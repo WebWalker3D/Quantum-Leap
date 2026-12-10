@@ -183,6 +183,27 @@ class FileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             self.store()
 
+    def test_stage_mutation_during_reopen_hash_is_rejected(self):
+        src, store = self.prepared(), self.store()
+        self.begin(src, store)
+        self.apply(store, src.segment(0))
+        stage = self.state / os.fsdecode(store._cp.stage_name)
+        store.close()
+        original_hash = f._hash_at
+
+        def change_after_hash(fd, length, *args, **kwargs):
+            result = original_hash(fd, length, *args, **kwargs)
+            if length == src.manifest.size:
+                with stage.open("r+b") as handle:
+                    handle.write(b"x")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            return result
+
+        with patch.object(f, "_hash_at", side_effect=change_after_hash):
+            with self.assertRaisesRegex(OSError, "changed"):
+                self.store()
+
     def test_same_size_source_mutation_rejected(self):
         src = self.prepared()
         self.source.write_bytes(b"x" * src.manifest.size)
@@ -285,9 +306,11 @@ class FileTests(unittest.TestCase):
         os.link(stage, self.output)
         store.close()
         reopened = self.store()
-        self.apply(reopened, f.Request(src.manifest, f.STATUS))
-        self.apply(reopened, f.Request(src.manifest, f.COMMIT, src.manifest.size))
+        response = self.apply(reopened, f.Request(src.manifest, f.STATUS))
+        self.assertEqual(response.state, f.COMMITTED)
         self.assertTrue(reopened.committed)
+        checkpoint = f._Checkpoint.decode((self.state / "checkpoint").read_bytes())
+        self.assertEqual(checkpoint.phase, f.COMMITTED)
 
     def test_noncopyable_source_and_store(self):
         for owned in (self.prepared(), self.store()):

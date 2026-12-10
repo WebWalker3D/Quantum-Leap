@@ -849,6 +849,8 @@ pub struct Store {
     basis_digest: [u8; 32],
     checkpoint: Option<Checkpoint>,
     stage: Option<File>,
+    // The rolling prefix hash is valid only while this durable stamp holds.
+    stage_stamp: Option<Stamp>,
     maximum: u64,
     budget: Budget,
     requires_status: bool,
@@ -979,6 +981,7 @@ impl Store {
             resumed_from: checkpoint.as_ref().map_or(0, |c| c.offset),
             checkpoint,
             stage: None,
+            stage_stamp: None,
             maximum: options.max_file_size,
             budget,
             tainted: false,
@@ -1001,7 +1004,10 @@ impl Store {
                 ));
             }
             match store.open_stage(&cp, cp.phase == 0) {
-                Ok(file) => store.stage = Some(file),
+                Ok(file) => {
+                    store.stage_stamp = Some(Stamp::of(&file)?);
+                    store.stage = Some(file);
+                }
                 Err(e) if cp.phase == 0 && e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }
@@ -1104,6 +1110,7 @@ impl Store {
         Ok(h)
     }
     fn check_stage_name(&self, cp: &Checkpoint) -> io::Result<()> {
+        self.check_stage_stamp()?;
         let f = self
             .stage
             .as_ref()
@@ -1117,6 +1124,12 @@ impl Store {
             || st.ino != cp.stage_ino
         {
             return Err(invalid("named staging inode changed"));
+        }
+        Ok(())
+    }
+    fn check_stage_stamp(&self) -> io::Result<()> {
+        if self.stage.as_ref().map(Stamp::of).transpose()? != self.stage_stamp {
+            return Err(invalid("staging file changed between file requests"));
         }
         Ok(())
     }
@@ -1205,6 +1218,7 @@ impl Store {
         if let Some(b) = &self.basis {
             b.check()?;
         }
+        self.check_stage_stamp()?;
         if let Some(cp) = self.checkpoint.clone() {
             if cp.manifest != req.manifest {
                 return Ok((Response::simple(&req.manifest, CONFLICT), Plan::None));
@@ -1387,8 +1401,10 @@ impl Store {
                 cp.stage_ino = meta.ino();
                 cp.phase = RECEIVING;
                 file.sync_all()?;
+                let stamp = Stamp::of(&file)?;
                 self.write_checkpoint(&cp, end)?;
                 self.stage = Some(file);
+                self.stage_stamp = Some(stamp);
                 self.checkpoint = Some(cp);
                 self.requires_status = false;
                 Ok(())
@@ -1406,6 +1422,7 @@ impl Store {
                                 | OFlags::CLOEXEC,
                             Mode::RUSR | Mode::WUSR,
                         )?));
+                        self.stage_stamp = Some(Stamp::of(self.stage.as_ref().unwrap())?);
                     }
                     let meta = self.stage.as_ref().unwrap().metadata()?;
                     if !meta.is_file() || !private(&meta) || meta.len() != 0 || meta.nlink() != 1 {
@@ -1423,8 +1440,10 @@ impl Store {
                     self.check_destination(&cp, true)?;
                     rfs::fsync(&self.parent)?;
                 }
+                let stamp = Stamp::of(self.stage.as_ref().unwrap())?;
                 self.write_checkpoint(&cp, end)?;
                 self.checkpoint = Some(cp);
+                self.stage_stamp = Some(stamp);
                 self.requires_status = false;
                 Ok(())
             }
@@ -1438,8 +1457,10 @@ impl Store {
                     file.write_all(part)?;
                 }
                 file.sync_all()?;
+                let stamp = Stamp::of(file)?;
                 self.write_checkpoint(&cp, end)?;
                 self.checkpoint = Some(cp);
+                self.stage_stamp = Some(stamp);
                 self.prefix_hash = next_hash;
                 self.encoded_size = encoded_size;
                 Ok(())
@@ -1456,8 +1477,10 @@ impl Store {
                     )?;
                 }
                 rfs::fsync(&self.parent)?;
+                let stamp = Stamp::of(self.stage.as_ref().unwrap())?;
                 self.write_checkpoint(&cp, end)?;
                 self.checkpoint = Some(cp);
+                self.stage_stamp = Some(stamp);
                 self.requires_status = false;
                 Ok(())
             }
@@ -1865,6 +1888,32 @@ mod tests {
         }
         assert!(!output.exists());
         assert!(store.tainted);
+    }
+    #[test]
+    fn changed_durable_prefix_is_rejected_before_acknowledging_more_data() {
+        let d = Temp::new();
+        let (me, peer) = keys();
+        let output = d.0.join("model");
+        let state = d.0.join("state");
+        let data = vec![b'a'; SEGMENT_SIZE + 1];
+        let m = manifest(&data);
+        let mut store = Store::open(&output, &state, &me, &peer, options()).unwrap();
+        apply(&mut store, &m, BEGIN, 0, &[]);
+        apply(&mut store, &m, DATA, 0, &data[..SEGMENT_SIZE]);
+        let checkpoint_before = fs::read(state.join("checkpoint")).unwrap();
+        let stage = state.join(&store.checkpoint.as_ref().unwrap().stage);
+        let mut changed = fs::OpenOptions::new().write(true).open(&stage).unwrap();
+        changed.write_all(b"x").unwrap();
+        changed.sync_all().unwrap();
+        let payload = object::encode(&data[SEGMENT_SIZE..], None, m.operation_id, false).unwrap();
+        let raw = Request::encode(&m, DATA, SEGMENT_SIZE as u64, &payload, 1);
+        assert!(store.prepare(&raw).is_err());
+        assert_eq!(
+            fs::read(state.join("checkpoint")).unwrap(),
+            checkpoint_before
+        );
+        assert_eq!(fs::metadata(stage).unwrap().len(), SEGMENT_SIZE as u64);
+        assert!(!output.exists());
     }
     #[test]
     fn state_lock_private_policy_and_alias_paths_fail_before_transfer() {

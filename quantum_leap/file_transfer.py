@@ -574,10 +574,10 @@ class Store(crypto._Owned):
                 files._discard(os.close, fd)
             files._discard(os.unlink, temp, dir_fd=self.state)
 
-    def _adopt_stage(self, fd):
+    def _adopt_stage(self, fd, *, stamp=None):
         self._stage_fd = fd
         self._stack.callback(os.close, fd)
-        self._stage_stamp = _stamp(os.fstat(fd))
+        self._stage_stamp = _stamp(os.fstat(fd)) if stamp is None else stamp
 
     def _load(self):
         try:
@@ -621,6 +621,9 @@ class Store(crypto._Owned):
             if info.st_size > cp.manifest.size:
                 raise ValueError("stage exceeds declared file size")
             prefix = _hash_at(fd, cp.offset, self.budget, self.budget.phase())
+            # Retain the stamp from before hashing, including after adoption.
+            # A changed inode must not inherit the old verified prefix hash.
+            _stable(fd, _stamp(info))
             if prefix.digest() != cp.prefix_digest:
                 raise ValueError("durable prefix digest mismatch")
             destination = self._destination()
@@ -629,7 +632,7 @@ class Store(crypto._Owned):
             if cp.phase == COMMITTED and (destination is None or info.st_size != cp.manifest.size):
                 raise ValueError("committed output is missing or changed")
             self._prefix = prefix
-            self._adopt_stage(fd)
+            self._adopt_stage(fd, stamp=_stamp(info))
             fd = None
         finally:
             if fd is not None:
@@ -774,6 +777,20 @@ class Store(crypto._Owned):
                 if actual != cp.prefix_digest:
                     raise ValueError("durable prefix changed before STATUS")
                 self._validate_stage()
+                destination = self._destination()
+                if destination is not None:
+                    if (destination.st_dev, destination.st_ino) != self._stage_stamp[:2]:
+                        raise FileExistsError("output names a different inode")
+                    if cp.offset != m.size or actual != m.digest:
+                        raise ValueError("incomplete checkpoint cannot reconcile published file")
+
+                    # Finish a link-before-journal crash in this STATUS
+                    # transaction, just as the Rust receiver does.
+                    def recover_published():
+                        self.budget.check(end)
+                        self._finish_publish()
+                        self._requires_status = False
+                    return self._planned(Response(m, COMMITTED, m.size, m.digest), recover_published)
 
             def recover():
                 self.budget.check(end)

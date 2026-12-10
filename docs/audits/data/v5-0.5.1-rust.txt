@@ -1,0 +1,114 @@
+   Compiling quantum-leap v0.5.1 (/workspace/scratch/5c60cda70b33/Quantum-Leap)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.38s
+     Running unittests src/lib.rs (/workspace/scratch/5c60cda70b33/release-target/debug/build/quantum-leap/6d61292d67d3f1e1/out/quantum_leap-6d61292d67d3f1e1)
+
+running 101 tests
+test admission::tests::short_response_timeout_drops_only_the_opportunity ... ok
+test admission::tests::atomic_work_buckets_global_per_ip_lru_and_expiry ... ok
+test carrier::tests::canonical_ipv6_cookie ... ok
+test carrier::tests::raw_fragmentation_policy ... ignored, requires CAP_NET_RAW
+test carrier::tests::unusable_udp_source_and_os_write_timeout ... ok
+test carrier::tests::ipv6_endpoint_and_payload_validation ... ok
+test carrier::tests::already_read_datagrams_survive_soft_wakes_but_not_hard_expiry ... ok
+test carrier::tests::udp_fragmentation_policy ... ok
+test crypto::tests::lifetime_forgery_limit_does_not_charge_replay_or_commit_speculation ... ok
+test crypto::tests::provider_failure_consumes_nonce_and_closes_sending ... ok
+test crypto::tests::previous_material_survives_forged_successor_until_window_passes_epoch ... ok
+test admission::tests::late_auth_collection_stops_before_checking_the_tag_at_parent_expiry ... ok
+test crypto::tests::public_fixture_checks_ciphertext_signatures_finished_and_three_epochs ... ok
+test crypto::tests::fourth_invalid_auth_is_terminal_and_wrong_client_signature_fails ... ok
+test admission::tests::concurrent_contexts_keep_owners_and_enforce_capacity_deadlines_and_auth_budget ... ok
+test file_transfer::tests::begin_rechecks_destination_before_any_checkpoint_or_stage_write ... ok
+test crypto::tests::one_use_auth_requires_server_signature_finished_and_confirmation ... ok
+test file_transfer::tests::checkpoint_corruption_and_reserved_fields_are_rejected ... ok
+test admission::tests::throttled_verification_keeps_exact_auth_and_activates_once ... ok
+test file_transfer::tests::committed_receipt_survives_fatal_transport_failure_only_after_affirmation ... ok
+test file_transfer::tests::committed_file_is_rehashed_for_status ... ok
+test crypto::tests::record_fuzz_seed_reaches_both_unseen_replay_window_edges ... ok
+test file_transfer::tests::independent_vectors_cover_64_bit_extents_and_portable_checkpoints ... ok
+test file_transfer::tests::durable_callback_rechecks_stage_and_does_not_publish_bad_content ... ok
+test file_transfer::tests::empty_file_begin_commit_and_reopen ... ok
+test file_transfer::tests::equal_bytes_other_inode_are_not_overwritten_or_reconciled ... ok
+test file_transfer::tests::longer_basis_short_final_segment_matches_bounded_object ... ok
+test file_transfer::tests::request_rejects_extent_overflow_inflation_and_noncanonical_controls ... ok
+test file_transfer::tests::responses_bind_manifest_state_extent_and_digest ... ok
+test file_transfer::tests::preparing_checkpoint_recovers_missing_stage ... ok
+test file_transfer::tests::prepared_source_ids_are_stable_role_bound_and_detect_mutation ... ok
+test file_transfer::tests::state_lock_private_policy_and_alias_paths_fail_before_transfer ... ok
+test file_transfer::tests::quota_and_wrong_manifest_are_bounded_rejections ... ok
+test files::posix::tests::cleanup_failure_after_commit_keeps_success ... ok
+test files::posix::tests::errors_before_link_preserve_any_other_publication ... ok
+test files::posix::tests::mode_and_visibility_before_commit ... ok
+test files::posix::tests::fifo_is_rejected_without_a_writer ... ok
+test files::posix::tests::owned_by_effective_uid_or_root ... ok
+test files::posix::tests::parent_sync_error_preserves_visible_publication ... ok
+test files::posix::tests::preserves_collisions_and_dangling_links ... ok
+test files::posix::tests::public_pin_integrity_and_raw_output_spelling ... ok
+test files::posix::tests::regular_reads_check_type_permissions_and_bounds ... ok
+test file_transfer::tests::status_reconciles_link_before_committed_checkpoint ... ok
+test files::posix::tests::trusted_parent_and_anchored_stage_cleanup ... ok
+test message::tests::file_request_limit_precedes_allocation ... ok
+test message::tests::inconsistent_data_never_advances_delivery ... ok
+test files::posix::tests::only_one_concurrent_writer_commits ... ok
+test object::tests::basis_flag_complete_hash_and_extent ... ok
+test object::tests::canonical_golden_and_literal_escape ... ok
+test object::tests::canonical_priority_and_earliest_repeat ... ok
+test object::tests::empty_and_short_final_lengths ... ok
+test crypto::tests::retired_context_cannot_activate_a_previously_checked_auth_proof ... ok
+test crypto::tests::service_binding_rejects_wrong_context_and_invalid_labels ... ok
+test object::tests::repeat_must_be_earlier_and_same_length ... ok
+test admission::tests::pre_data_tag_limit_retires_only_affected_candidate_and_idle_cache_wakes ... ok
+test file_transfer::tests::changed_durable_prefix_is_rejected_before_acknowledging_more_data ... ok
+test object::tests::strict_framing_and_digest_failures ... ok
+test file_transfer::tests::two_segments_resume_status_truncates_only_after_commit ... ok
+test object::tests::loopback_returns_logical_digest_after_verified_delivery ... ok
+test transport::tests::bundle_members_authenticate_independently_and_controls_require_standalone ... ok
+test transport::tests::canonical_credit_and_stale_ack_union_are_validated_before_mutation ... ok
+test transport::tests::acceptance_after_verified_receipt_and_close_read_error ... ok
+test transport::tests::cookie_bound_to_source_and_expiry ... ok
+test transport::tests::carrier_failure_before_first_data_syscall_is_unconfirmed ... ok
+test transport::tests::deadline_bounds_silent_peer_and_rejects_nonfinite_timeouts ... ok
+test transport::tests::cached_flight_partial_writes_continue_at_failed_fragment_and_charge ... ok
+test admission::tests::auth_collection_hands_off_to_pending_deadline_for_immediate_and_deferred_proofs ... ok
+test transport::tests::exhausted_proof_budget_survives_confirmation_timeout ... ok
+test message::tests::first_chunk_and_position_span_bound_reordering_at_maximum_size ... ok
+test transport::tests::bundle_emsgsize_and_black_hole_recover_with_identical_single_records ... ok
+test transport::tests::file_requests_keep_admission_and_commit_once_each ... ok
+test transport::tests::fresh_and_cached_handshake_fragments_are_spaced ... ok
+test transport::tests::final_hole_linger_accepts_recent_exact_data_and_ignores_altered_duplicate ... ok
+test transport::tests::different_service_times_out_before_data_with_reconcilable_diagnostics ... ok
+test object::tests::maximum_zero_expansion_and_independent_caps ... ok
+test transport::tests::message_endpoints_reject_reserved_service_and_invalid_credit_before_io ... ok
+test transport::tests::oldest_hole_timeout_expires_charges_releases_one_repair_and_caps_attempts ... ok
+test transport::tests::physical_evidence_charge_pacing_and_one_fast_repair ... ok
+test transport::tests::live_udp_delivery_and_empty_message ... ok
+test transport::tests::proof_limit_includes_valid_dispatches_and_deduplicates_rejections ... ok
+test transport::tests::receipt_preparation_failure_prevents_delivery ... ok
+test transport::tests::file_reply_validation_precedes_durable_callback ... ok
+test transport::tests::reordered_hole_before_guard_does_not_reduce_congestion_window ... ok
+test transport::tests::rescue_ack_grows_charged_bytes_while_expired_and_duplicate_acks_cannot ... ok
+test object::tests::maximum_fresh_raw_object_fits_pack_budget ... ok
+test transport::tests::sender_rejects_authentic_premature_receipt_with_correct_sequence ... ok
+test transport::tests::server_collector_expires_between_retries_without_pinning_a_stale_piece ... ok
+test transport::tests::uncharged_ack_before_rescue_dispatch_transfers_single_send_gate ... ok
+test transport::tests::wildcard_receiver_and_self_pin_rejected_before_io ... ok
+test wire::tests::bounded_malformed_parser_corpus ... ok
+test wire::tests::canonical_fragments_reordered_and_conflicts_preserve_state ... ok
+test wire::tests::exact_bundle_framing_precedes_member_processing ... ok
+test wire::tests::valid_ipv4_options_then_invalid_lengths_and_flags ... ok
+test transport::tests::delayed_route_errors_on_selected_ack_and_read_preserve_transfer ... ok
+test transport::tests::invalid_authenticated_bundle_cannot_retire_material_for_outstanding_cell ... ok
+test transport::tests::acceptance_after_receipt_send_error ... ok
+test transport::tests::initial_receipt_route_error_recovers_with_exact_cached_receipt ... ok
+test transport::tests::failed_callback_propagates_without_a_receipt ... ok
+test transport::tests::receiver_acceptance_survives_receipt_send_deadline ... ok
+test transport::tests::retries_reuse_ciphertext_and_deliver_once ... ok
+test transport::tests::pre_data_timeout_restarts_but_ambiguous_first_data_send_is_terminal ... ok
+
+test result: ok. 100 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 3.57s
+
+     Running unittests src/main.rs (/workspace/scratch/5c60cda70b33/release-target/debug/build/quantum-leap/b859d7ed48d57afc/out/quantum_leap-b859d7ed48d57afc)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

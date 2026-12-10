@@ -1,0 +1,211 @@
+{
+  "schema_version": 1,
+  "scope": "local correctness and resource observations; no WAN speed claim",
+  "provenance": {
+    "source_commit": "1d23672742836f844f421f0ec08f9cd2777d774b",
+    "source_tree": "2d1f9b184b919ccfa37e4e9b882e14d5aae5d1a1",
+    "dirty_source": true,
+    "git_unavailable_reason": null,
+    "binary_sha256": "1f18578c2461a204ce453617181f36a345df9aa5c3cd439aebe0e3978ef7d3f9",
+    "source_files_sha256": {
+      "Cargo.lock": "04d0df0119997470027fba7ac90556070ea1c3a752948de2c073787d196afb3e",
+      "Cargo.toml": "754eb7da457cdff2fcbafcb54ffa15d3bd3fb20fb7d62503081146a979996842",
+      "pyproject.toml": "aa91a29fdf78fbac2d11e809efd4b7c91ff9c2a36c1c64136cbfaa2dddd4704c",
+      "quantum_leap/__init__.py": "c924e3b856b36ab4c8244c292bce9ec5d21aec088034a5703e5fe1d72991133b",
+      "quantum_leap/__main__.py": "b563bc026c80fbf4f88bae958a68377bd57bae7b4f197c5e374cc243e5c788c5",
+      "quantum_leap/carriers.py": "9503e57b1ba160938e2637635cdbcde7ee4ae7da72471da1e29782dc02880aad",
+      "quantum_leap/cli.py": "e68b27f4e80cfb928fb6d8e5828fe0c05f6e9ac4f35be2a37d340e74a7bd4f0b",
+      "quantum_leap/crypto.py": "d8db38cdf2080dfbc4fd37c32af5c8109599382c8d35112d2f7fbc6f719a549a",
+      "quantum_leap/file_transfer.py": "651382a0545ed9c951776c919efade259ba5a56f9f69571566e6fe25b2795dc0",
+      "quantum_leap/files.py": "174e03b3621a2dba49463ada1d46fa0b9817db6069117c60843b9606a9379038",
+      "quantum_leap/objects.py": "ac1b4b56be454ea968c6512fbac9c57500a7ca2e0ef25ef570e20b7a6b476e6e",
+      "quantum_leap/transport.py": "0f1e41bd60176a0e8d6a39dde9f562e9ec36f27d1605916791f797378d4a653d",
+      "quantum_leap/wire.py": "8276d8d8949668322eb43f89af68094c374c1cd6d2c895b07347f33080185fad",
+      "rust-toolchain.toml": "f7163a5a739e325f2717901d851f6008bfcedfbe14236fbbc0f03f9f573be11b",
+      "src/admission.rs": "65dd6350b2db7b999ce8718bbeb4116b1780653da0637acab934923b8132e737",
+      "src/carrier.rs": "0ab9b2af7021a91724a9f03c58969247240e63f10284b277ebfbfe49e2bc4f5a",
+      "src/crypto.rs": "1d934217c2aeecb13d573da328748b5c7c1b69a8e9c3d29ffd71bad2a9eb2cc0",
+      "src/file_transfer.rs": "f1e3dfcd763810c14a8fd873a738dd0b6334a1faceddf8e3c7568244442c365a",
+      "src/files.rs": "57b0de4bbc547374eb73b689907400120eb23cf932e3ec664858c277da0f6ecc",
+      "src/lib.rs": "00ed1bf729cf46726c92ba65a0570eaad72da3c79b745b614bc709c961112182",
+      "src/main.rs": "3a49085a2dc731a19ce053c30e60d7b18721b8c59c1bd4875f990df6d1cf21f7",
+      "src/message.rs": "48b7a3da3c653ad32ee21ebf545a1c7b643f777ecc31ad0b34f701d60f8e889a",
+      "src/object.rs": "657d5e48fb3837cfd6467276193f84af4ab75d63b539b5c2783bd4276c0da2a2",
+      "src/transport.rs": "c7a0143976e78a9109253c397314b49cbdee612bf0b31e78ca7c4aeb58427f3b",
+      "src/wire.rs": "ce4462aedaa4663ff66c6b08fd6b01b3338f4256d39d3f032158e1e0e69508e2"
+    },
+    "binary_build_source": "unverified; executable and current source hashed independently"
+  },
+  "trials": [
+    {
+      "direction": "python-to-rust",
+      "passed": true,
+      "mode": "mixed",
+      "size": 25165841,
+      "ipv6": false,
+      "ip_protocol": null,
+      "literal": false,
+      "basis": true,
+      "attempts": [
+        {
+          "interrupted": true,
+          "sender": {
+            "exit": null,
+            "monitor_exit": -9,
+            "elapsed_seconds": 1.392382930000167,
+            "stdout": "",
+            "stderr": "",
+            "termination_reason": "intentional restart witness",
+            "resource_measurement_unavailable": true,
+            "resource_measurement_reason": "intentional restart witness"
+          },
+          "receiver": {
+            "exit": null,
+            "monitor_exit": -9,
+            "elapsed_seconds": 1.4723563310003556,
+            "stdout": "Listening on 127.0.0.1:52084\n",
+            "stderr": "",
+            "termination_reason": "intentional restart witness",
+            "resource_measurement_unavailable": true,
+            "resource_measurement_reason": "intentional restart witness"
+          }
+        },
+        {
+          "interrupted": false,
+          "sender": {
+            "exit": 0,
+            "monitor_exit": 0,
+            "elapsed_seconds": 3.6383279169999696,
+            "stdout": "Received authenticated file receipt. Operation ID 6b5a2671e4eda467cc2f5d31201d9e1f. Logical bytes 25165841. Durable bytes 25165841. Resumed from 8388608. Encoded bytes 139914. SHA-256 b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d\n",
+            "stderr": "",
+            "termination_reason": null,
+            "user_cpu_seconds": 0.109376,
+            "system_cpu_seconds": 0.050699999999999995,
+            "peak_rss_kib": 19908,
+            "endpoint_elapsed_seconds": 3.572082207999756
+          },
+          "receiver": {
+            "exit": 0,
+            "monitor_exit": 0,
+            "elapsed_seconds": 3.8203922960001364,
+            "stdout": "Listening on 127.0.0.1:35191\nAccepted file. Operation ID 6b5a2671e4eda467cc2f5d31201d9e1f. Logical bytes 25165841. Durable bytes 25165841. Resumed from 8388608. Encoded bytes 139914. SHA-256 b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d\n",
+            "stderr": "",
+            "termination_reason": null,
+            "user_cpu_seconds": 0.26531299999999997,
+            "system_cpu_seconds": 0.11812099999999999,
+            "peak_rss_kib": 47440,
+            "endpoint_elapsed_seconds": 3.7566965750002055
+          }
+        }
+      ],
+      "errors": [],
+      "fixture": {
+        "size": 25165841,
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d",
+        "logical_bytes_by_recipe": {
+          "raw": 196625,
+          "zero": 24576000,
+          "repeat": 196608,
+          "basis": 196608
+        }
+      },
+      "interrupted_checkpoint": {
+        "phase": 1,
+        "offset": 8388608,
+        "operation_id": "6b5a2671e4eda467cc2f5d31201d9e1f",
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d"
+      },
+      "final_checkpoint": {
+        "phase": 2,
+        "offset": 25165841,
+        "operation_id": "6b5a2671e4eda467cc2f5d31201d9e1f",
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d"
+      }
+    },
+    {
+      "direction": "rust-to-python",
+      "passed": true,
+      "mode": "mixed",
+      "size": 25165841,
+      "ipv6": false,
+      "ip_protocol": null,
+      "literal": false,
+      "basis": true,
+      "attempts": [
+        {
+          "interrupted": true,
+          "sender": {
+            "exit": null,
+            "monitor_exit": -9,
+            "elapsed_seconds": 1.399247868999737,
+            "stdout": "",
+            "stderr": "",
+            "termination_reason": "intentional restart witness",
+            "resource_measurement_unavailable": true,
+            "resource_measurement_reason": "intentional restart witness"
+          },
+          "receiver": {
+            "exit": null,
+            "monitor_exit": -9,
+            "elapsed_seconds": 1.560397243999887,
+            "stdout": "Listening on 127.0.0.1:51816\n",
+            "stderr": "",
+            "termination_reason": "intentional restart witness",
+            "resource_measurement_unavailable": true,
+            "resource_measurement_reason": "intentional restart witness"
+          }
+        },
+        {
+          "interrupted": false,
+          "sender": {
+            "exit": 0,
+            "monitor_exit": 0,
+            "elapsed_seconds": 3.6765221299997393,
+            "stdout": "Received authenticated file receipt. Operation ID bc547f4f20cf6e9b790431f51cae918f. Logical bytes 25165841. Durable bytes 25165841. Resumed from 8388608. Encoded bytes 139914. SHA-256 b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d\n",
+            "stderr": "",
+            "termination_reason": null,
+            "user_cpu_seconds": 0.288491,
+            "system_cpu_seconds": 0.060837999999999996,
+            "peak_rss_kib": 55552,
+            "endpoint_elapsed_seconds": 3.6101353469998685
+          },
+          "receiver": {
+            "exit": 0,
+            "monitor_exit": 0,
+            "elapsed_seconds": 3.763497704999736,
+            "stdout": "Listening on 127.0.0.1:47861\nAccepted file. Operation ID bc547f4f20cf6e9b790431f51cae918f. Logical bytes 25165841. Durable bytes 25165841. Resumed from 8388608. Encoded bytes 139914. SHA-256 b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d\n",
+            "stderr": "",
+            "termination_reason": null,
+            "user_cpu_seconds": 0.122166,
+            "system_cpu_seconds": 0.06314399999999999,
+            "peak_rss_kib": 19852,
+            "endpoint_elapsed_seconds": 3.6825035130000288
+          }
+        }
+      ],
+      "errors": [],
+      "fixture": {
+        "size": 25165841,
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d",
+        "logical_bytes_by_recipe": {
+          "raw": 196625,
+          "zero": 24576000,
+          "repeat": 196608,
+          "basis": 196608
+        }
+      },
+      "interrupted_checkpoint": {
+        "phase": 1,
+        "offset": 8388608,
+        "operation_id": "bc547f4f20cf6e9b790431f51cae918f",
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d"
+      },
+      "final_checkpoint": {
+        "phase": 2,
+        "offset": 25165841,
+        "operation_id": "bc547f4f20cf6e9b790431f51cae918f",
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d"
+      }
+    }
+  ]
+}

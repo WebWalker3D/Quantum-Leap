@@ -19,6 +19,7 @@
 """Command-line interface for the experimental QLP5 file and object profiles."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import os
 import re
@@ -28,7 +29,7 @@ import sys
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey, MLDSA65PublicKey
 
-from . import carriers, crypto, file_transfer as ft, objects, transport as t
+from . import __version__, carriers, crypto, file_transfer as ft, objects, transport as t
 from .files import preflight_output, read_pin, read_regular, validate_output_path, write_new
 
 
@@ -191,26 +192,40 @@ def _transfer(args, key, peer, port):
     _report_success(f"{status}. SHA-256 {digest.hex()}")
 
 
+@contextmanager
+def _transfer_resource(resource):
+    # File acceptance has already passed its fsync barriers before a receipt.
+    # Closing descriptors can change neither that outcome nor an original error.
+    try:
+        yield resource.__enter__()
+    finally:
+        try:
+            resource.close()
+        except OSError:
+            pass
+
+
 def _large_transfer(args, key, peer, port):
     crypto.distinct_pins(key, peer)
     sending = args.command == "send-file"
     host = args.host if sending else args.bind
     family = carriers.family_for(host)
     if sending:
-        with ft.prepare_source(args.input, key, peer, timeout=args.timeout,
-                               basis=args.basis, operation_id=args.operation_id,
-                               literal_only=args.literal,
-                               transfer_timeout=args.transfer_timeout) as prepared:
-            with open_carrier(args.carrier, args.ip_protocol, family) as sock:
+        with _transfer_resource(ft.prepare_source(
+                args.input, key, peer, timeout=args.timeout, basis=args.basis,
+                operation_id=args.operation_id, literal_only=args.literal,
+                transfer_timeout=args.transfer_timeout)) as prepared:
+            with _transfer_resource(open_carrier(args.carrier, args.ip_protocol, family)) as sock:
                 if args.local_ip is not None:
                     sock.bind((args.local_ip, 0))
                 receipt = ft.send_file_on(sock, (host, port), key, peer, prepared)
         status = "Received authenticated file receipt"
     else:
-        with ft.Store(args.output, args.state_dir, key, peer, basis=args.basis,
-                      maximum=args.max_file_size, timeout=args.timeout,
-                      transfer_timeout=args.transfer_timeout) as store:
-            with open_carrier(args.carrier, args.ip_protocol, family) as sock:
+        with _transfer_resource(ft.Store(
+                args.output, args.state_dir, key, peer, basis=args.basis,
+                maximum=args.max_file_size, timeout=args.timeout,
+                transfer_timeout=args.transfer_timeout)) as store:
+            with _transfer_resource(open_carrier(args.carrier, args.ip_protocol, family)) as sock:
                 sock.bind((host, port))
                 display_host = f"[{host}]" if family == socket.AF_INET6 else host
                 version = "IPv6" if family == socket.AF_INET6 else "IPv4"
@@ -293,7 +308,7 @@ def validate_options(parser, args):
 
 def main(argv=None):
     parser = _ArgumentParser(prog="quantum-leap")
-    parser.add_argument("--version", action="version", version="%(prog)s 0.5.0")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     gen = commands.add_parser("keygen", help="create a private identity and public pin")
     gen.add_argument("--private", required=True)

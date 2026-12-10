@@ -17,3 +17,5 @@
 # Contributor: none designated in this notice.
 
 """Experimental Quantum Leap v0.5 message, object and resumable file transport."""
+
+__version__ = "0.5.1"

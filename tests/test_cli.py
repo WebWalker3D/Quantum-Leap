@@ -109,6 +109,79 @@ class CLIOutcomes(unittest.TestCase):
     def test_python_cli_arguments_and_publication(self):
         self.check_command([sys.executable, "-m", "quantum_leap"])
 
+    def check_large_file_cleanup(self, outcome):
+        from contextlib import ExitStack, redirect_stderr, redirect_stdout
+        from hashlib import sha256
+        from io import StringIO
+        import socket
+        from unittest.mock import patch
+        from quantum_leap import cli, file_transfer as ft
+
+        class CloseFault:
+            def __init__(self):
+                self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+            def __getattr__(self, name):
+                return getattr(self.socket, name)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.close()
+
+            def close(self):
+                self.socket.close()
+                raise OSError("injected socket cleanup failure")
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("local", "peer"):
+                cli.keygen(root / (name + ".seed"), root / (name + ".pub"))
+            source = root / "source"
+            source.write_bytes(b"file")
+            operation = bytes.fromhex("42" * 16)
+            receipt = ft.FileReceipt(operation, sha256(b"file").digest(), 4)
+            for verb in ("send-file", "receive-file"):
+                for cleanup in ("socket", "file"):
+                    with self.subTest(verb=verb, cleanup=cleanup, outcome=outcome), ExitStack() as stack:
+                        args = [verb, "--identity", str(root / "local.seed"), "--peer", str(root / "peer.pub"),
+                                "--port", "9" if verb == "send-file" else "0"]
+                        if verb == "send-file":
+                            args += ["--host", "127.0.0.1", "--input", str(source)]
+                            resource, action = ft.PreparedSource, "send_file_on"
+                        else:
+                            args += ["--output", str(root / "out"), "--state-dir", str(root / "state")]
+                            resource, action = ft.Store, "receive_file_on"
+                        if cleanup == "socket":
+                            stack.enter_context(patch.object(cli, "open_carrier", side_effect=lambda *_: CloseFault()))
+                        else:
+                            close = resource.close
+
+                            def fail_close(instance):
+                                close(instance)
+                                raise OSError("injected file cleanup failure")
+
+                            stack.enter_context(patch.object(resource, "close", fail_close))
+                        error = ft.FileTransferError(operation, 0, "unconfirmed", OSError("original transfer error"))
+                        stack.enter_context(patch.object(ft, action, return_value=receipt,
+                                                        side_effect=error if outcome == "unconfirmed" else None))
+                        stdout, stderr = StringIO(), StringIO()
+                        with redirect_stdout(stdout), redirect_stderr(stderr):
+                            code = cli.main(args)
+                        self.assertEqual(code, 3 if outcome == "unconfirmed" else 0, stderr.getvalue())
+                        if outcome == "unconfirmed":
+                            self.assertIn("original transfer error", stderr.getvalue())
+                            self.assertIn(operation.hex(), stderr.getvalue())
+                        else:
+                            self.assertIn("SHA-256 " + receipt.digest.hex(), stdout.getvalue())
+
+    def test_large_file_cleanup_preserves_verified_success(self):
+        self.check_large_file_cleanup("success")
+
+    def test_large_file_cleanup_preserves_original_uncertainty(self):
+        self.check_large_file_cleanup("unconfirmed")
+
     @unittest.skipUnless(RUST.is_file(), "cross-language CLI regression requires a built Rust binary")
     def test_rust_cli_arguments_and_publication(self):
         self.check_command([str(RUST.resolve())])

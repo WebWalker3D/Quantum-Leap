@@ -22,8 +22,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quantum-leap-transport"
-version = "0.5.0"
-description = "Experimental post-quantum encrypted message and object transport over IPv4/IPv6"
+version = "0.5.1"
+description = "Experimental post-quantum encrypted message, object and resumable file transport over IPv4/IPv6"
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.11"

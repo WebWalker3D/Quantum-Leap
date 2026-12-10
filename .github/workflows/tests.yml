@@ -148,6 +148,101 @@ jobs:
           test_bin=$(cargo +1.100.1 test --locked --lib --no-run --message-format=json | python -c 'import json,sys; print(next(x["executable"] for line in sys.stdin if (x:=json.loads(line)).get("profile",{}).get("test") and x.get("executable")))')
           sudo "$test_bin" carrier::tests::raw_fragmentation_policy --ignored --exact
 
+  release:
+    needs: [reference, rust]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      startsWith(github.event.head_commit.message, 'Release Quantum Leap v')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    concurrency:
+      group: quantum-leap-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Validate explicit release and matching versions
+        id: version
+        run: |
+          python - <<'PY'
+          import os, pathlib, re, subprocess, tomllib
+          root = pathlib.Path('.')
+          version = tomllib.loads((root / 'pyproject.toml').read_text())['project']['version']
+          cargo = tomllib.loads((root / 'Cargo.toml').read_text())['package']['version']
+          subject = subprocess.check_output(['git', 'show', '-s', '--format=%s', 'HEAD'], text=True).strip()
+          head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          if not re.fullmatch(r'0\.5\.[0-9]+', version) or cargo != version:
+              raise SystemExit('Release versions must agree and belong to V5')
+          if subject != f'Release Quantum Leap v{version}' or head != os.environ['GITHUB_SHA']:
+              raise SystemExit('Release must name this exact tested source commit and version')
+          if not (root / f'docs/releases/v{version}.md').is_file():
+              raise SystemExit('Release notes are missing')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f'tag=v{version}\n')
+          PY
+      - name: Build and smoke-test the optimized Linux executable
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --release --locked
+          ./target/release/quantum-leap --version
+          ./target/release/quantum-leap demo
+          ./target/release/quantum-leap demo --ipv6
+      - name: Build and verify distributable Python packages
+        run: |
+          python -m pip install . "cryptography==51.0.1" "setuptools==84.2.1" "wheel==0.48.0"
+          python tools/check_distribution.py --artifacts "$RUNNER_TEMP/quantum-leap-release"
+      - name: Assemble licenses, source provenance and checksums
+        run: |
+          python tools/package_release.py --binary target/release/quantum-leap --artifacts "$RUNNER_TEMP/quantum-leap-release" --platform linux-x86_64-gnu
+      - name: Publish the checked release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, subprocess
+          tag, sha = os.environ['RELEASE_TAG'], os.environ['GITHUB_SHA']
+          artifacts = pathlib.Path(os.environ['RUNNER_TEMP']) / 'quantum-leap-release'
+          manifest = json.loads((artifacts / 'release-manifest.json').read_text())
+          if manifest['source_commit'] != sha or manifest['source_dirty'] or f"v{manifest['version']}" != tag:
+              raise SystemExit('Release artifacts do not identify the clean tested source')
+          names = {a['name'] for a in manifest['artifacts']} | {'release-manifest.json', 'SHA256SUMS'}
+          if names != {p.name for p in artifacts.iterdir() if p.is_file()}:
+              raise SystemExit('Release directory contains missing or unexpected assets')
+          files = sorted(str(artifacts / name) for name in names)
+          notes = pathlib.Path(os.environ['RUNNER_TEMP']) / 'release-notes.md'
+          body = pathlib.Path(f'docs/releases/{tag}.md').read_text()
+          body += f"\n\nSource: `{sha}`. [Release checks](https://github.com/{os.environ['GH_REPO']}/actions/runs/{os.environ['GITHUB_RUN_ID']}).\n"
+          notes.write_text(body)
+          refs = json.loads(subprocess.check_output(
+              ['gh', 'api', f"repos/{os.environ['GH_REPO']}/git/matching-refs/tags/{tag}"], text=True))
+          for ref in refs:
+              if ref['ref'] == f'refs/tags/{tag}' and (ref['object']['type'] != 'commit' or ref['object']['sha'] != sha):
+                  raise SystemExit('Refusing to publish a tag that does not identify this tested commit')
+          existing = subprocess.run(['gh', 'release', 'view', tag, '--json', 'isDraft,targetCommitish'], capture_output=True, text=True)
+          if existing.returncode == 0:
+              release = json.loads(existing.stdout)
+              if not release['isDraft'] or release['targetCommitish'] != sha:
+                  raise SystemExit('Refusing to replace an existing published or differently targeted release')
+              subprocess.run(['gh', 'release', 'upload', tag, *files, '--clobber'], check=True)
+              subprocess.run(['gh', 'release', 'edit', tag, '--notes-file', str(notes)], check=True)
+          else:
+              subprocess.run(['gh', 'release', 'create', tag, *files, '--draft', '--target', sha,
+                              '--title', f'Quantum Leap {tag}', '--notes-file', str(notes)], check=True)
+          uploaded = json.loads(subprocess.check_output(
+              ['gh', 'release', 'view', tag, '--json', 'assets'], text=True))['assets']
+          if {a['name'] for a in uploaded} != {pathlib.Path(p).name for p in files}:
+              raise SystemExit('Draft contains missing or unexpected assets; refusing publication')
+          subprocess.run(['gh', 'release', 'edit', tag, '--draft=false', '--latest'], check=True)
+          PY
+
   fuzz:
     if: github.event_name == 'workflow_dispatch' && inputs.run_fuzz
     runs-on: ubuntu-latest

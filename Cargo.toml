@@ -18,11 +18,11 @@
 
 [package]
 name = "quantum-leap"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 publish = false
 license = "CPAL-1.0"
-description = "Experimental mutually authenticated post-quantum IPv4/IPv6 message and object transport"
+description = "Experimental post-quantum IPv4/IPv6 message, object and resumable file transport"
 
 [features]
 fuzzing = []

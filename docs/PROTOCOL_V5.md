@@ -1,6 +1,6 @@
 # Quantum Leap V5: protocol and durable file contract
 
-Status: experimental implementation contract, 9 December 2026. Software 0.5.0,
+Status: experimental implementation contract, 9 December 2026. Software 0.5.1,
 wire QLP5/version 5/suite 1. Upgrade both endpoints together. V5 has no version,
 carrier or cryptographic fallback. This document specifies the current profile;
 older specifications and their test records describe older releases. Actual

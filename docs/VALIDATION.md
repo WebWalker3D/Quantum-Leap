@@ -1,5 +1,9 @@
 # QLP5 validation record
 
+This is the **0.5.0 baseline record**. Current patch-release validation is in
+[the v0.5.1 report](audits/V5_0_5_1.md); do not count these historical runs as fresh
+checks of a later commit.
+
 Assessment date: **9 December 2026**. Wire **5**, software **0.5.0**.
 This record separates actual transfers, synthetic boundary cases, local skips and
 remaining assurance. V5 is experimental; this is not an external audit or an

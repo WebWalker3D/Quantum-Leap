@@ -1,5 +1,24 @@
 # Quantum Leap changes
 
+## 0.5.1 / QLP5 — 9 December 2026
+
+- Reject staged-file mutation in Rust before acknowledging more progress using
+  its running prefix hash.
+- Reject Python staging-file changes during resume hashing and retain the verified
+  metadata stamp after reopening.
+- Finish verified same-inode publication recovery through Python STATUS, matching
+  Rust's COMMITTED checkpoint behavior after an interrupted final journal write.
+- Preserve Python CLI success and original transfer uncertainty when descriptor
+  cleanup reports an error.
+- Add focused regressions for all four defects and retain the existing QLP5 wire
+  format, checkpoint layout and cryptographic algorithms.
+- Publish checked Linux and Python artifacts with source provenance, SHA-256
+  checksums and third-party notices after all required CI jobs pass.
+
+See [release notes](docs/releases/v0.5.1.md) and
+[release validation](docs/audits/V5_0_5_1.md). The 0.5.0 observations below remain
+historical; they are not substituted for release-commit verification.
+
 ## 0.5.0 / QLP5 — 9 December 2026
 
 - Added a dedicated large-file service with 64-bit sizes/offsets, bounded 8 MiB
