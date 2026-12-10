@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "quantum-leap"
-version = "6.2.2"
+version = "6.2.3"
 dependencies = [
  "aes",
  "aes-gcm",

@@ -1,10 +1,18 @@
-# Quantum Leap 6.2.2
+# Quantum Leap 6.2.3
 
 **Verified progressive artifact delivery, post-quantum connected-host tools and
 persistent application sessions. Experimental software.**
 
 Move large artifacts securely, resume verified data, and read the parts you need
 before the download finishes.
+
+**6.2.3 adds executable formal analysis and a separate internal construction
+review of the hybrid handshake.** The ProVerif matrix checks 13 scenarios and
+104 expected outcomes, including compromise cases and deliberately broken
+signature checks. Releases require a fresh complete run in CI. See the
+[analysis and assumptions](formal/README.md),
+[construction review](docs/audits/V6_2_3_HANDSHAKE_REVIEW.md) and
+[6.2.3 release notes](docs/releases/v6.2.3.md).
 
 **6.2.2 adds X25519 + ML-KEM-768 hybrid key establishment in Rust and Python.**
 New `qltrust add` entries select suite 2 by default. Existing trusted hosts keep
@@ -64,9 +72,9 @@ authenticated file-profile selection is described below.
 The software release number and the individual protocol names identify different
 layers. Their numbers do not advance together:
 
-| Name | Meaning and status in 6.2.2 |
+| Name | Meaning and status in 6.2.3 |
 |---|---|
-| **6.2.2** | Software release; activates hybrid suite 2 and retains SRP/4 delivery |
+| **6.2.3** | Software release; adds formal-analysis evidence and release gates for the hybrid suite introduced in 6.2.2 |
 | **QLP5** | Existing mutually authenticated handshake and record envelope; still used by current sessions |
 | **QLS6** | Persistent session service, including Direct messages and bidirectional Streams |
 | **QSH6** | In-memory Shard content representation, including bounded reuse and optional RLE1 |
@@ -99,6 +107,9 @@ Start with the [V6 application guide](docs/COMMUNICATION_V6.md),
 [Shard Rush integration](docs/SHARD_RUSH_INTEGRATION.md),
 [security model](SECURITY.md) and [6.2.1 validation](docs/audits/V6_2_1_VALIDATION.md).
 [6.2.2 validation](docs/audits/V6_2_2_VALIDATION.md) records the hybrid checks.
+[6.2.3 validation](docs/audits/V6_2_3_VALIDATION.md) records the formal-analysis gates
+and their scope. Symbolic proofs assume ideal primitives and do not prove the
+Rust/Python implementations or the actual HKDF combiner.
 [6.2.1 release notes](docs/releases/v6.2.1.md) describe the SRP/4 integration;
 [6.2.0 release notes](docs/releases/v6.2.0.md) describe the earlier SRP/3 adaptation;
 [6.1.0 release notes](docs/releases/v6.1.0.md) describe the tools foundation;

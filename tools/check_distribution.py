@@ -85,7 +85,10 @@ def main():
                          "tools/file_v6_interop.py", "tests/transfer_policy_vectors.tsv",
                          "docs/vectors/file6.txt", "docs/FILE_V7.md", "docs/vectors/file7.txt",
                          "tools/check_file7_vectors.py", "tools/file_v7_interop.py",
-                         "tools/check_hybrid_vectors.py", "docs/vectors/qlp5_suite2.txt"):
+                         "tools/check_hybrid_vectors.py", "docs/vectors/qlp5_suite2.txt",
+                         "formal/README.md", "formal/qlp5_suite2.pv.in", "formal/generate_models.py",
+                         "formal/check_models.py", "formal/test_checker.py", "formal/results/summary.json",
+                         "docs/audits/V6_2_3_HANDSHAKE_REVIEW.md"):
             if not (distribution / required).is_file():
                 raise RuntimeError(f"sdist omitted required verification artifact: {required}")
         build_wheel = "import setuptools.build_meta as b,sys; b.build_wheel(sys.argv[1])"
@@ -123,6 +126,10 @@ def main():
         run([sys.executable, "-O", str(distribution / "tools" / "check_hybrid_vectors.py")], cwd=outside, env=env)
         run([sys.executable, "-O", str(distribution / "tools" / "check_file_vectors.py")], cwd=outside, env=env)
         run([sys.executable, "-O", str(distribution / "tools" / "check_file7_vectors.py")], cwd=outside, env=env)
+        run([sys.executable, str(distribution / "formal" / "check_models.py"), "--verify-recorded"],
+            cwd=outside, env=env)
+        run([sys.executable, "-m", "unittest", "discover", "-s", str(distribution / "formal"),
+             "-p", "test_checker.py", "-v"], cwd=outside, env=env)
         run([sys.executable, "-m", "unittest", "discover", "-s", str(distribution / "tests"), "-v"],
             cwd=outside, env=env)
         run([str(installed / "bin" / "quantum-leap"), "demo"], cwd=outside, env=env, timeout=20)

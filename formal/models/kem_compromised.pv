@@ -1,0 +1,175 @@
+(* SPDX-License-Identifier: CPAL-1.0
+ * Quantum Leap. Original Developer: Blaine Bouvier, Copyright (c) 2026.
+ * See ../../LICENSE and ../../ATTRIBUTION.md.
+ *
+ * Symbolic model of QLP5 suite 2. This is not a byte parser or a computational
+ * proof of HKDF robustness. See formal/README.md for assumptions and omissions.
+ * Generated scenario: kem_compromised
+ *)
+
+set ignoreTypes = false.
+set traceDisplay = short.
+set verboseGoalReachable = false.
+set verboseEq = false.
+
+free net: channel.
+type signingkey.
+type verifykey.
+type kemsk.
+type kempublic.
+type coins.
+type scalar.
+type group.
+
+fun spk(signingkey): verifykey.
+fun pin(verifykey): bitstring.
+fun sign(bitstring, signingkey): bitstring.
+reduc forall m:bitstring, sk:signingkey; verify(sign(m,sk),spk(sk)) = m.
+
+fun kpk(kemsk): kempublic.
+fun kct(kempublic, coins): bitstring.
+fun kss(kempublic, coins): bitstring.
+reduc forall sk:kemsk, r:coins; decap(kct(kpk(sk),r),sk) = kss(kpk(sk),r).
+
+fun share(scalar): group.
+fun dh(scalar, group): bitstring.
+equation forall a:scalar, b:scalar; dh(a,share(b)) = dh(b,share(a)).
+
+(* Public compromise destructors, present only in selected generated scenarios. *)
+reduc forall pk:kempublic, r:coins; breakkem(kct(pk,r)) = kss(pk,r).
+
+fun hash(bitstring): bitstring.
+fun kdf(bitstring, bitstring, bitstring): bitstring.
+fun mac(bitstring, bitstring): bitstring.
+fun aead(bitstring, bitstring, bitstring, bitstring): bitstring.
+reduc forall m:bitstring, k:bitstring, n:bitstring, aad:bitstring;
+    decrypt(aead(m,k,n,aad),k,n,aad) = m.
+
+free suite1, suite2, initType, serverType, authType, recordType: bitstring.
+free serverSignature, clientSignature, sfDomain, cfDomain: bitstring.
+free serverFinished, clientFinished, clientAuthentication: bitstring.
+free clientTraffic, serverTraffic, aeadMaterial, established: bitstring.
+free epoch0, sequence0, authNonce, dataNonce, feedbackNonce: bitstring.
+free sessionLanes, context6, laneData, laneFeedback, applicationData: bitstring.
+free serviceA, serviceB, carrierUdp, carrierIp: bitstring.
+free legacyServerOracle, legacyClientOracle: bitstring.
+
+free client_payload, server_payload, data_payload, feedback_payload: bitstring [private].
+
+event ServerHello(bitstring).
+event ClientAuth(bitstring, bitstring, bitstring).
+event ServerAccepted(bitstring, bitstring, bitstring).
+event ClientAccepted(bitstring, bitstring, bitstring).
+event Completed().
+
+query attacker(client_payload).
+query attacker(server_payload).
+query attacker(data_payload).
+query attacker(feedback_payload).
+query ctx:bitstring, kc:bitstring, ks:bitstring;
+    inj-event(ServerAccepted(ctx,kc,ks)) ==> inj-event(ClientAuth(ctx,kc,ks)).
+query ctx:bitstring, kc:bitstring, ks:bitstring;
+    inj-event(ClientAccepted(ctx,kc,ks)) ==> inj-event(ServerAccepted(ctx,kc,ks)).
+query hello:bitstring, ctx:bitstring, kc:bitstring, ks:bitstring;
+    event(ClientAuth((hello,ctx),kc,ks)) ==> event(ServerHello(hello)).
+(* Expected FALSE: a completed execution must be reachable. This rules out
+ * accepting secrecy results from an accidentally dead handshake model. *)
+query event(Completed()).
+
+let Client(skC:signingkey, pkS:verifykey, service:bitstring, carrier:bitstring) =
+    new sid:bitstring;
+    new cookie:bitstring;
+    new nc:bitstring;
+    new kemC:kemsk;
+    new xC:scalar;
+    let pkC = spk(skC) in
+    let ci = (cookie,carrier,service,nc,kpk(kemC),share(xC)) in
+    out(net,(suite2,initType,sid,ci));
+    in(net,(=suite2,=serverType,=sid,ns:bitstring,ct:bitstring,xs:group,ssig:bitstring,sf:bitstring));
+    let core = (ns,ct,xs) in
+    let t0 = hash(((suite2,initType,sid),ci,(suite2,serverType,sid),core)) in
+    let (=suite2,=serverSignature,=t0,=pin(pkS)) = verify(ssig,pkS) in
+    let zm = decap(ct,kemC) in
+    let zx = dh(xC,xs) in
+    let combined = (zm,zx) in
+    let th = hash((t0,ssig)) in
+    if sf = mac((suite2,sfDomain,th),kdf(combined,th,(suite2,serverFinished))) then
+    let csig = sign((suite2,clientSignature,th,pin(pkC),pin(pkS)),skC) in
+    let cf = mac((suite2,cfDomain,th,csig),kdf(combined,th,(suite2,clientFinished))) in
+    let auth = aead((csig,cf),kdf(combined,th,(suite2,clientAuthentication)),authNonce,((suite2,authType,sid),th)) in
+    let final = hash((th,sf,auth)) in
+    let kc = kdf(combined,final,(suite2,clientTraffic)) in
+    let ks = kdf(combined,final,(suite2,serverTraffic)) in
+    let hello = (pkS,suite2,carrier,service,sid,th) in
+    let ctx = (hello,(pkC,pkS,suite2,carrier,service,sid,th)) in
+    event ClientAuth(ctx,kc,ks);
+    out(net,(suite2,authType,sid,auth));
+    in(net,(=suite2,=recordType,=sid,confirmation:bitstring));
+    let clear = decrypt(confirmation,kdf(ks,epoch0,(suite2,aeadMaterial)),sequence0,((suite2,recordType,sid),sequence0)) in
+    if clear = established then
+    event ClientAccepted(ctx,kc,ks);
+    event Completed();
+    out(net,aead(client_payload,kc,dataNonce,applicationData));
+    let lane_salt = hash((sessionLanes,suite2,sid,context6)) in
+    out(net,aead(data_payload,kdf(kc,lane_salt,laneData),dataNonce,applicationData));
+    out(net,aead(feedback_payload,kdf(kc,lane_salt,laneFeedback),feedbackNonce,applicationData))
+    .
+
+let Server(skS:signingkey, pkC:verifykey, service:bitstring, carrier:bitstring) =
+    in(net,(=suite2,=initType,sid:bitstring,(cookie:bitstring,=carrier,=service,nc:bitstring,pkK:kempublic,xc:group)));
+    new ns:bitstring;
+    new r:coins;
+    new xS:scalar;
+    let pkS = spk(skS) in
+    let ci = (cookie,carrier,service,nc,pkK,xc) in
+    let ct = kct(pkK,r) in
+    let core = (ns,ct,share(xS)) in
+    let zm = kss(pkK,r) in
+    let zx = dh(xS,xc) in
+    let combined = (zm,zx) in
+    let t0 = hash(((suite2,initType,sid),ci,(suite2,serverType,sid),core)) in
+    let ssig = sign((suite2,serverSignature,t0,pin(pkS)),skS) in
+    let th = hash((t0,ssig)) in
+    let sf = mac((suite2,sfDomain,th),kdf(combined,th,(suite2,serverFinished))) in
+    let hello = (pkS,suite2,carrier,service,sid,th) in
+    let ctx = (hello,(pkC,pkS,suite2,carrier,service,sid,th)) in
+    event ServerHello(hello);
+    out(net,(suite2,serverType,sid,ns,ct,share(xS),ssig,sf));
+    in(net,(=suite2,=authType,=sid,auth:bitstring));
+    let (csig:bitstring,cf:bitstring) = decrypt(auth,kdf(combined,th,(suite2,clientAuthentication)),authNonce,((suite2,authType,sid),th)) in
+    if cf = mac((suite2,cfDomain,th,csig),kdf(combined,th,(suite2,clientFinished))) then
+    let (=suite2,=clientSignature,=th,=pin(pkC),=pin(pkS)) = verify(csig,pkC) in
+    let final = hash((th,sf,auth)) in
+    let kc = kdf(combined,final,(suite2,clientTraffic)) in
+    let ks = kdf(combined,final,(suite2,serverTraffic)) in
+    event ServerAccepted(ctx,kc,ks);
+    let confirmation = aead(established,kdf(ks,epoch0,(suite2,aeadMaterial)),sequence0,((suite2,recordType,sid),sequence0)) in
+    out(net,(suite2,recordType,sid,confirmation));
+    out(net,aead(server_payload,ks,dataNonce,applicationData)).
+
+(* Deliberately generous legacy-signature oracles. A network attacker gets
+ * signatures over any suite-1 transcript, which overapproximates suite-1
+ * sessions. Domain separation must still prevent suite-2 authentication. *)
+let LegacyOracles(skC:signingkey, skS:signingkey) =
+    ((!in(net,(=legacyServerOracle,t0:bitstring));
+        out(net,sign((suite1,serverSignature,t0,pin(spk(skS))),skS))) |
+     (!in(net,(=legacyClientOracle,th:bitstring));
+        out(net,sign((suite1,clientSignature,th,pin(spk(skC)),pin(spk(skS))),skC)))).
+
+process
+    new skA:signingkey;
+    new skB:signingkey;
+    new skS:signingkey;
+    out(net,(spk(skA),spk(skB),spk(skS)));
+    
+    (
+      (!Client(skA,spk(skS),serviceA,carrierUdp)) |
+      (!Client(skB,spk(skS),serviceA,carrierUdp)) |
+      (!Server(skS,spk(skA),serviceA,carrierUdp)) |
+      (!Server(skS,spk(skB),serviceA,carrierUdp)) |
+      (!Client(skA,spk(skS),serviceB,carrierIp)) |
+      (!Server(skS,spk(skA),serviceB,carrierIp)) |
+      LegacyOracles(skA,skS) |
+      LegacyOracles(skB,skS)
+      
+    )

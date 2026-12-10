@@ -1,5 +1,26 @@
 # Quantum Leap changes
 
+## 6.2.3 / Executable handshake assurance — 10 December 2026
+
+- Add 13 ProVerif 2.05 scenarios covering 104 expected secrecy, agreement and
+  completion outcomes, with complete compressed prover output and source hashes.
+- Model active network attacks, either/both exchange-component compromise,
+  identity compromise before and after completed sessions, a bounded ephemeral
+  disclosure witness, and negative controls that remove each signature check.
+- Require a fresh complete proof run in CI before release. Reject unknown,
+  missing, timed-out and unexpected outcomes; verify archived evidence separately.
+- Retain checker regressions and include all models, evidence and review material
+  in the source distribution. No proof tool is needed at runtime.
+- Publish the separate internal construction review, including integration and
+  lifecycle findings corrected during 6.2.2 development and their regressions.
+- State the ideal-KDF and primitive assumptions, bounded-negative scope and
+  separation from computational proof, implementation verification and external
+  audit. Preserve the 6.2.2 runtime and all existing wire/checkpoint formats.
+
+See [release notes](docs/releases/v6.2.3.md),
+[validation](docs/audits/V6_2_3_VALIDATION.md) and
+[formal analysis](formal/README.md).
+
 ## 6.2.2 / Hybrid session-key establishment — 10 December 2026
 
 - Implement QLP5 suite 2 in Rust and Python: ephemeral X25519 + ML-KEM-768,
