@@ -234,6 +234,7 @@ jobs:
       - name: Build and smoke-test the optimized Linux executable
         run: |
           rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
           cargo +1.100.1 build --release --locked
           ./target/release/quantum-leap --version
           ./target/release/quantum-leap demo
