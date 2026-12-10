@@ -67,7 +67,7 @@ the full Python test inventory and runs legacy/hybrid vectors and demos.
 It also verifies the shipped formal archive and executes the checker
 regressions from the unpacked distribution. All model templates, generated
 models, checker source, full compressed outputs and the review ship in the
-sdist; ProVerif is not a runtime dependency.
+sdist and the Linux binary archive; ProVerif is not a runtime dependency.
 
 The existing Rust job retains locked dependency builds, formatting, lint,
 unit tests, cross-language UDP/native-IP transfers, IPv4/IPv6, packet faults,
@@ -81,3 +81,10 @@ and refuses to replace a previously published version. Release assets carry
 source provenance and SHA-256 checksums. Hosted pass/fail evidence is linked
 from each GitHub release's notes; an archived model result alone cannot cause
 publication.
+
+The shared release packager derives one validated version from Cargo and Python
+metadata. Twelve packaging regressions exercise both 6.2.2 and 6.2.3 and reject
+wrong binary/package versions, missing version-specific notes and modified input
+bytes. The initial stale-version packaging failure was corrected before either
+version was published. Maintenance releases require a branch matching the source
+version and cannot replace main's latest-release designation.
