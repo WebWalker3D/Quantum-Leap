@@ -22,7 +22,8 @@ include docs/vectors/qlp5.txt docs/vectors/file5.txt
 recursive-include docs/vectors object5*
 include tools/check_vectors.py tools/check_file_vectors.py tools/fault_matrix.py tools/interop.py tools/file_interop.py tools/network_benchmark.py
 include tools/check_distribution.py tools/package_release.py tools/session_interop.py
-recursive-include tests *.py *.json
+include tools/file_v6_interop.py
+recursive-include tests *.py *.json *.tsv
 
 recursive-include docs *.md *.json *.txt *.bin *.py
 include docs/audits/data/ql61-*.log

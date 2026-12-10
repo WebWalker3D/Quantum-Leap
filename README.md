@@ -1,16 +1,21 @@
-# Quantum Leap 6.1.0
+# Quantum Leap 6.2.0
 
 **Post-quantum connected-host tools, persistent sessions, Shard reuse and resumable
 large-file delivery. Experimental software.**
 
-6.1.0 adds **QLCP, QLStatus, QLConnect and QLDisconnect**, plus QLServe, QLKeygen,
-QLTrust, QLPing and QLDoctor. Name trusted hosts, keep an authenticated connection
-open, and push or pull files with durable resume. Install the Python package for
-these tools; the independent Rust transport CLI remains available.
+6.2.0 adds **SRP/3-inspired adaptive grants, verified shard recovery and Merkle
+commitments** to QLCP through the explicit QLF6 file profile. Four logical lanes
+share one QLS6 congestion controller. Rust and Python implement the profile
+independently, while QLF5 remains available for existing scripts and peers.
 
-Start with the [two-machine tools guide](docs/TOOLS_6_1.md). The
+**QLCP, QLStatus, QLConnect and QLDisconnect**, plus QLServe, QLKeygen, QLTrust,
+QLPing and QLDoctor, retain the connected-host workflow introduced in 6.1.0.
+Install the Python package for these tools; the independent Rust transport CLI
+also exposes the new large-file profile.
+
+Start with the [two-machine tools guide](docs/TOOLS_6_2.md). The
 [QLHttp protocol draft](docs/QLHTTP_DRAFT.md) is reserved for implementation in
-**6.1.1**; no HTTP runtime is included in this release. The
+**6.2.1**; the planned 6.1.1 is skipped and no HTTP runtime is included in this release. The
 [ecosystem roadmap](docs/ECOSYSTEM_ROADMAP.md) distinguishes delivered commands
 from future tool concepts and explains why each would be useful.
 
@@ -31,10 +36,10 @@ automatic.
 | Direct | Reliable messages up to 1000 bytes, independent of stream ordering |
 | Stream | Persistent bidirectional streams with offsets, half-close, reset and independent flow credit |
 | Shard | In-memory QSH6 packs, content-defined reuse across shifted data, RAW/ZERO/BASIS/REPEAT and optional bounded RLE1 |
-| Scheduling | Interactive/normal/bulk priorities; one aggregate congestion controller and pacer per connection |
+| Scheduling | Interactive/normal/bulk priorities; one aggregate congestion controller and pacer per connection; bounded evidence-based fast recovery |
 | Reliable control | Credit and lifecycle frames survive loss; ACKs use separate derived protection state |
 | Ownership and limits | Single-owner pump, bounded queues/streams/replay state and fail-closed record budgets |
-| Large files | Existing 64-bit QLF5 transfer, 8 MiB segments, durable cross-language checkpoints and no-replace publication |
+| Large files | QLF6 receiver grants, four logical lanes, 64 KiB verified shards in 8 MiB windows, SHA-256 plus Merkle commitment; preserved legacy QLF5 |
 
 The V6 transport introduced in software **0.6.0** adds the explicit **QLS6** session service and **QSH6** codec over
 the existing **QLP5** handshake/envelope. The V5 message, object, file and checkpoint
@@ -44,8 +49,9 @@ This remains experimental software without an independent external audit.
 Start with the [V6 application guide](docs/COMMUNICATION_V6.md),
 [session contract](docs/SESSION_V6.md), [Shard format](docs/SHARD_V6.md),
 [Shard Rush integration](docs/SHARD_RUSH_INTEGRATION.md),
-[security model](SECURITY.md) and [V6 validation](docs/audits/V6_VALIDATION.md).
-[6.1.0 release notes](docs/releases/v6.1.0.md) describe the tools release;
+[security model](SECURITY.md) and [6.2.0 validation](docs/audits/V6_2_VALIDATION.md).
+[6.2.0 release notes](docs/releases/v6.2.0.md) describe the SRP/3 adaptation;
+[6.1.0 release notes](docs/releases/v6.1.0.md) describe the tools foundation;
 [0.6.0 release notes](docs/releases/v0.6.0.md) describe the preceding transport work.
 The existing [0.5.1 release](https://github.com/WebWalker3D/Quantum-Leap/releases/tag/v0.5.1)
 and its [validation record](docs/audits/V5_0_5_1.md) remain historical artifacts;
@@ -54,7 +60,7 @@ they do not contain V6 communication.
 ## Use the connected-host tools
 
 After exchanging public identity pins and starting `QLServe` on the receiving
-machine as described in the [setup guide](docs/TOOLS_6_1.md):
+machine as described in the [setup guide](docs/TOOLS_6_2.md):
 
 ```bash
 python -m pip install .
@@ -63,15 +69,26 @@ QLStatus
 QLPing bob
 QLCP model.gguf bob:model.gguf
 QLCP bob:model.gguf downloaded-model.gguf
+# Require the new profile, or explicitly select legacy compatibility:
+QLCP another-model.gguf bob:another-model.gguf --protocol 6
+QLCP legacy-file.bin bob:legacy-file.bin --protocol 5
 QLDisconnect bob
 ```
 
 Lowercase commands (`qlcp`, `qlstatus`, and so on) and `ql <verb>` are equivalent.
 QLCP requires one local and one named remote endpoint. It authenticates the file
-manifest over persistent QLS6 control and transfers bounded QLF5 segments on a
-separate authenticated data channel. This preserves large-file resume across
-connection restarts. New tool listeners support POSIX and UDP over IPv4/IPv6,
+manifest over persistent QLS6 control and uses a separate authenticated data
+association. Default `--protocol auto` prefers QLF6 only when the authenticated
+peer offers it; old peers remain on QLF5. A started operation never silently
+changes profile after failure. Tool listeners support POSIX and UDP over IPv4/IPv6,
 with an explicit pinned peer and export directory per listener.
+
+QLF6 adapts the mechanisms in
+[Shard Rush 0.4.0/SRP/3](https://github.com/WebWalker3D/Shard-Rush/releases/tag/v0.4.0),
+retaining QL authentication and transport. It does not embed Shard Rush's C++
+TCP/TLS engine or inherit its benchmark results. See the
+[QLF6 contract](docs/FILE_V6.md) and
+[mechanism mapping](docs/SHARD_RUSH_INTEGRATION.md).
 
 ## Try persistent communication APIs
 
@@ -98,6 +115,19 @@ protocol. Outer addresses, carrier metadata, session IDs, lengths and timing
 remain visible. Application bytes are always encrypted and authenticated.
 
 ## Resumable large files
+
+| Profile | Selection and recovery |
+|---|---|
+| QLF6 | QLCP negotiates it by default with capable peers; low-level `send-file`/`receive-file` require `--protocol 6`. Receiver grants, four logical lanes, verified per-shard checkpoints, bounded reassignment and final SHA-256 plus Merkle verification. |
+| QLF5 | Explicit `QLCP --protocol 5`, old tool peers, and the default low-level CLI. Ordered 8 MiB segments, verified-prefix resume and the original checkpoint format. |
+
+Both profiles use private state, bounded memory, exact manifest/peer binding and
+no-replace publication. QLF6 retains verified pieces in one active 8 MiB window;
+it does not retain a whole-file shard inventory in memory. Complete connection
+loss still requires verified recovery. Its logical lanes share the same path,
+and the Merkle root does not provide proof exchange or partial-file access.
+
+### Preserved QLF5 contract
 
 | Capability | Implemented behavior |
 |---|---|

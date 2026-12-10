@@ -1,13 +1,15 @@
-# Quantum Leap V6 security model
+# Quantum Leap 6.2.0 security model
 
 Quantum Leap is experimental. Its primitives are standardized, but QLP5's
 composition, state machines and implementations are new. Internal review,
 regression tests and short fuzz campaigns are not an independent external audit
 or proof that every vulnerability has been found. The V6 session contract is in [SESSION_V6.md](docs/SESSION_V6.md) and the
-codec contract is in [SHARD_V6.md](docs/SHARD_V6.md). The preserved file profiles
-are in [PROTOCOL_V5.md](docs/PROTOCOL_V5.md). Current evidence is in
-[V6 validation](docs/audits/V6_VALIDATION.md); earlier [V5 evidence](docs/VALIDATION.md)
-remains historical.
+codec contract is in [SHARD_V6.md](docs/SHARD_V6.md). The new file profile is in
+[FILE_V6.md](docs/FILE_V6.md); preserved file profiles are in
+[PROTOCOL_V5.md](docs/PROTOCOL_V5.md). Current evidence is in
+[6.2.0 validation](docs/audits/V6_2_VALIDATION.md); the
+[V6 validation](docs/audits/V6_VALIDATION.md) and [V5 evidence](docs/VALIDATION.md)
+remain historical.
 
 ## V6 persistent communication boundary
 
@@ -45,9 +47,61 @@ not durable commit, and an operation ID is not a durable exactly-once guarantee.
 Timeouts never trigger an automatic literal replay. The application must
 reconcile uncertain work when establishing a fresh session.
 
-Session reconnection, address migration, discovery/NAT traversal, negotiated
-compression dictionaries and identity rotation are not implemented. These
-limits are explicit; no security fallback fills them in.
+QLF6 can establish a fresh pinned session and reconcile durable file progress
+after an association fails. This does not resume old traffic keys, counters or
+arbitrary application state. General session reconnection, address migration,
+discovery/NAT traversal, negotiated compression dictionaries and identity rotation
+are not implemented.
+
+QLS6 fast repair requires three distinct acknowledgements of later records that
+were transmitted only once, plus an RTT-based reordering delay. It retransmits
+the exact original sealed bytes and charges the same aggregate congestion and
+pacing budgets. An acknowledgement cannot authorize new plaintext under an old
+nonce. The timeout path remains available when a tail has insufficient later
+traffic to supply that evidence.
+
+## QLF6 verified file boundary
+
+QLF6 binds the operation, ordered peer identities, file size, ordinary SHA-256
+and a domain-separated SRP/3-style Merkle root in an authenticated manifest. It
+uses four logical bulk streams and one control stream on a single QLS6
+association. They share a congestion controller and network path. The Merkle
+root commits the complete ordered shard sequence and geometry; this version
+does not expose Merkle proofs or authorize fragments from unrelated peers.
+
+Each shard is at most 64 KiB and is carried in one bounded QSH6 pack. Decoding
+checks the operation, context, exact expected logical length and encoded limits
+before accepting its contents. QLF6 has no external basis or negotiated
+dictionary. Literal mode selects fixed RAW packing. Adaptive packing retains
+the content-dependent length and equality leakage described above.
+
+Only the current 8 MiB window may have out-of-order durable pieces. Each accepted
+piece is checked, written and synced before its bitmap and digest journal are
+atomically replaced and synced, and only then acknowledged as verified. Reopen
+rehashes the saved prefix and every retained piece. Damaged partial pieces lose
+their verified bit and must be sent again. Invalid journal structure, identity,
+geometry or inode bindings fail closed. A complete recovered window advances
+the durable prefix before advertising progress. Checkpoint checksums detect
+corruption; the owner-only state and trusted local filesystem remain the
+authorization boundary against local modification.
+
+A shard has one lease owner at a time and at most four assignments during one
+automatic recovery sequence. A failed lane is retired and its leases are
+reclaimed only after its stream reset and an authenticated QUIESCED message
+establish that the producer has stopped. An orderly FIN alone is insufficient.
+The receiver carries assignment counts across automatic association recovery;
+an explicit later invocation revalidates disk state and starts a new bounded
+attempt budget. Invalid content never becomes durable progress.
+
+Fresh authenticated associations rotate at committed window boundaries, before
+the configured record lifetime is exhausted. Association recovery and normal
+rotation retain verified file progress, never cipher state. A separate QLF6
+marker and window journal bind the manifest, destination parent/name, staged
+inode and peer roles; QLF5 refuses that state. QLCP additionally separates the
+two profiles' state namespaces. The final file is published through the existing
+no-replace commit path only after both whole-file SHA-256 and the Merkle root
+verify. Lost receipts still require reconciliation; a timeout does not prove
+that the destination was not committed.
 
 ## Threat and trust boundary
 
@@ -360,7 +414,7 @@ Client proof verification is bounded to 16 dispatches across all pre-DATA attemp
 Cached invalid proofs cost no new signature check. An attacker able to supply
 traffic to a live path can still force failure or expend the finite budgets.
 
-## 6.1.0 operator tools
+## Operator tools and 6.2.0 profile selection
 
 The Python QL tools add an explicit trust database and an authorized file service
 above the existing transport. A saved alias pins an ML-DSA-65 public key and a
@@ -380,15 +434,23 @@ not isolate a compromised local user from that user's files or keys.
 
 Each bulk worker is bound to the exact manifest authorized over QLS6. The data
 port and rendezvous token are exchanged inside authenticated control messages;
-the token does not replace QLF5 peer authentication. Bulk transfers retain the
+the token does not replace pinned peer authentication. Bulk transfers retain the
 existing file integrity, checkpoint, final fsync and uncertainty semantics.
 One active job per listener bounds file workers. Configured quotas, deadlines
 and transport budgets remain necessary availability limits.
 
+The authenticated tools hello advertises supported file profiles. QLCP auto mode
+selects QLF6 when offered and QLF5 for a legacy peer before preparing a job.
+Explicit `--protocol 6` requires QLF6 support. The prepared manifest, selected
+profile and ready response must agree; a failed QLF6 operation does not retry as
+QLF5. Live status counters are bounded local diagnostics and cannot authorize or
+commit a remote transfer.
+
 The tools initially use UDP over IPv4/IPv6 and POSIX local IPC. They do not
 silently downgrade or reuse a native raw-IP socket for competing admissions.
 There is no remote shell, automatic pin acceptance, network-wide discovery or
-QLHttp handler. QLHttp in this release is a proposed application specification.
+QLHttp handler. QLHttp in this release is a proposed application specification;
+implementation is planned for 6.2.1.
 
 ## Evidence and disclosure
 

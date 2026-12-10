@@ -63,6 +63,14 @@ pub(crate) trait DatagramIo {
         remaining(hard_end)?;
         Ok(datagram)
     }
+    /// A persistent owner's application tick is a wake, not session expiry.
+    /// Once read, a datagram remains owned even if the tick has just elapsed.
+    fn read_session(&self, wake: Instant) -> io::Result<(SocketAddr, Vec<u8>)> {
+        self.read(wake)
+    }
+    fn poll_session(&self, wake: Instant) -> io::Result<Option<(SocketAddr, Vec<u8>)>> {
+        self.poll_read(wake)
+    }
 }
 
 fn socket_timeout(e: io::Error) -> io::Error {
@@ -223,6 +231,28 @@ impl Carrier {
         }
         Ok(addr)
     }
+    fn read_now(&self, wake: Instant, hard: bool) -> io::Result<Option<(SocketAddr, Vec<u8>)>> {
+        remaining(wake)?;
+        let mut buf = [0u8; wire::MAX + 60 + 1];
+        self.socket.set_nonblocking(true)?;
+        let received = self.socket.recv_from(&mut buf);
+        self.socket.set_nonblocking(false)?;
+        if hard {
+            remaining(wake)?;
+        }
+        match received {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+            Ok((n, addr)) => Ok(decode_datagram(&buf[..n], addr, self.ipv6, self.protocol)),
+        }
+    }
 }
 
 impl DatagramIo for Carrier {
@@ -240,24 +270,23 @@ impl DatagramIo for Carrier {
     }
 
     fn poll_read(&self, hard_end: Instant) -> io::Result<Option<(SocketAddr, Vec<u8>)>> {
-        remaining(hard_end)?;
-        let mut buf = [0u8; wire::MAX + 60 + 1];
-        self.socket.set_nonblocking(true)?;
-        let received = self.socket.recv_from(&mut buf);
-        self.socket.set_nonblocking(false)?;
-        remaining(hard_end)?;
-        match received {
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(e) => Err(e),
-            Ok((n, addr)) => Ok(decode_datagram(&buf[..n], addr, self.ipv6, self.protocol)),
-        }
+        self.read_now(hard_end, true)
+    }
+    fn poll_session(&self, wake: Instant) -> io::Result<Option<(SocketAddr, Vec<u8>)>> {
+        self.read_now(wake, false)
+    }
+    fn read_session(&self, wake: Instant) -> io::Result<(SocketAddr, Vec<u8>)> {
+        read_datagram_mode(
+            self.ipv6,
+            self.protocol,
+            wake,
+            None,
+            Instant::now,
+            |buf, wait| {
+                self.socket.set_read_timeout(Some(wait))?;
+                self.socket.recv_from(buf)
+            },
+        )
     }
 
     fn read_until(&self, wake: Instant, hard_end: Instant) -> io::Result<(SocketAddr, Vec<u8>)> {
@@ -281,16 +310,31 @@ fn read_datagram(
     wake: Instant,
     hard_end: Instant,
     clock: impl Fn() -> Instant,
+    recv: impl FnMut(&mut [u8], Duration) -> io::Result<(usize, SocketAddr)>,
+) -> io::Result<(SocketAddr, Vec<u8>)> {
+    read_datagram_mode(ipv6, protocol, wake, Some(hard_end), clock, recv)
+}
+fn read_datagram_mode(
+    ipv6: bool,
+    protocol: Option<u8>,
+    wake: Instant,
+    hard_end: Option<Instant>,
+    clock: impl Fn() -> Instant,
     mut recv: impl FnMut(&mut [u8], Duration) -> io::Result<(usize, SocketAddr)>,
 ) -> io::Result<(SocketAddr, Vec<u8>)> {
     // An extra byte rejects kernel-truncated oversized datagrams.
     let mut buf = [0u8; wire::MAX + 60 + 1];
     loop {
-        let (n, addr) = match recv(&mut buf, remaining_at(wake.min(hard_end), clock())?) {
+        let (n, addr) = match recv(
+            &mut buf,
+            remaining_at(hard_end.map_or(wake, |hard| wake.min(hard)), clock())?,
+        ) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             result => result.map_err(socket_timeout)?,
         };
-        remaining_at(hard_end, clock())?;
+        if let Some(hard_end) = hard_end {
+            remaining_at(hard_end, clock())?;
+        }
         if let Some(packet) = decode_datagram(&buf[..n], addr, ipv6, protocol) {
             return Ok(packet);
         }
@@ -300,6 +344,42 @@ fn read_datagram(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn persistent_poll_keeps_a_packet_acquired_across_its_soft_tick() {
+        use std::cell::Cell;
+        let start = Instant::now();
+        let wake = start + Duration::from_millis(1);
+        let address = "127.0.0.1:3456".parse().unwrap();
+        let packet = wire::packet(wire::RECORD, &[3; 16], &[0; 24]);
+        for hard in [None, Some(wake)] {
+            for valid in [true, false] {
+                let now = Cell::new(start);
+                let calls = Cell::new(0);
+                let result = read_datagram_mode(
+                    false,
+                    None,
+                    wake,
+                    hard,
+                    || now.get(),
+                    |buffer, _| {
+                        calls.set(calls.get() + 1);
+                        buffer[..packet.len()].copy_from_slice(&packet);
+                        if !valid {
+                            buffer[0] ^= 1;
+                        }
+                        now.set(wake + Duration::from_millis(1));
+                        Ok((packet.len(), address))
+                    },
+                );
+                assert_eq!(calls.get(), 1);
+                if hard.is_none() && valid {
+                    assert_eq!(result.unwrap(), (address, packet.clone()));
+                } else {
+                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+                }
+            }
+        }
+    }
     #[test]
     fn ipv6_endpoint_and_payload_validation() {
         use std::net::{Ipv6Addr, SocketAddrV6};

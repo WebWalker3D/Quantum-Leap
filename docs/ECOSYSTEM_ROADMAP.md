@@ -1,7 +1,8 @@
-# Quantum Leap ecosystem: 6.1.0 and later
+# Quantum Leap ecosystem: 6.2.0 and later
 
-This document separates the **6.1.0 operator-tool implementation scope** from
-proposed future products. Package version **6.1.0** is intentional; it follows
+This document records the **6.1.0 operator-tool foundation**, the **6.2.0
+transfer and recovery implementation**, and proposed future products. The
+operator-tool foundation followed
 the earlier 0.6.0 package and does not rename QLP5, QLS6, QSH6, QLO5 or QLF5.
 An entry in a future table is a proposal with prerequisites, not a shipped
 command, release date or security/performance claim.
@@ -82,10 +83,22 @@ retain their [documented meanings](COMMUNICATION_V6.md): application-byte and
 DATA-record counters are not full wire bandwidth or proof of durable writes.
 The local trust list remains meaningful even when no peer is connected.
 
-## Planned 6.1.1: QLHttp, after its specification gates
+## 6.2.0: adaptive transfer and recovery
 
-[QLHTTP_DRAFT.md](QLHTTP_DRAFT.md) is **specification only in 6.1.0**. The planned
-6.1.1 candidate is a bounded native request/response service over QLS6, with
+QLCP explicitly negotiates QLF6 while retaining QLF5 compatibility. The new
+profile uses bounded receiver grants, four logical lanes within one QLS6
+congestion domain, verified 64 KiB shards in 8 MiB windows, granular resume and
+a domain-separated Merkle commitment alongside conventional SHA-256. Session
+fast recovery and profile/recovery diagnostics support the transfer work.
+See [the QLF6 contract](FILE_V6.md) and [6.2 tools guide](TOOLS_6_2.md).
+
+The previously proposed 6.1.1 is skipped. QLHttp implementation moves to 6.2.1;
+6.2.0 does not install an HTTP runtime.
+
+## Planned 6.2.1: QLHttp, after its specification gates
+
+[QLHTTP_DRAFT.md](QLHTTP_DRAFT.md) is **specification only through 6.2.0**. The planned
+6.2.1 candidate is a bounded native request/response service over QLS6, with
 canonical authority/method/status/field framing, complete-body verification,
 explicit cancellation/outcome reporting and negotiated QSH6 bodies. It reuses
 the current protection rather than introducing new cryptography.
@@ -93,10 +106,10 @@ the current protection rather than introducing new cryptography.
 The first implementation should expose a small QLHttp client/server API and an
 explicit example command. It should start with RAW bodies; QSH6 can be advertised
 only after its cross-language vectors and rejection paths pass. Proposed command
-names such as `ql http` or `QLHttp` are not installed commands in 6.1.0.
+names such as `ql http` or `QLHttp` are not installed commands in 6.2.0.
 
 The 6.1.0 QLConnect agent owns a dedicated `quantum-leap/tools/1` session, not an
-arbitrary application multiplexer. The 6.1.1 integration should create separate
+arbitrary application multiplexer. The 6.2.1 integration should create separate
 connections keyed by peer, application, authority and authorization scope while
 reusing identity/trust and private agent-control machinery. Typed QLStatus and
 QLDisconnect can expose and select those connections. A dedicated QLHttp
@@ -148,10 +161,11 @@ dependencies, not a promise that every item will ship.
 
 | Milestone | Status | Evidence needed before calling it complete |
 |---|---|---|
-| **6.1.0 operator tools** | Current implementation/release scope | Real-process identity/trust/connect/status/ping/push/pull/resume/disconnect tests; wrong-pin, path-escape, refused-write and stale-agent negatives; existing Rust/Python gates and installed-package checks |
-| **6.1.1 QLHttp v1** | Planned; draft only today | Reviewed frozen grammar, shared vectors, both implementations, bounded parsing/body verification, cancellation races, explicit Shard agreement and no false acceptance |
-| **6.2.x operations and integration** | Proposed | Stable SDK/JSON schemas, diagnostic/metrics coverage and, if included, isolated multi-client supervision with measured resource bounds |
-| **6.3.x synchronization/adapters** | Proposed | Reviewed directory conflict/deletion policy or explicit HTTP gateway boundary, independent interoperability and recovery evidence; components can be released separately |
+| **6.1.0 operator tools** | Delivered foundation | Real-process identity/trust/connect/status/ping/push/pull/resume/disconnect tests; wrong-pin, path-escape, refused-write and stale-agent negatives; existing Rust/Python gates and installed-package checks |
+| **6.2.0 SRP/3 adaptation** | Current implementation/release scope | Shared policy/Merkle vectors, chunk recovery and durable resume, Rust/Python interoperability, profile compatibility and existing regressions |
+| **6.2.1 QLHttp v1** | Planned; draft only today | Reviewed frozen grammar, shared vectors, both implementations, bounded parsing/body verification, cancellation races, explicit Shard agreement and no false acceptance |
+| **6.3.x operations and integration** | Proposed | Stable SDK/JSON schemas, diagnostic/metrics coverage and, if included, isolated multi-client supervision with measured resource bounds |
+| **6.4.x synchronization/adapters** | Proposed | Reviewed directory conflict/deletion policy or explicit HTTP gateway boundary, independent interoperability and recovery evidence; components can be released separately |
 | **Unassigned: identity automation, reachability, mount/relay services** | Research/design required | Agreed threat/administration model, platform/network trials, external review where warranted and a deliberately versioned protocol |
 
 The existing [post-V5 roadmap](ROADMAP.md) retains useful external-assurance,

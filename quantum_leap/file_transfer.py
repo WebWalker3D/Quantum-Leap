@@ -471,7 +471,7 @@ class _Checkpoint:
 class Store(crypto._Owned):
     def __init__(self, output, state_dir, identity, peer, *, basis=None,
                  maximum=DEFAULT_MAX_FILE, timeout=600, transfer_timeout=None,
-                 expected_manifest=None, cancel=None):
+                 expected_manifest=None, cancel=None, _file6=False):
         super().__init__()
         self._closed = False
         self._tainted = False
@@ -517,6 +517,20 @@ class Store(crypto._Owned):
             self._stack.callback(os.close, lockfd)
             _check_regular(os.fstat(lockfd), private=True)
             fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if type(_file6) is not bool:
+                raise TypeError("invalid internal file profile")
+            self._file6 = _file6
+            def present(name):
+                try:
+                    os.stat(name, dir_fd=self.state, follow_symlinks=False)
+                    return True
+                except FileNotFoundError:
+                    return False
+            marked = present(b"qlf6.marker")
+            if marked and not _file6:
+                raise ValueError("QLF6 state cannot be opened by the legacy file profile")
+            if _file6 and present(b"checkpoint") and not marked:
+                raise ValueError("legacy checkpoint cannot be adopted as QLF6 state")
             self.basis_fd, self.basis_stamp = None, None
             self.basis_digest = ZERO_HASH
             if basis is not None:
@@ -739,6 +753,43 @@ class Store(crypto._Owned):
                 raise
             self._generation += 1
         return transport.PreparedReply(response.encode(), commit)
+
+    def _commit_verified_extent(self, length):
+        """QLF6-only prefix advance over bytes already written and fsynced.
+
+        The caller has independently verified every shard and its durable
+        journal. This helper retains QLC5's unchanged prefix/publication rules;
+        no normal QLF5 request invokes it or bypasses its DATA validation.
+        """
+        self._check_live()
+        cp = self._cp
+        if not self._file6 or cp is None or cp.phase != RECEIVING:
+            raise ValueError("verified extent requires a receiving checkpoint")
+        expected = min(SEGMENT_SIZE, cp.manifest.size - cp.offset)
+        if type(length) is not int or length <= 0 or length != expected:
+            raise ValueError("invalid verified extent geometry")
+        end = self.budget.phase()
+        try:
+            self._validate_stage()
+            offset = cp.offset + length
+            if self._stage_stamp[2] != offset:
+                raise ValueError("verified extent differs from staged length")
+            prefix = _hash_at(self._stage_fd, offset, self.budget, end,
+                              offset=cp.offset, previous=self._prefix)
+            self._validate_stage()
+            if offset == cp.manifest.size and prefix.digest() != cp.manifest.digest:
+                raise ValueError("complete file digest differs from manifest")
+            os.fsync(self._stage_fd)
+            nextcp = self._new_checkpoint(cp.manifest, RECEIVING, cp.stage_name, offset,
+                                          prefix.digest(), (cp.stage_dev, cp.stage_ino))
+            self._replace_checkpoint(nextcp)
+            self._cp, self._prefix = nextcp, prefix
+            self._stage_stamp = _stamp(os.fstat(self._stage_fd))
+            self._requires_status = False
+            self._generation += 1
+        except BaseException:
+            self._tainted = True
+            raise
 
     @crypto._exclusive
     def prepare(self, raw):

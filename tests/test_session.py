@@ -71,7 +71,50 @@ def stream_data(identifier, offset, data):
     return bytes([s.STREAM_DATA]) + struct.pack('!QQH', identifier, offset, len(data)) + data
 
 
+def acknowledgment(base, bitmap=0):
+    mask = bitmap.to_bytes((bitmap.bit_length() + 7) // 8, 'little')
+    return bytes([s.ACK]) + struct.pack('!QH', base, len(mask)) + mask
+
+
 class SessionProtection(unittest.TestCase):
+    def test_persistent_soft_tick_preserves_acquired_packet_and_legacy_deadline(self):
+        addr = ('127.0.0.1', 9000)
+        a, _ = pair()
+        raw = a._data.seal(direct(1, b'acquired before wake'))
+        for soft in (False, True):
+            for poll in (False, True):
+                clock = [0.]
+                sock = Mock(family=socket.AF_INET, type=socket.SOCK_DGRAM)
+                sock.gettimeout.return_value = None
+                def recv(_):
+                    clock[0] = 1.01
+                    return raw, addr
+                sock.recvfrom.side_effect = recv
+                with patch.object(t.time, 'monotonic', side_effect=lambda: clock[0]):
+                    if soft:
+                        self.assertEqual(t.read_packet(sock, 1., poll=poll, soft=True)[-1], raw)
+                    else:
+                        with self.assertRaises(TimeoutError):
+                            t.read_packet(sock, 1., poll=poll)
+                self.assertEqual(sock.recvfrom.call_count, 1)
+
+    def test_session_keeps_event_read_at_the_caller_tick(self):
+        clock = [0.]
+        sock = Mock(family=socket.AF_INET, type=socket.SOCK_DGRAM)
+        sock.gettimeout.return_value = None
+        with patch.object(s.time, 'monotonic', side_effect=lambda: clock[0]):
+            a, b = pair(right_socket=sock)
+            raw = a._data.seal(direct(1, b'late wake'))
+            def recv(_):
+                clock[0] = 1.01
+                return raw, b.addr
+            sock.recvfrom.side_effect = recv
+            self.assertIsNone(b.poll(1.))
+            self.assertEqual(len(b._events), 1)
+            event = b.poll(2.)
+            self.assertEqual((event.kind, event.data), ('Direct', b'late wake'))
+            self.assertEqual(sock.recvfrom.call_count, 1)
+
     def test_independent_public_session_vectors(self):
         vector_path = Path(__file__).resolve().parents[1] / 'docs/vectors/session6.txt'
         vectors = dict(line.split('=', 1) for line in vector_path.read_text().splitlines()
@@ -425,6 +468,148 @@ class SessionState(unittest.TestCase):
         self.assertGreater(a._cwnd, before)
         self.assertEqual(a._srtt, old_sample)
 
+    def test_fast_loss_needs_three_physical_witnesses_and_reordering_time(self):
+        clock = [10.]
+        with patch.object(s.time, 'monotonic', side_effect=lambda: clock[0]):
+            a, _ = pair()
+            a._cwnd = 12000
+            a._sample(.1)
+            for _ in range(5):
+                a.queue_direct(b'x' * 1000)
+                a._tokens = 2400
+                self.assertTrue(a._send_one(20)[1])
+            originals = [a._pending[n].raw for n in (0, 1)]
+            clock[0] = 10.05
+            a._acknowledge(acknowledgment(0, 0b11100))
+            self.assertEqual(len(a._evidence), 3)
+            self.assertGreater(a._loss_timer(), clock[0])
+            self.assertFalse(a._repairs)
+            self.assertEqual(a.stats['fast_loss_records'], 0)
+            clock[0] = 10.2
+            a._tokens = 2400
+            self.assertTrue(a._send_one(20)[1])
+            self.assertEqual(a._pending[0].raw, originals[0])
+            self.assertEqual(a._pending[0].attempts, 2)
+            self.assertEqual(a._flight, len(originals[0]))
+            self.assertEqual(a.stats['fast_loss_records'], 2)
+            self.assertEqual(a.stats['fast_retransmissions'], 1)
+            self.assertEqual(a.stats['timeout_events'], 0)
+            self.assertEqual(a.stats['recovery_events'], 1)
+            a._tokens = 2400
+            self.assertTrue(a._send_one(20)[1])
+            self.assertEqual(a._pending[1].raw, originals[1])
+            for _ in range(3):
+                a.queue_direct(b'y')
+                a._tokens = 2400
+                self.assertTrue(a._send_one(20)[1])
+            clock[0] = 10.25
+            a._acknowledge(acknowledgment(0, 0b11100000))
+            cwnd = a._cwnd
+            a._fast_loss(10.4)
+            self.assertFalse(a._repairs)
+            self.assertEqual(a._cwnd, cwnd)
+            self.assertEqual(a.stats['fast_loss_records'], 2)
+            self.assertEqual(a.stats['fast_retransmissions'], 2)
+            sample = a._srtt
+            a._acknowledge(acknowledgment(8))
+            self.assertFalse(a._pending)
+            self.assertFalse(a.stats['recovery_active'])
+            self.assertEqual(a._srtt, sample)  # Repaired records are ambiguous.
+
+    def test_duplicate_ack_and_short_reordering_never_create_fast_loss(self):
+        clock = [10.]
+        with patch.object(s.time, 'monotonic', side_effect=lambda: clock[0]):
+            a, _ = pair()
+            a._cwnd = 12000
+            a._sample(.1)
+            for _ in range(4):
+                a.queue_direct(b'x')
+                a._tokens = 2400
+                a._send_one(20)
+            clock[0] = 10.05
+            snapshot = acknowledgment(0, 0b10)
+            a._acknowledge(snapshot)
+            prior = a._cwnd
+            for _ in range(20):
+                a._acknowledge(snapshot)
+            self.assertEqual(len(a._evidence), 1)
+            self.assertEqual(a._cwnd, prior)
+            self.assertEqual(a._loss_timer(), float('inf'))
+            a._acknowledge(acknowledgment(0, 0b1110))
+            self.assertGreater(a._loss_timer(), clock[0])
+            clock[0] = 10.08
+            a._acknowledge(acknowledgment(4))
+            a._fast_loss(10.3)
+            self.assertEqual(a.stats['fast_loss_records'], 0)
+            self.assertEqual(a.stats['recovery_events'], 0)
+            self.assertEqual(a._loss_timer(), float('inf'))
+
+    def test_lost_tail_uses_bounded_timeout_rescue_without_false_witnesses(self):
+        clock = [10.]
+        with patch.object(s.time, 'monotonic', side_effect=lambda: clock[0]):
+            a, _ = pair()
+            a._sample(.02)
+            a.queue_direct(b'tail')
+            a._send_one(30)
+            original = a._pending[0].raw
+            clock[0] = 10.1
+            self.assertFalse(a._send_one(30)[1])
+            self.assertEqual(a.stats['timeout_events'], 0)
+            clock[0] = 10.21
+            a._tokens = 2400
+            self.assertTrue(a._send_one(30)[1])
+            self.assertEqual(a._pending[0].raw, original)
+            self.assertEqual(a.stats['timeout_events'], 1)
+            self.assertEqual(a.stats['fast_loss_records'], 0)
+            self.assertEqual(a._rescue, 0)
+            self.assertLessEqual(a._flight, a._cwnd)
+            sample = a._srtt
+            a._acknowledge(acknowledgment(1))
+            self.assertEqual(a._srtt, sample)
+            self.assertEqual(a._evidence, [])
+            self.assertFalse(a.stats['recovery_active'])
+
+    def test_loss_never_raises_a_small_congestion_window(self):
+        clock = [10.]
+        with patch.object(s.time, 'monotonic', side_effect=lambda: clock[0]):
+            a, _ = pair()
+            for _ in range(4):
+                a.queue_direct(b'tiny')
+                a._tokens = 2400
+                a._send_one(20)
+            clock[0] = 10.05
+            a._acknowledge(acknowledgment(0, 0b1110))
+            cwnd = a._cwnd
+            a._fast_loss(10.2)
+            self.assertEqual(a.stats['fast_loss_records'], 1)
+            self.assertLessEqual(a._cwnd, cwnd)
+            self.assertEqual(a._ssthresh, 2 * s.SMSS)
+
+    def test_fast_repair_waiting_for_space_keeps_rto_escape_and_rescue_retargets(self):
+        clock = [10.]
+        with patch.object(s.time, 'monotonic', side_effect=lambda: clock[0]):
+            a, _ = pair()
+            a._cwnd = 12000
+            for _ in range(5):
+                a.queue_direct(b'x' * 1000)
+                a._tokens = 2400
+                a._send_one(30)
+            clock[0] = 10.05
+            a._acknowledge(acknowledgment(0, 0b11100))
+            a._fast_loss(10.2)
+            self.assertEqual(len(a._repairs), 2)
+            deadline = a._timer()
+            self.assertLess(deadline, float('inf'))
+            clock[0] = deadline + .01
+            a._timeout()
+            a._acknowledge(acknowledgment(1))
+            self.assertEqual(a._rescue, 1)
+            self.assertEqual(a._cwnd, s.SMSS)
+            a._tokens = 2400
+            self.assertTrue(a._send_one(30)[1])
+            self.assertEqual(a._flight, len(a._pending[1].raw))
+            self.assertEqual(a.stats['fast_retransmissions'], 0)
+
     def test_packet_span_and_receive_window_bound(self):
         a, b = pair()
         a.queue_direct(b'x')
@@ -518,7 +703,7 @@ class SessionState(unittest.TestCase):
 
 
 class _FaultSocket:
-    def __init__(self, sock, *, ready=False, close_ack=False):
+    def __init__(self, sock, *, ready=False, close_ack=False, drop_sequence=0):
         self.sock, self.drop_ready = sock, ready
         self.drop_close_ack = close_ack
         self.owner = None
@@ -531,6 +716,7 @@ class _FaultSocket:
         self.held = None
         self.duplicated = False
         self.reordered = False
+        self.drop_sequence = drop_sequence
 
     def __getattr__(self, name):
         return getattr(self.sock, name)
@@ -552,7 +738,7 @@ class _FaultSocket:
                 return len(raw)
             if self.data_sid == sid:
                 self.recorded.append(raw)
-                if sequence == 0 and not self.dropped:
+                if sequence == self.drop_sequence and not self.dropped:
                     self.dropped = True
                     return len(raw)
                 if sequence == 1 and not self.duplicated:
@@ -577,7 +763,7 @@ class SessionSocketTests(unittest.TestCase):
         cls.client_key = MLDSA65PrivateKey.generate()
         cls.server_key = MLDSA65PrivateKey.generate()
 
-    def live(self, client_work, server_work, *, ipv6=False, drop_ready=False, faults=False, drop_close_ack=False):
+    def live(self, client_work, server_work, *, ipv6=False, drop_ready=False, faults=False, drop_close_ack=False, drop_sequence=0):
         family, host = (socket.AF_INET6, '::1') if ipv6 else (socket.AF_INET, '127.0.0.1')
         try:
             listener = t.udp(family)
@@ -608,7 +794,7 @@ class SessionSocketTests(unittest.TestCase):
         thread.start()
         try:
             with t.udp(family) as sock:
-                carrier = _FaultSocket(sock) if faults else sock
+                carrier = _FaultSocket(sock, drop_sequence=drop_sequence) if faults else sock
                 with s.connect(carrier, endpoint, self.client_key, self.server_key.public_key(), 6) as connection:
                     if faults: carrier.data_sid = connection._data_sid
                     client_work(connection)
@@ -621,8 +807,8 @@ class SessionSocketTests(unittest.TestCase):
                     if faults:
                         grouped = defaultdict(list)
                         for raw in carrier.recorded: grouped[t._sequence(raw)].append(raw)
-                        self.assertGreaterEqual(len(grouped[0]), 2)
-                        self.assertTrue(all(raw == grouped[0][0] for raw in grouped[0]))
+                        self.assertGreaterEqual(len(grouped[drop_sequence]), 2)
+                        self.assertTrue(all(raw == grouped[drop_sequence][0] for raw in grouped[drop_sequence]))
         finally:
             thread.join(7)
         self.assertFalse(thread.is_alive(), 'server did not stop on acknowledged CLOSE')
@@ -683,6 +869,40 @@ class SessionSocketTests(unittest.TestCase):
                     self.assertTrue(set(expected) <= finished)
                     self.assertEqual(Counter(directs), Counter([b'', b'control', b'cancelled']))
                 self.live(client, server, ipv6=ipv6)
+
+    def test_real_midflight_loss_uses_exact_fast_repair(self):
+        def server(connection):
+            seen = set()
+            until = time.monotonic() + 5
+            while time.monotonic() < until:
+                event = connection.poll(min(until, time.monotonic() + .01))
+                if event is None:
+                    continue
+                if event.kind == 'Direct':
+                    self.assertEqual(len(event.data), 1000)
+                    self.assertEqual(event.data, event.data[:1] * 1000)
+                    self.assertNotIn(event.data[0], seen)
+                    seen.add(event.data[0])
+                    if len(seen) == 20:
+                        connection.queue_direct(b'verified all')
+                elif event.kind == 'Closed':
+                    self.assertEqual(len(seen), 20)
+                    return
+            self.fail('midflight loss receiver did not finish')
+
+        def client(connection):
+            for index in range(20):
+                connection.queue_direct(bytes([index]) * 1000)
+            until = time.monotonic() + 5
+            while time.monotonic() < until:
+                event = connection.poll(min(until, time.monotonic() + .01))
+                if event is not None and event.kind == 'Direct':
+                    self.assertEqual(event.data, b'verified all')
+                    self.assertGreater(connection.stats['fast_retransmissions'], 0)
+                    return
+            self.fail('midflight loss sender did not receive confirmation')
+
+        self.live(client, server, faults=True, drop_sequence=3)
 
     def test_real_loss_reorder_duplicate_and_exact_retransmission(self):
         accepted = []

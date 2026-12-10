@@ -1,0 +1,457 @@
+{
+  "date": "2026-12-10",
+  "qlf5_interrupted_language_switch": [
+    {
+      "basis": true,
+      "direction": "python-to-rust",
+      "final_checkpoint": {
+        "offset": 25165841,
+        "operation_id": "d6efd50f1aecae2385e7ce6f3cf7242b",
+        "phase": 2,
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d"
+      },
+      "interrupted_checkpoint": {
+        "offset": 8388608,
+        "operation_id": "d6efd50f1aecae2385e7ce6f3cf7242b",
+        "phase": 1,
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d"
+      },
+      "passed": true,
+      "size": 25165841
+    },
+    {
+      "basis": true,
+      "direction": "rust-to-python",
+      "final_checkpoint": {
+        "offset": 25165841,
+        "operation_id": "644ddceb9d1d68950c670cc738c4f353",
+        "phase": 2,
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d"
+      },
+      "interrupted_checkpoint": {
+        "offset": 8388608,
+        "operation_id": "644ddceb9d1d68950c670cc738c4f353",
+        "phase": 1,
+        "sha256": "b990b5b787537279a3c7ef0dce3b4c4a61b026ec433f11854c977160d04e175d"
+      },
+      "passed": true,
+      "size": 25165841
+    }
+  ],
+  "qlf6": {
+    "committed_reaffirmation": [
+      {
+        "delay_ms": 0.0,
+        "direction": "python-to-rust",
+        "drop_every": 0,
+        "ip_protocol": null,
+        "ipv6": false,
+        "literal": false,
+        "passed": true,
+        "receipt": {
+          "encoded_size": 0,
+          "merkle_root": "a9f14b63fb04ae54ca916bc05100a7240f797a2473f7ad52935b7c4a42ef59f3",
+          "reassigned_shards": 0,
+          "recovered_lanes": 0,
+          "resumed_bytes": 131089,
+          "resumed_from": 131089,
+          "sha256": "94a74b8bbd09bb103426a02619308f867c115eaf2dd600e920b6ac624eb813d3",
+          "size": 131089,
+          "verified_shards": 3
+        },
+        "receiver_exit": 0,
+        "resume": false,
+        "sender_exit": 0,
+        "size": 131089
+      },
+      {
+        "delay_ms": 0.0,
+        "direction": "rust-to-python",
+        "drop_every": 0,
+        "ip_protocol": null,
+        "ipv6": false,
+        "literal": false,
+        "passed": true,
+        "receipt": {
+          "encoded_size": 0,
+          "merkle_root": "a9f14b63fb04ae54ca916bc05100a7240f797a2473f7ad52935b7c4a42ef59f3",
+          "reassigned_shards": 0,
+          "recovered_lanes": 0,
+          "resumed_bytes": 131089,
+          "resumed_from": 131089,
+          "sha256": "94a74b8bbd09bb103426a02619308f867c115eaf2dd600e920b6ac624eb813d3",
+          "size": 131089,
+          "verified_shards": 3
+        },
+        "receiver_exit": 0,
+        "resume": false,
+        "sender_exit": 0,
+        "size": 131089
+      }
+    ],
+    "cross_window_resume": [
+      {
+        "delay_ms": 0.0,
+        "direction": "python-to-rust",
+        "drop_every": 0,
+        "ip_protocol": null,
+        "ipv6": false,
+        "literal": false,
+        "passed": true,
+        "receipt": {
+          "encoded_size": 154191,
+          "merkle_root": "b986b234dc39e80b562014a46c0c13ee5a10731467381a5870a7d624717a3c63",
+          "reassigned_shards": 0,
+          "recovered_lanes": 0,
+          "resumed_bytes": 196608,
+          "resumed_from": 0,
+          "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+          "size": 8388625,
+          "verified_shards": 129
+        },
+        "receiver_exit": 0,
+        "resume": true,
+        "sender_exit": 0,
+        "size": 8388625
+      },
+      {
+        "delay_ms": 0.0,
+        "direction": "rust-to-python",
+        "drop_every": 0,
+        "ip_protocol": null,
+        "ipv6": false,
+        "literal": false,
+        "passed": true,
+        "receipt": {
+          "encoded_size": 154191,
+          "merkle_root": "b986b234dc39e80b562014a46c0c13ee5a10731467381a5870a7d624717a3c63",
+          "reassigned_shards": 0,
+          "recovered_lanes": 0,
+          "resumed_bytes": 196608,
+          "resumed_from": 0,
+          "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+          "size": 8388625,
+          "verified_shards": 129
+        },
+        "receiver_exit": 0,
+        "resume": true,
+        "sender_exit": 0,
+        "size": 8388625
+      }
+    ],
+    "empty": [
+      {
+        "delay_ms": 0.0,
+        "direction": "python-to-rust",
+        "drop_every": 0,
+        "ip_protocol": null,
+        "ipv6": false,
+        "literal": false,
+        "passed": true,
+        "receipt": {
+          "encoded_size": 0,
+          "merkle_root": "3c475a765d8d7fcac72ff3a08c2459374a54cb68b4ebe015555b237c45f7f866",
+          "reassigned_shards": 0,
+          "recovered_lanes": 0,
+          "resumed_bytes": 0,
+          "resumed_from": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0,
+          "verified_shards": 0
+        },
+        "receiver_exit": 0,
+        "resume": false,
+        "sender_exit": 0,
+        "size": 0
+      },
+      {
+        "delay_ms": 0.0,
+        "direction": "rust-to-python",
+        "drop_every": 0,
+        "ip_protocol": null,
+        "ipv6": false,
+        "literal": false,
+        "passed": true,
+        "receipt": {
+          "encoded_size": 0,
+          "merkle_root": "3c475a765d8d7fcac72ff3a08c2459374a54cb68b4ebe015555b237c45f7f866",
+          "reassigned_shards": 0,
+          "recovered_lanes": 0,
+          "resumed_bytes": 0,
+          "resumed_from": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0,
+          "verified_shards": 0
+        },
+        "receiver_exit": 0,
+        "resume": false,
+        "sender_exit": 0,
+        "size": 0
+      }
+    ],
+    "ipv6_resume_loss": [
+      {
+        "delay_ms": 2.0,
+        "direction": "python-to-rust",
+        "drop_every": 97,
+        "ip_protocol": null,
+        "ipv6": true,
+        "literal": false,
+        "passed": true,
+        "receipt": {
+          "encoded_size": 154191,
+          "merkle_root": "b986b234dc39e80b562014a46c0c13ee5a10731467381a5870a7d624717a3c63",
+          "reassigned_shards": 0,
+          "recovered_lanes": 0,
+          "resumed_bytes": 196608,
+          "resumed_from": 0,
+          "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+          "size": 8388625,
+          "verified_shards": 129
+        },
+        "receiver_exit": 0,
+        "relay": {
+          "forward_packets": 603,
+          "forwarded": 1208,
+          "intentional_drops": 12,
+          "peak_queued_packets": 21,
+          "qlp_bytes": 259949,
+          "received": 1220,
+          "reverse_packets": 617
+        },
+        "resume": true,
+        "sender_exit": 0,
+        "size": 8388625
+      },
+      {
+        "delay_ms": 2.0,
+        "direction": "rust-to-python",
+        "drop_every": 97,
+        "ip_protocol": null,
+        "ipv6": true,
+        "literal": false,
+        "passed": true,
+        "receipt": {
+          "encoded_size": 154191,
+          "merkle_root": "b986b234dc39e80b562014a46c0c13ee5a10731467381a5870a7d624717a3c63",
+          "reassigned_shards": 0,
+          "recovered_lanes": 0,
+          "resumed_bytes": 196608,
+          "resumed_from": 0,
+          "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+          "size": 8388625,
+          "verified_shards": 129
+        },
+        "receiver_exit": 0,
+        "relay": {
+          "forward_packets": 530,
+          "forwarded": 1197,
+          "intentional_drops": 12,
+          "peak_queued_packets": 21,
+          "qlp_bytes": 261787,
+          "received": 1209,
+          "reverse_packets": 679
+        },
+        "resume": true,
+        "sender_exit": 0,
+        "size": 8388625
+      }
+    ],
+    "literal_window": [
+      {
+        "delay_ms": 0.0,
+        "direction": "python-to-rust",
+        "drop_every": 0,
+        "ip_protocol": null,
+        "ipv6": false,
+        "literal": true,
+        "passed": true,
+        "receipt": {
+          "encoded_size": 8411974,
+          "merkle_root": "b986b234dc39e80b562014a46c0c13ee5a10731467381a5870a7d624717a3c63",
+          "reassigned_shards": 0,
+          "recovered_lanes": 0,
+          "resumed_bytes": 0,
+          "resumed_from": 0,
+          "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+          "size": 8388625,
+          "verified_shards": 129
+        },
+        "receiver_exit": 0,
+        "resume": false,
+        "sender_exit": 0,
+        "size": 8388625
+      },
+      {
+        "delay_ms": 0.0,
+        "direction": "rust-to-python",
+        "drop_every": 0,
+        "ip_protocol": null,
+        "ipv6": false,
+        "literal": true,
+        "passed": true,
+        "receipt": {
+          "encoded_size": 8411974,
+          "merkle_root": "b986b234dc39e80b562014a46c0c13ee5a10731467381a5870a7d624717a3c63",
+          "reassigned_shards": 0,
+          "recovered_lanes": 0,
+          "resumed_bytes": 0,
+          "resumed_from": 0,
+          "sha256": "de22afbab3dff99d3449003b3a76e4aaee9d3131d0767f5ddfef2fb4a1263ba4",
+          "size": 8388625,
+          "verified_shards": 129
+        },
+        "receiver_exit": 0,
+        "resume": false,
+        "sender_exit": 0,
+        "size": 8388625
+      }
+    ],
+    "observed_256_mib_rotation": [
+      {
+        "delay_ms": 0.0,
+        "direction": "python-to-rust",
+        "drop_every": 0,
+        "ip_protocol": null,
+        "ipv6": false,
+        "literal": false,
+        "passed": true,
+        "receipt": {
+          "encoded_size": 7041762,
+          "merkle_root": "111d98fd620808291a65c3ddc55c111c9cebf3ee82b34dfeb65417f7e651b7af",
+          "reassigned_shards": 0,
+          "recovered_lanes": 0,
+          "resumed_bytes": 0,
+          "resumed_from": 0,
+          "sha256": "bdbac660537b789c09f8c2fd5cc5f914a1ac61930dc940adea05f78cade2912a",
+          "size": 268435473,
+          "verified_shards": 4097
+        },
+        "receiver_exit": 0,
+        "relay": {
+          "forward_packets": 18896,
+          "forwarded": 37982,
+          "init_associations": 2,
+          "init_fragments": 8,
+          "peak_queued_packets": 1,
+          "qlp_bytes": 10078500,
+          "received": 37982,
+          "reverse_packets": 19086
+        },
+        "resume": false,
+        "sender_exit": 0,
+        "size": 268435473
+      },
+      {
+        "delay_ms": 0.0,
+        "direction": "rust-to-python",
+        "drop_every": 0,
+        "ip_protocol": null,
+        "ipv6": false,
+        "literal": false,
+        "passed": true,
+        "receipt": {
+          "encoded_size": 7041762,
+          "merkle_root": "111d98fd620808291a65c3ddc55c111c9cebf3ee82b34dfeb65417f7e651b7af",
+          "reassigned_shards": 0,
+          "recovered_lanes": 0,
+          "resumed_bytes": 0,
+          "resumed_from": 0,
+          "sha256": "bdbac660537b789c09f8c2fd5cc5f914a1ac61930dc940adea05f78cade2912a",
+          "size": 268435473,
+          "verified_shards": 4097
+        },
+        "receiver_exit": 0,
+        "relay": {
+          "forward_packets": 18590,
+          "forwarded": 43285,
+          "init_associations": 2,
+          "init_fragments": 8,
+          "peak_queued_packets": 1,
+          "qlp_bytes": 10412888,
+          "received": 43285,
+          "reverse_packets": 24695
+        },
+        "resume": false,
+        "sender_exit": 0,
+        "size": 268435473
+      }
+    ]
+  },
+  "qls6_fault_cases": [
+    {
+      "case": "python-to-rust/direct",
+      "faults": {
+        "corrupted_record": 2,
+        "delayed_record": 4,
+        "dropped_ready": 1,
+        "dropped_record": 4,
+        "duplicated_record": 4
+      },
+      "handshakes": 1,
+      "verified": 3
+    },
+    {
+      "case": "rust-to-python/direct",
+      "faults": {
+        "corrupted_record": 2,
+        "delayed_record": 4,
+        "dropped_ready": 1,
+        "dropped_record": 4,
+        "duplicated_record": 4
+      },
+      "handshakes": 1,
+      "verified": 3
+    },
+    {
+      "case": "python-to-rust/stream",
+      "faults": {
+        "corrupted_record": 4,
+        "delayed_record": 3,
+        "dropped_ready": 1,
+        "dropped_record": 4,
+        "duplicated_record": 4
+      },
+      "handshakes": 1,
+      "verified": 3
+    },
+    {
+      "case": "rust-to-python/stream",
+      "faults": {
+        "corrupted_record": 2,
+        "delayed_record": 4,
+        "dropped_ready": 1,
+        "dropped_record": 4,
+        "duplicated_record": 3
+      },
+      "handshakes": 1,
+      "verified": 3
+    },
+    {
+      "case": "python-to-rust/shard",
+      "faults": {
+        "corrupted_record": 3,
+        "delayed_record": 4,
+        "dropped_ready": 1,
+        "dropped_record": 4,
+        "duplicated_record": 4
+      },
+      "handshakes": 1,
+      "verified": 3
+    },
+    {
+      "case": "rust-to-python/shard",
+      "faults": {
+        "corrupted_record": 3,
+        "delayed_record": 2,
+        "dropped_ready": 1,
+        "dropped_record": 3,
+        "duplicated_record": 4
+      },
+      "handshakes": 1,
+      "verified": 3
+    }
+  ],
+  "schema_version": 1,
+  "scope": "Local functional regression evidence; not WAN qualification or an external audit. Exact-commit hosted gates are attached to the pull request."
+}

@@ -1,5 +1,9 @@
 # Quantum Leap 6.1.0 operator tools
 
+This records the original 6.1 tool contract. For current QLF6 negotiation and
+recovery, use the [6.2.0 tools guide](TOOLS_6_2.md). QLHttp implementation has moved
+to 6.2.1; the previously proposed 6.1.1 is skipped.
+
 QL6.1.0 introduces commands for using Quantum Leap between machines whose
 identities you already trust. `QLConnect` establishes a real authenticated
 connection. `QLCP` uses that connection to authorize a resumable file copy.
@@ -241,7 +245,7 @@ have a platform limit; select a shorter `--home` path.
 The [tools control contract](TOOLS_CONTROL_V1.md) describes framing, negotiation,
 heartbeats, copy authorization and local IPC for implementers.
 
-[QLHttp](QLHTTP_DRAFT.md) is a draft for 6.1.1. QL6.1.0 includes no HTTP listener,
+[QLHttp](QLHTTP_DRAFT.md) is now a draft for 6.2.1. QL6.1.0 includes no HTTP listener,
 HTTP parser, browser gateway or QLHttp executable. See the
 [ecosystem roadmap](ECOSYSTEM_ROADMAP.md) for proposed QLSync, discovery, inspection
 and application tools, with the reason for each proposal.

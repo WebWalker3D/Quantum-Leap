@@ -1,8 +1,9 @@
 # QL tools control application v1
 
-This document describes the Python operator application's deployed 6.1.0
-contract. It is separate from the future [QLHttp profile](QLHTTP_DRAFT.md).
-The public [tools guide](TOOLS_6_1.md) covers normal operation.
+This document describes the Python operator application's 6.2.0 contract and
+its backward-compatible extensions to 6.1.0. It is separate from the future
+[QLHttp profile](QLHTTP_DRAFT.md). The public [tools guide](TOOLS_6_2.md)
+covers normal operation.
 
 ## Layers and identity
 
@@ -24,6 +25,15 @@ the server's write policy and maximum file size. A connection becomes
 `connected` only after negotiation and a matching fresh authenticated pong.
 Trust records are checked again during use. A pin or endpoint change closes
 the old session.
+
+6.2.0 retains the exact legacy hello request and `bulk:"QLF5"` response marker,
+adding `bulk_profiles:["qlf6","qlf5"]`. A missing profile field means QLF5 only.
+An offered list has 1–8 unique ASCII alphanumeric names, each 1–16 bytes, and
+must retain `qlf5` consistently with the legacy marker. Unknown future names
+do not become supported profiles. A malformed offer terminates negotiation.
+The client selects QLF6 only from this authenticated offer, before preparing
+the source or requesting a remote job. Explicitly requiring an unavailable
+profile fails locally. No operation changes profile after it begins.
 
 ## Control framing
 
@@ -50,7 +60,7 @@ increasing positive integer below 2^63 within this connection; `command` is text
 
 | Command | Arguments | Result |
 |---|---|---|
-| `prepare` | `direction`, relative `path`, `literal`, phase `timeout`, optional `transfer_timeout`; push also includes the complete `manifest` | Prepared worker's data port, random 32-byte token and exact manifest |
+| `prepare` | `direction`, relative `path`, `literal`, phase `timeout`, optional `transfer_timeout`; push also includes the complete `manifest`; QLF6 adds `profile:"qlf6"` | Prepared worker's data port, random 32-byte token, selected profile and exact manifest |
 | `finish` | Current or last job `token`; optional matching `operation_id` | Actual running status or the worker's terminal result |
 | `cancel` | Exact current job `token` | Cancellation requested, or an already completed result |
 
@@ -66,6 +76,11 @@ The manifest has exactly `operation_id`, `size`, `digest`, `basis_size`,
 binary values. It uses the existing QLF5 meanings. QLCP disallows a peer-selected
 basis, binds the operation identifier to the remote path, and requires the data
 channel's manifest to equal the control-authorized manifest before mutation.
+For QLF6 the manifest additionally requires `merkle_root`, a 32-byte lowercase
+hexadecimal commitment. Other extra fields are rejected. QLF5 requests omit
+`profile` for compatibility with 6.1.0 servers. A missing ready-profile field
+means QLF5; any different profile from the selected request is rejected and
+the exact prepared token is cancelled before the caller opens transfer resources.
 
 ## Heartbeats and closure
 
@@ -97,9 +112,11 @@ duplicate probes are bounded and rate limited so a lost acknowledgement can be
 recovered. Malformed or unrelated datagrams are discarded within deadlines.
 
 The token is rendezvous authorization, not an encryption key or a replacement
-for peer authentication. Bulk bytes use unchanged QLF5 mutual pinned handshakes,
-8 MiB segments, hashes, durable checkpointing and no-replace publication. Both
-sides enforce the authorized manifest. Control remains available while the
+for peer authentication. Legacy bulk uses unchanged QLF5 pinned handshakes,
+8 MiB segments and prefix checkpoints. QLF6 uses a separate pinned QLS6
+association, four logical lanes, verified shard checkpoints and both SHA-256
+and Merkle commitment, as defined in [FILE_V6.md](FILE_V6.md). Both profiles
+enforce the authorized manifest and no-replace publication. Control remains available while the
 worker hashes/transfers. Filesystem synchronization errors remain fatal; resource
 cleanup cannot replace a confirmed file receipt or the original failure.
 
@@ -108,11 +125,26 @@ cleanup cannot replace a confirmed file receipt or the original failure.
 Local IPC uses one request/response per private Unix-domain stream socket. Its
 framing and bounds match the control encoding; requests use `command,args`
 without a network request ID. Allowed operations are `status`, `ping`,
-`disconnect`, `prepare`, `finish`, and `cancel`. Filesystem ownership/modes,
+`disconnect`, `prepare`, `finish`, `cancel`, and the local-only `progress` update.
+Filesystem ownership/modes,
 peer credentials where available, and per-role locks protect the endpoint.
 Stale sockets are replaced only after ownership and inode checks; no process is
 signalled using a PID read from status or a file. RPC uses one absolute monotonic
 deadline across connect, send and every receive.
+
+`progress` is never sent to the remote tools service. It reports diagnostics
+from a local QLF6 client worker to its owning agent using the exact active job
+token. Its `metrics` object may contain only `verified_shards`,
+`reassigned_shards`, `recovered_lanes`, `active_lanes`, `encoded_size` and
+`durable_prefix`, each a nonnegative u64 integer; active lanes cannot exceed4.
+It cannot replace job identity, manifest, lifecycle outcome or a receipt.
+Stale tokens are rejected. Diagnostic failure cannot change a copy's outcome.
+
+Status adds `supported_bulk_profiles` and, where learned from the authenticated
+server hello, `peer_bulk_profiles`. An inbound connection does not claim to know
+the client's full capabilities from the legacy hello. Session RTT/recovery
+counters and current bulk diagnostics retain their documented meanings;
+encoded payload bytes are not a full network traffic count.
 
 The active home contains an ML-DSA seed, public export, versioned host database
 and private runtime directory. No session traffic keys are saved. The file

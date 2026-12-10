@@ -1,5 +1,27 @@
 # Quantum Leap changes
 
+## 6.2.0 / SRP/3 transfer and recovery — 10 December 2026
+
+- Fix persistent-session polling so a scheduling wake cannot discard an already
+  acquired datagram; retain the legacy one-shot hard-deadline behavior.
+
+- Add the explicit QLF6 profile in Rust and Python: receiver-adaptive grants,
+  four logical QLS6 lanes, verified 64 KiB shards in bounded 8 MiB windows,
+  granular durable resume, bounded reassignment and final Merkle commitment.
+- Preserve conventional whole-file SHA-256, pinned peers, private checkpoints,
+  anchored exports, no-replace publication and verified completion receipts.
+- Improve QLS6 loss recovery with authenticated later-progress evidence while
+  retaining exact-ciphertext repair, reordering tolerance and aggregate pacing.
+- Let QLCP negotiate QLF6 explicitly, retain QLF5 compatibility and expose
+  selected profiles and recovery diagnostics. Add low-level profile selection.
+- Adapt shared primitives from Shard Rush 0.4.0/SRP/3 with independent streaming
+  Merkle calculation and matching Rust/Python vectors; import no TCP/TLS engine.
+- Skip the planned 6.1.1. Move QLHttp implementation to **6.2.1**; retain its
+  specification without introducing an HTTP runtime.
+
+See [release notes](docs/releases/v6.2.0.md), the [tools guide](docs/TOOLS_6_2.md),
+[QLF6 contract](docs/FILE_V6.md), and [validation record](docs/audits/V6_2_VALIDATION.md).
+
 ## 6.1.0 / connected-host tools — 10 December 2026
 
 - Add QLCP, QLStatus, QLConnect and QLDisconnect, with lowercase aliases and the

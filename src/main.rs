@@ -23,7 +23,7 @@ mod session_cli;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use quantum_leap::{
     carrier::{Carrier, deadline, usable_ip},
-    crypto, file_transfer,
+    crypto, file_transfer, file_v6,
     files::{read_pin, read_regular, validate_output_path, write_new},
     message::MAX_MESSAGE,
     object, transport,
@@ -117,6 +117,8 @@ enum Command {
         operation_id: Option<[u8; 16]>,
         #[arg(long, value_parser = timeout_seconds)]
         transfer_timeout: Option<f64>,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u8).range(5..=6))]
+        protocol: u8,
     },
     ReceiveFile {
         #[command(flatten)]
@@ -130,6 +132,8 @@ enum Command {
         max_file_size: u64,
         #[arg(long, value_parser = timeout_seconds)]
         transfer_timeout: Option<f64>,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u8).range(5..=6))]
+        protocol: u8,
     },
 }
 
@@ -510,6 +514,7 @@ fn send_large_file(
     literal: bool,
     operation_id: Option<[u8; 16]>,
     transfer_timeout: Option<f64>,
+    file_profile: u8,
 ) -> io::Result<()> {
     let (dest, protocol) = args.common.endpoint(args.host, true);
     let local = if let Some(ip) = args.local_ip {
@@ -526,6 +531,29 @@ fn send_large_file(
         Ipv4Addr::UNSPECIFIED.into()
     };
     let (me, peer) = args.common.keys()?;
+    if file_profile == 6 {
+        if basis.is_some() {
+            return Err(error(
+                "QLF6 does not accept an external basis; use --protocol 5 for explicit basis reuse",
+            ));
+        }
+        let mut prepared = file_v6::prepare_source(
+            &args.input,
+            &me,
+            &peer,
+            file_v6::SendOptions {
+                basis: None,
+                operation_id,
+                literal_only: literal,
+                timeout: Duration::from_secs_f64(args.common.timeout),
+                transfer_timeout: transfer_timeout.map(Duration::from_secs_f64),
+            },
+        )?;
+        let mut socket = Carrier::bind(SocketAddr::new(local, 0), protocol)?;
+        let receipt = file_v6::send_file_on(&mut socket, dest, &me, &peer, &mut prepared)?;
+        report_v6_receipt("Received authenticated file receipt", &receipt);
+        return Ok(());
+    }
     let mut prepared = file_transfer::prepare_source(
         &args.input,
         &me,
@@ -559,9 +587,40 @@ fn receive_large_file(
     basis: Option<PathBuf>,
     max_file_size: u64,
     transfer_timeout: Option<f64>,
+    file_profile: u8,
 ) -> io::Result<()> {
     let (address, protocol) = args.common.endpoint(args.bind, false);
     let (me, peer) = args.common.keys()?;
+    if file_profile == 6 {
+        if basis.is_some() || args.credit != 2048 {
+            return Err(error(
+                "QLF6 uses fixed QLS6 credits and no external basis; --basis and custom --credit require --protocol 5",
+            ));
+        }
+        let mut store = file_v6::Store::open(
+            &args.output,
+            &state_dir,
+            &me,
+            &peer,
+            file_v6::StoreOptions {
+                basis: None,
+                max_file_size,
+                timeout: Duration::from_secs_f64(args.common.timeout),
+                transfer_timeout: transfer_timeout.map(Duration::from_secs_f64),
+            },
+        )?;
+        let mut socket = Carrier::bind(address, protocol)?;
+        let version = if address.is_ipv6() { "IPv6" } else { "IPv4" };
+        let endpoint = match protocol {
+            Some(p) => format!("{} (raw {version} protocol {p})", args.bind),
+            None => socket.local_addr()?.to_string(),
+        };
+        writeln!(io::stdout().lock(), "Listening on {endpoint}")?;
+        io::stdout().flush()?;
+        let receipt = file_v6::receive_file_on(&mut socket, &me, &peer, &mut store, args.credit)?;
+        report_v6_receipt("Accepted file", &receipt);
+        return Ok(());
+    }
     let mut store = file_transfer::Store::open(
         &args.output,
         &state_dir,
@@ -594,6 +653,24 @@ fn receive_large_file(
         hex(&receipt.digest)
     );
     Ok(())
+}
+
+fn report_v6_receipt(status: &str, receipt: &file_v6::FileReceipt) {
+    let _ = writeln!(
+        io::stdout().lock(),
+        "{status}. Operation ID {}. Logical bytes {}. Durable bytes {}. Resumed from {}. Encoded bytes {}. SHA-256 {}. Profile QLF6. Merkle {}. Verified shards {}. Reassigned shards {}. Recovered lanes {}. Reused verified bytes {}",
+        hex(&receipt.operation_id),
+        receipt.size,
+        receipt.size,
+        receipt.resumed_from,
+        receipt.encoded_size,
+        hex(&receipt.digest),
+        hex(&receipt.merkle_root),
+        receipt.verified_shards,
+        receipt.reassigned_shards,
+        receipt.recovered_lanes,
+        receipt.resumed_bytes
+    );
 }
 
 fn run(command: Command) -> io::Result<()> {
@@ -672,8 +749,16 @@ fn run(command: Command) -> io::Result<()> {
             literal,
             operation_id,
             transfer_timeout,
+            protocol,
         } => {
-            return send_large_file(args, basis, literal, operation_id, transfer_timeout);
+            return send_large_file(
+                args,
+                basis,
+                literal,
+                operation_id,
+                transfer_timeout,
+                protocol,
+            );
         }
         Command::ReceiveFile {
             args,
@@ -681,8 +766,16 @@ fn run(command: Command) -> io::Result<()> {
             basis,
             max_file_size,
             transfer_timeout,
+            protocol,
         } => {
-            return receive_large_file(args, state_dir, basis, max_file_size, transfer_timeout);
+            return receive_large_file(
+                args,
+                state_dir,
+                basis,
+                max_file_size,
+                transfer_timeout,
+                protocol,
+            );
         }
     }
     Ok(())

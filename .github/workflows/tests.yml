@@ -60,7 +60,7 @@ jobs:
           python tools/check_file_vectors.py
       - name: Verify sdist-built wheel outside the source tree
         run: python tools/check_distribution.py
-      - name: Verify 6.1 operator tools with working local IPC
+      - name: Verify 6.2 operator tools with working local IPC
         run: |
           python - <<'PY'
           import unittest
@@ -75,6 +75,7 @@ jobs:
           python -O -m unittest discover -s tests -p 'test_file*.py' -v
           python -O -m unittest discover -s tests -p 'test_session*.py' -v
           python -O -m unittest discover -s tests -p test_shards.py -v
+          python -O -m unittest discover -s tests -p test_transfer_policy.py -v
           python -O -m unittest discover -s tests -p 'test_ql_*.py' -v
       - name: Run native raw-IP carrier tests with local privileges
         if: matrix.python-version == '3.12'
@@ -140,6 +141,16 @@ jobs:
         run: |
           python tools/file_interop.py --size 16777233 --basis --ipv6
           python tools/file_interop.py --size 25165841 --basis --resume-after-segments 1 --switch-languages
+      - name: Verify QLF6 windows, sparse resume and final receipt reconciliation
+        run: |
+          python tools/file_v6_interop.py --size 0
+          python tools/file_v6_interop.py --size 8388625 --resume
+          python tools/file_v6_interop.py --size 524305 --resume --ipv6
+          python tools/file_v6_interop.py --size 131089 --reaffirm
+          python tools/file_v6_interop.py --size 1048593 --literal
+          python tools/file_v6_interop.py --size 268435473 --mode mixed --expect-associations 2 --timeout 180
+      - name: Verify QLF6 through bounded packet loss and latency
+        run: python tools/file_v6_interop.py --size 262161 --resume --literal --ipv6 --drop-every 17 --delay-ms 10 --timeout 180
       - name: Verify cross-language failures, reordering and acceptance outcomes
         run: python -O tools/fault_matrix.py
       - name: Verify eight-MiB messages at injected latency
@@ -171,6 +182,12 @@ jobs:
           sudo "$(command -v python)" tools/file_interop.py --ip-protocol 254 --size 8388625
           sudo "$(command -v python)" tools/file_interop.py --ip-protocol 253 --ipv6 --size 8388625
           sudo "$(command -v python)" tools/file_interop.py --ip-protocol 254 --ipv6 --size 8388625
+      - name: Verify QLF6 over native IPv4 and IPv6
+        run: |
+          sudo "$(command -v python)" tools/file_v6_interop.py --ip-protocol 253 --size 262161 --resume
+          sudo "$(command -v python)" tools/file_v6_interop.py --ip-protocol 254 --size 262161 --resume
+          sudo "$(command -v python)" tools/file_v6_interop.py --ip-protocol 253 --ipv6 --size 262161 --resume
+          sudo "$(command -v python)" tools/file_v6_interop.py --ip-protocol 254 --ipv6 --size 262161 --resume
       - name: Verify native socket fragmentation policy
         run: |
           test_bin=$(cargo +1.100.1 test --locked --lib --no-run --message-format=json | python -c 'import json,sys; print(next(x["executable"] for line in sys.stdin if (x:=json.loads(line)).get("profile",{}).get("test") and x.get("executable")))')
@@ -205,7 +222,7 @@ jobs:
           cargo = tomllib.loads((root / 'Cargo.toml').read_text())['package']['version']
           subject = subprocess.check_output(['git', 'show', '-s', '--format=%s', 'HEAD'], text=True).strip()
           head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-          if not re.fullmatch(r'6\.1\.[0-9]+', version) or cargo != version:
+          if not re.fullmatch(r'6\.[0-9]+\.[0-9]+', version) or cargo != version:
               raise SystemExit('Release versions must agree and belong to V6')
           if subject != f'Release Quantum Leap v{version}' or head != os.environ['GITHUB_SHA']:
               raise SystemExit('Release must name this exact tested source commit and version')

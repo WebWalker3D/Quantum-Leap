@@ -39,7 +39,7 @@ import time
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
 
 from . import carriers, crypto, session, transport
-from .ql_control import (APP, MAX_MESSAGE, MAX_PENDING, Framer, ToolError, decode,
+from .ql_control import (APP, BULK_PROFILES, MAX_MESSAGE, MAX_PENDING, Framer, ToolError, bulk_profiles, copy_metrics, decode,
                          connect_daemon, disconnect_daemon, duration, failure,
                          framed, request, result, rpc, success)
 
@@ -288,6 +288,7 @@ class _Agent:
         self.control_stream = None
         self.framer = Framer()
         self.hello = False
+        self.peer_bulk_profiles = None
         self.outbox = []
         self.pending = {}
         self.next_id, self.last_request_id = 1, 0
@@ -336,6 +337,8 @@ class _Agent:
                 "session_id": None if self.connection is None else self.connection._base_sid.hex(),
                 "carrier": "udp6" if self.sock.family == socket.AF_INET6 else "udp4",
                 "bulk_active": job is not None, "bulk": job, "last_error": self.last_error,
+                "supported_bulk_profiles": list(BULK_PROFILES),
+                "peer_bulk_profiles": (None if self.peer_bulk_profiles is None else list(self.peer_bulk_profiles)),
                 "stats": stats}
 
     def _set_connection(self, connection):
@@ -348,6 +351,7 @@ class _Agent:
         self.session_started = time.monotonic()
         self.next_heartbeat = self.session_started
         self.hello = False
+        self.peer_bulk_profiles = None
         self.control_stream = None
         self.framer = Framer()
         self.outbox.clear()
@@ -397,7 +401,7 @@ class _Agent:
             local.deadline = sent + HEARTBEAT_TIMEOUT + 1.
 
     def local(self, client, command, args):
-        if command not in {"status", "ping", "disconnect", "prepare", "finish", "cancel"}:
+        if command not in {"status", "ping", "disconnect", "prepare", "finish", "cancel", "progress"}:
             raise ToolError("invalid", "unknown agent command")
         if command in {"status", "ping", "disconnect"} and args:
             raise ToolError("invalid", "this command takes no arguments")
@@ -418,13 +422,27 @@ class _Agent:
             return None
         if self.role != "client":
             raise ToolError("invalid", "copy commands use the outbound agent role")
+        if command == "progress":
+            if set(args) != {"token", "metrics"}:
+                raise ToolError("invalid", "progress requires one job token and bounded metrics")
+            token = _job_arguments({"token": args["token"]}, "finish")
+            counters = copy_metrics(args["metrics"])
+            if (self.remote_job is None or self.remote_job.get("token") != token
+                    or self.remote_job.get("profile") != "qlf6"):
+                raise ToolError("not_found", "QLF6 job token is no longer active")
+            self.remote_job.update(counters)
+            self.remote_job["state"] = "transferring"
+            return {"updated": True, "token": token}
         if command == "prepare" and self.remote_job is not None:
             raise ToolError("busy", "one bulk job is already active on this connection")
+        if command == "prepare" and args.get("profile", "qlf5") not in (self.peer_bulk_profiles or ()):
+            raise ToolError("unsupported_profile", "copy protocol was not offered by the connected peer")
         if command in {"finish", "cancel"}:
             _job_arguments(args, command)
         self._send_request(command, args, client)
         if command == "prepare":
-            self.remote_job = {"state": "preparing", "direction": args.get("direction"), "path": args.get("path")}
+            self.remote_job = {"state": "preparing", "direction": args.get("direction"), "path": args.get("path"),
+                               "profile": args.get("profile", "qlf5")}
         return None
 
     def _server_message(self, value):
@@ -440,6 +458,7 @@ class _Agent:
                 raise ToolError("protocol", "tool application hello mismatch")
             self.hello = True
             self._reply(identifier, {"app": APP, "bulk": "QLF5", "write": self.allow_write,
+                                     "bulk_profiles": list(BULK_PROFILES),
                                      "max_file_size": self.maximum})
             return
         try:
@@ -501,12 +520,15 @@ class _Agent:
         try:
             answer = result({key: item for key, item in value.items() if key != "id"})
             if command == "hello":
-                if answer.get("app") != APP or answer.get("bulk") != "QLF5":
-                    raise ToolError("protocol", "tool application hello mismatch")
+                self.peer_bulk_profiles = bulk_profiles(answer)
                 self.hello = True
             else:
                 if command == "prepare":
                     _job_arguments({"token": answer.get("token")}, "finish")
+                    expected = (self.remote_job or {}).get("profile", "qlf5")
+                    if answer.get("profile", "qlf5") != expected:
+                        self._send_request("cancel", {"token": answer["token"]}, None)
+                        raise ToolError("protocol", "bulk ready response changed the selected protocol")
                     self.remote_job = {**(self.remote_job or {}), "state": "ready", "token": answer["token"]}
                     if local is None or not local.alive:
                         self._send_request("cancel", {"token": answer["token"]}, None)
@@ -643,6 +665,7 @@ class _Agent:
             self.connection = None
         self.outbox.clear()
         self.hello = False
+        self.peer_bulk_profiles = None
         self.control_stream = None
         self.closing = False
         self.close_deadline = self.linger = None

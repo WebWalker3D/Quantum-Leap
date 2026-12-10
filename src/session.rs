@@ -109,6 +109,22 @@ pub struct Stats {
     pub retransmissions: u64,
     pub sent_bytes: u64,
     pub received_bytes: u64,
+    pub cwnd_bytes: u64,
+    pub ssthresh_bytes: u64,
+    pub flight_bytes: u64,
+    pub pending_records: usize,
+    pub repair_records: usize,
+    pub srtt_seconds: Option<f64>,
+    pub latest_rtt_seconds: Option<f64>,
+    pub min_rtt_seconds: Option<f64>,
+    pub rttvar_seconds: f64,
+    pub rto_seconds: f64,
+    pub recovery_active: bool,
+    pub rescue_record: Option<u64>,
+    pub fast_loss_records: u64,
+    pub fast_retransmissions: u64,
+    pub timeout_events: u64,
+    pub recovery_events: u64,
 }
 
 struct Stream {
@@ -164,6 +180,9 @@ struct Sent {
     open: Option<u64>,
     close: Option<u16>,
     charge: usize,
+    serial: u64,
+    fast_episode: Option<u64>,
+    fast_repair: bool,
 }
 
 /// One owner and one event pump for all streams and both sending directions.
@@ -210,9 +229,15 @@ pub struct Connection<'a> {
     tokens: f64,
     refilled: Instant,
     srtt: Option<f64>,
+    latest_rtt: Option<f64>,
+    min_rtt: Option<f64>,
     variation: f64,
     rto: Duration,
     rescue: Option<u64>,
+    serial: u64,
+    evidence: Vec<u64>,
+    recovery: Option<u64>,
+    after_timeout: bool,
     close_requested: Option<u16>,
     close_sent: bool,
     application_closed: bool,
@@ -411,9 +436,15 @@ impl<'a> Connection<'a> {
             tokens: 2. * SMSS,
             refilled: now,
             srtt: None,
+            latest_rtt: None,
+            min_rtt: None,
             variation: 0.,
             rto: Duration::from_millis(500),
             rescue: None,
+            serial: 0,
+            evidence: Vec::with_capacity(3),
+            recovery: None,
+            after_timeout: false,
             close_requested: None,
             close_sent: false,
             application_closed: false,
@@ -547,7 +578,21 @@ impl<'a> Connection<'a> {
         Ok(())
     }
     pub fn stats(&self) -> Stats {
-        self.stats
+        Stats {
+            cwnd_bytes: self.cwnd as u64,
+            ssthresh_bytes: self.threshold as u64,
+            flight_bytes: self.flight as u64,
+            pending_records: self.pending.len(),
+            repair_records: self.pending.values().filter(|s| s.charge == 0).count(),
+            srtt_seconds: self.srtt,
+            latest_rtt_seconds: self.latest_rtt,
+            min_rtt_seconds: self.min_rtt,
+            rttvar_seconds: self.variation,
+            rto_seconds: self.rto.as_secs_f64(),
+            recovery_active: self.recovery.is_some(),
+            rescue_record: self.rescue,
+            ..self.stats
+        }
     }
     pub fn is_idle(&self) -> bool {
         if self.application_closed {
@@ -718,6 +763,96 @@ impl<'a> Connection<'a> {
         }
         None
     }
+    fn timer(&self) -> Option<Instant> {
+        self.pending
+            .values()
+            .filter(|s| s.charge > 0 || s.fast_repair)
+            .map(|s| s.due)
+            .min()
+    }
+    fn loss_delay(&self) -> Duration {
+        Duration::from_secs_f64(
+            self.srtt.unwrap_or(0.1).max(self.latest_rtt.unwrap_or(0.))
+                + (self.min_rtt.unwrap_or(0.1) / 4.).max(0.001),
+        )
+    }
+    fn fast_candidate(&self, sent: &Sent, cutoff: u64) -> bool {
+        sent.charge > 0
+            && sent.serial < cutoff
+            && (self.recovery.is_none() || sent.fast_episode != self.recovery)
+    }
+    fn loss_timer(&self) -> Option<Instant> {
+        if self.rescue.is_some() || self.evidence.len() < 3 {
+            return None;
+        }
+        let cutoff = self.evidence[0];
+        self.pending
+            .values()
+            .filter(|s| self.fast_candidate(s, cutoff))
+            .map(|s| s.last + self.loss_delay())
+            .min()
+    }
+    fn recovery_timer(&self) -> Option<Instant> {
+        self.timer().into_iter().chain(self.loss_timer()).min()
+    }
+    fn enter_recovery(&mut self) {
+        if self.recovery.is_none() {
+            self.recovery = Some(self.data.as_ref().unwrap().next_number() - 1);
+            self.after_timeout = false;
+            self.threshold = (self.cwnd / 2.).max(2. * SMSS);
+            self.cwnd = self.cwnd.min(self.threshold);
+            self.stats.recovery_events += 1;
+        }
+    }
+    fn fast_loss(&mut self, now: Instant) {
+        if self.rescue.is_some() || self.evidence.len() < 3 {
+            return;
+        }
+        let cutoff = self.evidence[0];
+        let eligible: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, s)| self.fast_candidate(s, cutoff) && now >= s.last + self.loss_delay())
+            .map(|(&n, _)| n)
+            .collect();
+        for number in eligible {
+            self.enter_recovery();
+            let sent = self.pending.get_mut(&number).unwrap();
+            self.flight -= std::mem::take(&mut sent.charge);
+            sent.fast_episode = self.recovery;
+            sent.fast_repair = true;
+            // Keep the original RTO while a repair waits for congestion space.
+            self.stats.fast_loss_records += 1;
+        }
+    }
+    fn on_timeout(&mut self) {
+        self.enter_recovery();
+        self.cwnd = SMSS;
+        self.rto = (self.rto * 2).min(Duration::from_secs(4));
+        self.after_timeout = true;
+        self.stats.timeout_events += 1;
+        for sent in self.pending.values_mut() {
+            sent.charge = 0;
+            sent.fast_repair = false;
+        }
+        self.flight = 0;
+        self.rescue = self.pending.first_key_value().map(|(&n, _)| n);
+    }
+    fn sample(&mut self, seconds: f64) {
+        let seconds = seconds.max(0.000001);
+        self.latest_rtt = Some(seconds);
+        self.min_rtt = Some(self.min_rtt.map_or(seconds, |old| old.min(seconds)));
+        if let Some(old) = self.srtt {
+            self.variation = 0.75 * self.variation + 0.25 * (old - seconds).abs();
+            self.srtt = Some(0.875 * old + 0.125 * seconds);
+        } else {
+            self.srtt = Some(seconds);
+            self.variation = seconds / 2.;
+        }
+        self.rto = Duration::from_secs_f64(
+            (self.srtt.unwrap() + (4. * self.variation).max(0.001)).clamp(0.2, 4.),
+        );
+    }
     fn flush(&mut self, end: Instant) -> io::Result<()> {
         let now = Instant::now();
         self.refill(now);
@@ -739,17 +874,10 @@ impl<'a> Connection<'a> {
                 "session record budget exhausted; reconnect required",
             ));
         }
-        if self.pending.values().any(|s| s.charge > 0 && s.due <= now) {
-            self.threshold = (self.cwnd / 2.).max(2. * SMSS);
-            self.cwnd = SMSS;
-            self.rto = (self.rto * 2).min(Duration::from_secs(4));
-            // Expired physical sends no longer occupy the congestion window.
-            // Retain immutable ciphertext and attempts, and release one rescue.
-            for sent in self.pending.values_mut() {
-                sent.charge = 0;
-            }
-            self.flight = 0;
-            self.rescue = self.pending.first_key_value().map(|(&n, _)| n);
+        if self.timer().is_some_and(|due| due <= now) {
+            self.on_timeout();
+        } else {
+            self.fast_loss(now);
         }
         let repair = self
             .rescue
@@ -778,12 +906,16 @@ impl<'a> Connection<'a> {
                 return Ok(());
             }
             sent.attempts += 1;
+            self.serial += 1;
+            sent.serial = self.serial;
             sent.last = now;
             sent.due = now + self.rto;
             sent.charge = sent.wire.len();
             self.flight += sent.charge;
             self.tokens -= sent.wire.len() as f64;
             self.stats.retransmissions += 1;
+            self.stats.fast_retransmissions += u64::from(sent.fast_repair);
+            sent.fast_repair = false;
             let wire = sent.wire.clone();
             self.remember_sent(&wire);
             self.socket.send(self.addr, &wire, end)?;
@@ -816,6 +948,7 @@ impl<'a> Connection<'a> {
             self.tokens -= size as f64;
             self.flight += size;
             let now = Instant::now();
+            self.serial += 1;
             self.pending.insert(
                 next,
                 Sent {
@@ -826,6 +959,9 @@ impl<'a> Connection<'a> {
                     open,
                     close,
                     charge: size,
+                    serial: self.serial,
+                    fast_episode: None,
+                    fast_repair: false,
                 },
             );
             self.stats.sent_records += 1;
@@ -861,6 +997,9 @@ impl<'a> Connection<'a> {
         Ok(())
     }
     fn acknowledge(&mut self, plain: &[u8]) -> io::Result<()> {
+        self.acknowledge_at(plain, Instant::now())
+    }
+    fn acknowledge_at(&mut self, plain: &[u8], now: Instant) -> io::Result<()> {
         if plain.len() < 11 || plain[0] != ACK {
             return Err(invalid("invalid session ACK"));
         }
@@ -894,8 +1033,10 @@ impl<'a> Connection<'a> {
                 }
             }
         }
-        let now = Instant::now();
+        self.refill(now);
+        let recovering = self.recovery.is_some();
         let mut growth = 0;
+        let mut sample = None;
         for number in acked {
             if let Some(sent) = self.pending.remove(&number) {
                 self.flight -= sent.charge;
@@ -908,17 +1049,16 @@ impl<'a> Connection<'a> {
                     };
                 }
                 if sent.attempts == 1 {
-                    let sample = now.duration_since(sent.last).as_secs_f64();
-                    if let Some(old) = self.srtt {
-                        self.variation = 0.75 * self.variation + 0.25 * (old - sample).abs();
-                        self.srtt = Some(0.875 * old + 0.125 * sample);
-                    } else {
-                        self.srtt = Some(sample);
-                        self.variation = sample / 2.;
+                    sample = Some(sample.map_or(sent.last, |old: Instant| old.max(sent.last)));
+                    // An ACK for retransmitted ciphertext cannot identify its
+                    // physical attempt, so only first sends are loss witnesses.
+                    if !self.evidence.contains(&sent.serial) {
+                        self.evidence.push(sent.serial);
+                        self.evidence.sort_unstable();
+                        if self.evidence.len() > 3 {
+                            self.evidence.remove(0);
+                        }
                     }
-                    self.rto = Duration::from_secs_f64(
-                        (self.srtt.unwrap() + (4. * self.variation).max(0.001)).clamp(0.2, 4.),
-                    );
                 }
                 if let Some(id) = sent.open {
                     self.streams.get_mut(&id).unwrap().ready = true;
@@ -934,14 +1074,21 @@ impl<'a> Connection<'a> {
         if self.rescue.is_some_and(|n| !self.pending.contains_key(&n)) {
             self.rescue = self.pending.first_key_value().map(|(&n, _)| n);
         }
-        let growth = growth as f64;
-        self.cwnd = (self.cwnd
-            + if self.cwnd < self.threshold {
-                growth
-            } else {
-                SMSS * growth / self.cwnd
-            })
-        .min(8. * 1024. * 1024.);
+        if let Some(last) = sample {
+            self.sample(now.saturating_duration_since(last).as_secs_f64());
+        }
+        if self.rescue.is_none() && (!recovering || self.after_timeout) {
+            let growth = growth as f64;
+            let slow = (self.threshold - self.cwnd).max(0.).min(growth);
+            self.cwnd += slow;
+            self.cwnd = (self.cwnd + SMSS * (growth - slow) / self.cwnd).min(8. * 1024. * 1024.);
+        }
+        let oldest = self.pending.first_key_value().map_or(next, |(&n, _)| n);
+        if self.recovery.is_some_and(|end| oldest > end) {
+            self.recovery = None;
+            self.after_timeout = false;
+        }
+        self.fast_loss(now);
         Ok(())
     }
     fn receive_frame(&mut self, p: &[u8]) -> io::Result<()> {
@@ -1145,6 +1292,7 @@ impl<'a> Connection<'a> {
                 self.pending.clear();
                 self.flight = 0;
                 self.rescue = None;
+                self.recovery = None;
                 self.controls.clear();
                 self.credits.clear();
                 for direct in &mut self.directs {
@@ -1263,27 +1411,36 @@ impl<'a> Connection<'a> {
         result
     }
     fn poll_inner(&mut self, end: Instant) -> io::Result<Option<Event>> {
+        let mut due_polls = 2;
         loop {
             if Instant::now() >= end {
                 return Ok(self.pop_event());
+            }
+            let due = self
+                .recovery_timer()
+                .is_some_and(|due| due <= Instant::now());
+            if !due {
+                due_polls = 2;
+            }
+            if due && due_polls > 0 {
+                due_polls -= 1;
+                if let Some((addr, raw)) = self.socket.poll_session(end)? {
+                    self.packet(addr, raw, end)?;
+                    continue;
+                }
+                due_polls = 0;
             }
             self.flush(end)?;
             if let Some(event) = self.pop_event() {
                 return Ok(Some(event));
             }
-            if let Some((addr, raw)) = self.socket.poll_read(end)? {
+            if let Some((addr, raw)) = self.socket.poll_session(end)? {
                 self.packet(addr, raw, end)?;
                 continue;
             }
             let now = Instant::now();
             let mut wake = end;
-            if let Some(due) = self
-                .pending
-                .values()
-                .filter(|s| s.charge > 0)
-                .map(|s| s.due)
-                .min()
-            {
+            if let Some(due) = self.recovery_timer() {
                 wake = wake.min(due.max(now + Duration::from_millis(1)));
             }
             if self.ack_due {
@@ -1302,7 +1459,7 @@ impl<'a> Connection<'a> {
                 let delay = ((SMSS - self.tokens).max(0.) / rate).max(0.001);
                 wake = wake.min(now + Duration::from_secs_f64(delay));
             }
-            match self.socket.read_until(wake.min(end), end) {
+            match self.socket.read_session(wake.min(end)) {
                 Ok((addr, raw)) => self.packet(addr, raw, end)?,
                 Err(e)
                     if e.kind() == io::ErrorKind::TimedOut
@@ -1378,6 +1535,14 @@ mod tests {
         for packet in capture.take() {
             to.packet(addr, packet, end).unwrap();
         }
+    }
+    fn ack_message(base: u64, bits: u8) -> Vec<u8> {
+        let mut value = frame(ACK, base);
+        value.extend_from_slice(&u16::from(bits != 0).to_be_bytes());
+        if bits != 0 {
+            value.push(bits);
+        }
+        value
     }
 
     #[test]
@@ -1604,6 +1769,180 @@ mod tests {
         assert_eq!(a.flight, 0);
         assert_eq!(a.rescue, None);
         assert_eq!(a.cwnd, 1200. + repair[0].len() as f64);
+        assert_eq!(a.stats().timeout_events, 1);
+        assert_eq!(a.stats().fast_retransmissions, 0);
+        assert!(!a.stats().recovery_active);
+    }
+
+    #[test]
+    fn fast_loss_uses_three_physical_witnesses_and_repairs_once_per_episode() {
+        let left = Capture::default();
+        let right = Capture::default();
+        let (mut a, _, _, end) = owners(&left, &right);
+        for _ in 0..5 {
+            a.queue_direct(&[7; 1000], Priority::Normal).unwrap();
+        }
+        flush_queued(&mut a, end);
+        let originals = left.take();
+        let start = Instant::now();
+        for entry in a.pending.values_mut() {
+            entry.last = start;
+            entry.due = start + Duration::from_secs(1);
+        }
+        a.cwnd = 12000.;
+        a.sample(0.1);
+        let early = start + Duration::from_millis(50);
+        a.acknowledge_at(&ack_message(0, 0b11100), early).unwrap();
+        assert_eq!(a.evidence.len(), 3);
+        assert!(a.loss_timer().unwrap() > early);
+        assert_eq!(a.stats().fast_loss_records, 0);
+        a.fast_loss(start + Duration::from_millis(200));
+        assert_eq!(a.stats().fast_loss_records, 2);
+        assert_eq!(a.stats().recovery_events, 1);
+        assert_eq!(a.flight, 0);
+        assert_eq!(a.pending[&0].due, start + Duration::from_secs(1));
+        a.refilled = Instant::now();
+        a.tokens = 2400.;
+        a.flush(end).unwrap();
+        assert_eq!(left.take(), vec![originals[0].clone()]);
+        a.tokens = 2400.;
+        a.flush(end).unwrap();
+        assert_eq!(left.take(), vec![originals[1].clone()]);
+        assert_eq!(a.stats().fast_retransmissions, 2);
+        assert_eq!(a.stats().timeout_events, 0);
+        for _ in 0..3 {
+            a.queue_direct(b"fresh", Priority::Normal).unwrap();
+            a.tokens = 2400.;
+            a.flush(end).unwrap();
+        }
+        a.acknowledge_at(
+            &ack_message(0, 0b11100000),
+            start + Duration::from_millis(250),
+        )
+        .unwrap();
+        let cwnd = a.cwnd;
+        a.fast_loss(start + Duration::from_millis(500));
+        assert_eq!(a.stats().fast_loss_records, 2);
+        assert_eq!(a.cwnd, cwnd);
+        let sample = a.srtt;
+        a.acknowledge_at(&ack_message(8, 0), start + Duration::from_millis(500))
+            .unwrap();
+        assert!(a.pending.is_empty());
+        assert!(!a.stats().recovery_active);
+        assert_eq!(a.srtt, sample);
+    }
+
+    #[test]
+    fn duplicate_ack_and_short_reordering_do_not_declare_loss() {
+        let left = Capture::default();
+        let right = Capture::default();
+        let (mut a, _, _, end) = owners(&left, &right);
+        for _ in 0..4 {
+            a.queue_direct(b"packet", Priority::Normal).unwrap();
+        }
+        flush_queued(&mut a, end);
+        let start = Instant::now();
+        for entry in a.pending.values_mut() {
+            entry.last = start;
+        }
+        a.sample(0.1);
+        let early = start + Duration::from_millis(50);
+        let snapshot = ack_message(0, 2);
+        a.acknowledge_at(&snapshot, early).unwrap();
+        let cwnd = a.cwnd;
+        for _ in 0..20 {
+            a.acknowledge_at(&snapshot, early).unwrap();
+        }
+        assert_eq!(a.evidence.len(), 1);
+        assert_eq!(a.cwnd, cwnd);
+        assert!(a.loss_timer().is_none());
+        a.acknowledge_at(&ack_message(0, 0b1110), early).unwrap();
+        assert!(a.loss_timer().unwrap() > early);
+        a.acknowledge_at(&ack_message(4, 0), start + Duration::from_millis(80))
+            .unwrap();
+        a.fast_loss(start + Duration::from_millis(300));
+        assert!(a.loss_timer().is_none());
+        assert_eq!(a.stats().fast_loss_records, 0);
+        assert_eq!(a.stats().recovery_events, 0);
+    }
+
+    #[test]
+    fn loss_cannot_raise_a_small_congestion_window() {
+        let left = Capture::default();
+        let right = Capture::default();
+        let (mut a, _, _, end) = owners(&left, &right);
+        for _ in 0..4 {
+            a.queue_direct(b"tiny", Priority::Normal).unwrap();
+        }
+        flush_queued(&mut a, end);
+        a.cwnd = SMSS;
+        let start = Instant::now();
+        for entry in a.pending.values_mut() {
+            entry.last = start;
+        }
+        a.acknowledge_at(&ack_message(0, 0b1110), start + Duration::from_millis(50))
+            .unwrap();
+        let cwnd = a.cwnd;
+        a.fast_loss(start + Duration::from_millis(200));
+        assert_eq!(a.stats().fast_loss_records, 1);
+        assert!(a.cwnd <= cwnd);
+        assert_eq!(a.threshold, 2. * SMSS);
+    }
+
+    #[test]
+    fn tail_rescue_stays_charged_and_ambiguous_ack_has_no_rtt_sample() {
+        let left = Capture::default();
+        let right = Capture::default();
+        let (mut a, _, _, end) = owners(&left, &right);
+        a.sample(0.02);
+        a.queue_direct(b"tail", Priority::Normal).unwrap();
+        a.flush(end).unwrap();
+        let original = left.take();
+        assert!(a.loss_timer().is_none());
+        a.pending.get_mut(&0).unwrap().due = Instant::now() - Duration::from_millis(1);
+        a.tokens = 2400.;
+        a.flush(end).unwrap();
+        assert_eq!(left.take(), original);
+        assert_eq!(a.rescue, Some(0));
+        assert!(a.flight as f64 <= a.cwnd);
+        assert_eq!(a.stats().timeout_events, 1);
+        assert_eq!(a.stats().fast_loss_records, 0);
+        let sample = a.srtt;
+        a.acknowledge(&ack_message(1, 0)).unwrap();
+        assert_eq!(a.srtt, sample);
+        assert!(a.evidence.is_empty());
+        assert!(!a.stats().recovery_active);
+    }
+
+    #[test]
+    fn fast_repair_keeps_timeout_escape_and_stale_ack_retargets_rescue() {
+        let left = Capture::default();
+        let right = Capture::default();
+        let (mut a, _, _, end) = owners(&left, &right);
+        for _ in 0..5 {
+            a.queue_direct(b"packet", Priority::Normal).unwrap();
+        }
+        flush_queued(&mut a, end);
+        let start = Instant::now();
+        for entry in a.pending.values_mut() {
+            entry.last = start;
+            entry.due = start + Duration::from_secs(1);
+        }
+        a.acknowledge_at(&ack_message(0, 0b11100), start + Duration::from_millis(50))
+            .unwrap();
+        a.fast_loss(start + Duration::from_millis(200));
+        assert_eq!(a.stats().repair_records, 2);
+        assert_eq!(a.timer(), Some(start + Duration::from_secs(1)));
+        a.on_timeout();
+        a.acknowledge_at(&ack_message(1, 0), start + Duration::from_millis(1100))
+            .unwrap();
+        assert_eq!(a.rescue, Some(1));
+        assert_eq!(a.cwnd, SMSS);
+        a.refilled = Instant::now();
+        a.tokens = 2400.;
+        a.flush(end).unwrap();
+        assert_eq!(a.flight, a.pending[&1].wire.len());
+        assert_eq!(a.stats().fast_retransmissions, 0);
     }
 
     #[test]

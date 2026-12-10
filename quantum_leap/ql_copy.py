@@ -16,12 +16,12 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""QLCP bulk jobs: sandboxed paths, authenticated manifests, durable QLF5 files.
+"""QLCP bulk jobs: sandboxed paths, explicit profiles and durable file receipts.
 
 The QLS6 owner authorizes a job and carries its ready/result messages. A job's
-dedicated worker owns its QLF5 socket and all file owners. No traffic keys or
+dedicated worker owns its QL socket and all file owners. No traffic keys or
 file owners cross the thread boundary. UDP rendezvous opens a return path; it
-does not replace QLF5's mutual, pinned authentication.
+does not replace either file profile's mutual, pinned authentication.
 """
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
@@ -40,11 +40,29 @@ import time
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey, MLDSA65PublicKey
 
 from . import carriers, crypto, file_transfer as ft, files, transport
+from .ql_control import copy_metrics
 
 MAX_PATH = 240
 _STATE = b".qlcp-state"
 _PROBE, _ACK = b"QLR6", b"QLA6"
 _MANIFEST_KEYS = {"operation_id", "size", "digest", "basis_size", "basis_digest", "flags"}
+
+
+def _profile(value):
+    if type(value) is not str or value not in ("qlf5", "qlf6"):
+        raise ValueError("unsupported copy profile")
+    return value
+
+
+def _module(profile):
+    if _profile(profile) == "qlf5":
+        return ft
+    from . import file_v6
+    return file_v6
+
+
+def _manifest_profile(manifest):
+    return "qlf6" if hasattr(manifest, "merkle_root") else "qlf5"
 
 
 @contextmanager
@@ -66,19 +84,28 @@ def _hex(value, length, name):
 
 
 def manifest_to_json(manifest):
-    if not isinstance(manifest, ft.Manifest):
+    profile = _manifest_profile(manifest)
+    if not isinstance(manifest, _module(profile).Manifest):
         raise TypeError("expected a file Manifest")
-    return {"operation_id": manifest.operation_id.hex(), "size": manifest.size,
-            "digest": manifest.digest.hex(), "basis_size": manifest.basis_size,
-            "basis_digest": manifest.basis_digest.hex(), "flags": manifest.flags}
+    value = {"operation_id": manifest.operation_id.hex(), "size": manifest.size,
+             "digest": manifest.digest.hex(), "basis_size": manifest.basis_size,
+             "basis_digest": manifest.basis_digest.hex(), "flags": manifest.flags}
+    if profile == "qlf6":
+        value["merkle_root"] = manifest.merkle_root.hex()
+    return value
 
 
-def manifest_from_json(value):
-    if type(value) is not dict or set(value) != _MANIFEST_KEYS:
+def manifest_from_json(value, *, profile="qlf5"):
+    profile = _profile(profile)
+    expected = _MANIFEST_KEYS | ({"merkle_root"} if profile == "qlf6" else set())
+    if type(value) is not dict or set(value) != expected:
         raise ValueError("invalid file manifest fields")
-    return ft.Manifest(_hex(value["operation_id"], 16, "operation ID"), value["size"],
-                       _hex(value["digest"], 32, "file digest"), value["basis_size"],
-                       _hex(value["basis_digest"], 32, "basis digest"), value["flags"])
+    fields = dict(operation_id=_hex(value["operation_id"], 16, "operation ID"), size=value["size"],
+                  digest=_hex(value["digest"], 32, "file digest"), basis_size=value["basis_size"],
+                  basis_digest=_hex(value["basis_digest"], 32, "basis digest"), flags=value["flags"])
+    if profile == "qlf6":
+        fields["merkle_root"] = _hex(value["merkle_root"], 32, "Merkle root")
+    return _module(profile).Manifest(**fields)
 
 
 def _seconds(value, name):
@@ -201,14 +228,16 @@ class ExportRoot:
             files._discard(os.close, parent)
 
 
-def _state_leaf(alias, leaf):
+def _state_leaf(alias, leaf, profile="qlf5"):
     if type(alias) is not str or not alias or len(alias.encode("utf-8")) > 256:
         raise ValueError("invalid peer alias")
-    return sha256(b"QLCP/state\0" + alias.encode("utf-8") + b"\0" + leaf).hexdigest().encode()
+    profile = _profile(profile)
+    domain = b"QLCP/state\0" if profile == "qlf5" else b"QLCP/state/qlf6\0"
+    return sha256(domain + alias.encode("utf-8") + b"\0" + leaf).hexdigest().encode()
 
 
 @contextmanager
-def _state_path(output, alias):
+def _state_path(output, alias, *, profile="qlf5"):
     """A private, destination-local state directory on the publication device."""
     try:
         os.mkdir(_STATE, 0o700, dir_fd=output.parent_fd)
@@ -218,7 +247,7 @@ def _state_path(output, alias):
     fd = os.open(_STATE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=output.parent_fd)
     try:
         _directory_policy(fd, private=True)
-        yield files.AnchoredPath(fd, _state_leaf(alias, output.leaf))
+        yield files.AnchoredPath(fd, _state_leaf(alias, output.leaf, profile))
     finally:
         files._discard(os.close, fd)
 
@@ -226,7 +255,7 @@ def _state_path(output, alias):
 def _check_source_links(source, output, alias):
     """Reject outside hardlink aliases; recognize our own committed stage link.
 
-    QLF5 deliberately retains its staging hardlink for crash reconciliation.
+    Both file profiles retain a staging hardlink for crash reconciliation.
     Only that exact, private, committed second name is accepted for export.
     """
     info = os.fstat(source.fd)
@@ -238,25 +267,34 @@ def _check_source_links(source, output, alias):
         state_parent = os.open(_STATE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=output.parent_fd)
         stack.callback(files._discard, os.close, state_parent)
         _directory_policy(state_parent, private=True)
-        state = os.open(_state_leaf(alias, output.leaf), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                        dir_fd=state_parent)
-        stack.callback(files._discard, os.close, state)
-        _directory_policy(state, private=True)
-        fd = os.open(b"checkpoint", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=state)
-        stack.callback(files._discard, os.close, fd)
-        ft._check_regular(os.fstat(fd), private=True)
-        raw = os.read(fd, 769)
-        cp = ft._Checkpoint.decode(raw)
-        parent = os.fstat(output.parent_fd)
-        stage = os.stat(cp.stage_name, dir_fd=state, follow_symlinks=False)
-        if (cp.phase != ft.COMMITTED or cp.leaf != output.leaf
-                or (cp.parent_dev, cp.parent_ino) != (parent.st_dev, parent.st_ino)
-                or (cp.stage_dev, cp.stage_ino) != (info.st_dev, info.st_ino)
-                or (stage.st_dev, stage.st_ino) != (info.st_dev, info.st_ino)
-                or not stat.S_ISREG(stage.st_mode) or stage.st_nlink != 2
-                or cp.sender_pin != source.receiver_pin or cp.receiver_pin != source.sender_pin
-                or cp.service != crypto.service_id(crypto.FILE_SERVICE)
-                or cp.manifest.size != source.manifest.size or cp.manifest.digest != source.manifest.digest):
+        proven = False
+        for profile in ("qlf6", "qlf5"):
+            try:
+                with ExitStack() as candidate:
+                    state = os.open(_state_leaf(alias, output.leaf, profile),
+                                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=state_parent)
+                    candidate.callback(files._discard, os.close, state)
+                    _directory_policy(state, private=True)
+                    fd = os.open(b"checkpoint", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=state)
+                    candidate.callback(files._discard, os.close, fd)
+                    ft._check_regular(os.fstat(fd), private=True)
+                    cp = ft._Checkpoint.decode(os.read(fd, 769))
+                    parent = os.fstat(output.parent_fd)
+                    stage = os.stat(cp.stage_name, dir_fd=state, follow_symlinks=False)
+                    proven = (cp.phase == ft.COMMITTED and cp.leaf == output.leaf
+                              and (cp.parent_dev, cp.parent_ino) == (parent.st_dev, parent.st_ino)
+                              and (cp.stage_dev, cp.stage_ino) == (info.st_dev, info.st_ino)
+                              and (stage.st_dev, stage.st_ino) == (info.st_dev, info.st_ino)
+                              and stat.S_ISREG(stage.st_mode) and stage.st_nlink == 2
+                              and cp.sender_pin == source.receiver_pin and cp.receiver_pin == source.sender_pin
+                              and cp.service == crypto.service_id(crypto.FILE_SERVICE)
+                              and cp.manifest.size == source.manifest.size
+                              and cp.manifest.digest == source.manifest.digest)
+                    if proven:
+                        break
+            except FileNotFoundError:
+                continue
+        if not proven:
             raise PermissionError("export hardlink is not a verified QLCP publication")
     source._check_live()
 
@@ -284,17 +322,20 @@ class PreparedPush:
 
 
 def prepare_push(source, identity, peer, path, *, timeout=600, transfer_timeout=None,
-                 literal=False, cancel=None):
+                 literal=False, cancel=None, profile="qlf5"):
     _relative(path)
     timeout = _seconds(timeout, "timeout")
     if transfer_timeout is not None:
         transfer_timeout = _seconds(transfer_timeout, "transfer timeout")
-    prepared = ft.prepare_source(source, identity, peer, timeout, literal_only=literal,
-                                 transfer_timeout=transfer_timeout, cancel=cancel)
+    module = _module(profile)
+    prepared = module.prepare_source(source, identity, peer, timeout, literal_only=literal,
+                                     transfer_timeout=transfer_timeout, cancel=cancel)
     try:
         _bind_operation(prepared, path)
         request = {"direction": "push", "path": path, "manifest": manifest_to_json(prepared.manifest),
                    "literal": literal, "timeout": timeout, "transfer_timeout": transfer_timeout}
+        if profile != "qlf5":
+            request["profile"] = profile
         return PreparedPush(prepared, request)
     except BaseException:
         files._discard(prepared.close)
@@ -414,34 +455,39 @@ def _rendezvous(sock, addr, token, timeout, cancel):
                 return
 
 
-def _ready(ready):
+def _ready(ready, expected_profile=None):
     if type(ready) is not dict:
         raise ValueError("invalid bulk ready response")
     port = ready.get("port")
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("invalid bulk UDP port")
     token = _hex(ready.get("token"), 32, "rendezvous token")
-    manifest = manifest_from_json(ready.get("manifest"))
+    profile = _profile(ready.get("profile", "qlf5"))
+    if expected_profile is not None and profile != _profile(expected_profile):
+        raise ValueError("ready response differs from the selected copy profile")
+    manifest = manifest_from_json(ready.get("manifest"), profile=profile)
     if manifest.flags:
         raise ValueError("QLCP does not accept a peer-selected basis")
-    return port, token, manifest
+    return port, token, manifest, profile
 
 
 def run_transfer(direction, local_path, ready, identity, peer, host, *, source=None,
-                 timeout=600, transfer_timeout=None, state_dir=None, progress=None, cancel=None):
-    """Run the QLF5 phase after receiving ready over authenticated QLS6 control."""
+                 timeout=600, transfer_timeout=None, state_dir=None, progress=None, cancel=None,
+                 expected_profile=None, metrics=None):
+    """Run only the selected file profile after authenticated control readiness."""
     if direction not in ("push", "pull"):
         raise ValueError("copy direction must be push or pull")
     timeout = _seconds(timeout, "timeout")
     if transfer_timeout is not None:
         transfer_timeout = _seconds(transfer_timeout, "transfer timeout")
-    port, token, manifest = _ready(ready)
+    port, token, manifest, profile = _ready(ready, expected_profile)
+    module = _module(profile)
     family = carriers.family_for(host)
     host = carriers.ip_address(host, family)
     addr = host, port
     with ExitStack() as stack:
         if direction == "push":
-            if not isinstance(source, ft.PreparedSource) or source.manifest != manifest:
+            if not isinstance(source, module.PreparedSource) or source.manifest != manifest:
                 raise ValueError("ready manifest differs from prepared push")
             source._check_live()
             source.budget.phase_seconds = min(source.budget.phase_seconds, timeout)
@@ -457,8 +503,8 @@ def run_transfer(direction, local_path, ready, identity, peer, host, *, source=N
             parent, leaf = stack.enter_context(files.output_parent(local_path))
             output = files.AnchoredPath(parent, leaf)
             if state_dir is None:
-                state_dir = stack.enter_context(_state_path(output, sha256(peer.public_bytes_raw()).hexdigest()))
-            store = stack.enter_context(_transfer_resource(ft.Store(
+                state_dir = stack.enter_context(_state_path(output, sha256(peer.public_bytes_raw()).hexdigest(), profile=profile))
+            store = stack.enter_context(_transfer_resource(module.Store(
                 output, state_dir, identity, peer, maximum=manifest.size, timeout=timeout,
                 transfer_timeout=transfer_timeout, expected_manifest=manifest, cancel=cancel)))
             if store.manifest is None and store._destination() is not None:
@@ -472,15 +518,27 @@ def run_transfer(direction, local_path, ready, identity, peer, host, *, source=N
             rendezvous_timeout = min(timeout, transport.remaining(owner.budget.end))
         _rendezvous(sock, addr, token, rendezvous_timeout, cancel)
         gate = _JobSocket(sock, host, peer=addr, cancel=cancel)
+        extra = {"metrics": metrics} if profile == "qlf6" else {}
         if direction == "push":
-            return ft.send_file_on(gate, addr, identity, peer, source, progress=progress)
-        return ft.receive_file_on(gate, identity, peer, store, progress=progress)
+            return module.send_file_on(gate, addr, identity, peer, source, progress=progress, **extra)
+        return module.receive_file_on(gate, identity, peer, store, progress=progress, **extra)
+
+
+def receipt_details(receipt):
+    """Profile-specific confirmed facts; encoded bytes are not wire traffic."""
+    profile = _profile(getattr(receipt, "profile", "qlf5"))
+    value = {"profile": profile}
+    if profile == "qlf6":
+        value.update(merkle_root=receipt.merkle_root.hex(), verified_shards=receipt.verified_shards,
+                     reassigned_shards=receipt.reassigned_shards, recovered_lanes=receipt.recovered_lanes,
+                     resumed_bytes=receipt.resumed_bytes)
+    return value
 
 
 def _receipt_json(receipt):
     return {"operation_id": receipt.operation_id.hex(), "digest": receipt.digest.hex(),
             "size": receipt.size, "offset": receipt.offset, "resumed_from": receipt.resumed_from,
-            "encoded_size": receipt.encoded_size}
+            "encoded_size": receipt.encoded_size, **receipt_details(receipt)}
 
 
 class ServerJob:
@@ -490,8 +548,9 @@ class ServerJob:
                  request, allow_write, maximum, timeout, data_port=0, transfer_timeout=None,
                  protected_home=None):
         if type(request) is not dict or set(request) - {
-                "direction", "path", "manifest", "literal", "timeout", "transfer_timeout"}:
+                "direction", "path", "manifest", "literal", "timeout", "transfer_timeout", "profile"}:
             raise ValueError("invalid copy request fields")
+        profile = _profile(request.get("profile", "qlf5"))
         direction, path = request.get("direction"), request.get("path")
         if direction not in ("push", "pull"):
             raise ValueError("copy direction must be push or pull")
@@ -519,7 +578,7 @@ class ServerJob:
         literal = request.get("literal", False)
         if type(literal) is not bool:
             raise ValueError("literal must be a boolean")
-        manifest = manifest_from_json(request.get("manifest")) if direction == "push" else None
+        manifest = manifest_from_json(request.get("manifest"), profile=profile) if direction == "push" else None
         if direction == "pull" and "manifest" in request:
             raise ValueError("pull manifest is selected by the exporting server")
         if manifest is not None and (manifest.size > maximum or manifest.flags):
@@ -529,7 +588,7 @@ class ServerJob:
         bind_host = carriers.ip_address(bind_host, family, wildcard=True)
         self._arguments = (root, peer_alias, identity_seed, peer_pin, bind_host, peer_ip,
                            direction, path, literal, manifest, maximum, timeout, data_port, transfer_timeout,
-                           protected_home)
+                           protected_home, profile)
         self.token = secrets.token_hex(32)
         self._events = queue.Queue(maxsize=2)
         self._cancel = threading.Event()
@@ -537,6 +596,7 @@ class ServerJob:
         self._lock = threading.Lock()
         self._thread = None
         self._status = {"state": "preparing", "direction": direction, "path": path,
+                        "profile": profile,
                         "token": self.token, "offset": 0,
                         "size": manifest.size if manifest is not None else None}
 
@@ -575,19 +635,20 @@ class ServerJob:
 
     def _run(self):
         (root, alias, seed, pin, bind_host, peer_ip, direction, path, literal,
-         manifest, maximum, timeout, port, overall, protected_home) = self._arguments
+         manifest, maximum, timeout, port, overall, protected_home, profile) = self._arguments
         ready_sent = False
         try:
             _cancelled(self._cancel.is_set)
             key = MLDSA65PrivateKey.from_seed_bytes(seed)
             peer = MLDSA65PublicKey.from_public_bytes(pin)
             crypto.distinct_pins(key, peer)
+            module = _module(profile)
             with ExitStack() as stack:
                 export = stack.enter_context(_transfer_resource(ExportRoot(root, protected_home=protected_home)))
                 output = stack.enter_context(export.anchor(path))
                 if direction == "push":
-                    state = stack.enter_context(_state_path(output, alias))
-                    owner = stack.enter_context(_transfer_resource(ft.Store(
+                    state = stack.enter_context(_state_path(output, alias, profile=profile))
+                    owner = stack.enter_context(_transfer_resource(module.Store(
                         output, state, key, peer, maximum=maximum, timeout=timeout,
                         transfer_timeout=overall, expected_manifest=manifest, cancel=self._cancel.is_set)))
                     if owner.manifest is None and owner._destination() is not None:
@@ -596,7 +657,7 @@ class ServerJob:
                 else:
                     # The quota applies to the exact descriptor retained for
                     # hashing and transmission, before reading its contents.
-                    owner = stack.enter_context(_transfer_resource(ft.prepare_source(
+                    owner = stack.enter_context(_transfer_resource(module.prepare_source(
                         output, key, peer, timeout, maximum=maximum, literal_only=literal,
                         transfer_timeout=overall, cancel=self._cancel.is_set)))
                     _check_source_links(owner, output, alias)
@@ -607,7 +668,7 @@ class ServerJob:
                 sock.bind((bind_host, port))
                 gate = _JobSocket(sock, peer_ip, token=bytes.fromhex(self.token), cancel=self._cancel.is_set)
                 ready = {"type": "ready", "port": sock.getsockname()[1], "token": self.token,
-                         "manifest": manifest_to_json(manifest)}
+                         "manifest": manifest_to_json(manifest), "profile": profile}
                 self._events.put_nowait(ready)
                 self._update(state="ready")
                 ready_sent = True
@@ -617,13 +678,15 @@ class ServerJob:
                 address = gate.wait_peer(wait)
                 self._update(state="transferring")
                 progress = lambda offset: self._update(offset=offset)
+                extra = ({"metrics": lambda values: self._update(**copy_metrics(values))}
+                         if profile == "qlf6" else {})
                 if direction == "push":
-                    receipt = ft.receive_file_on(gate, key, peer, owner, progress=progress)
+                    receipt = module.receive_file_on(gate, key, peer, owner, progress=progress, **extra)
                 else:
-                    receipt = ft.send_file_on(gate, address, key, peer, owner, progress=progress)
+                    receipt = module.send_file_on(gate, address, key, peer, owner, progress=progress, **extra)
                 result = {"type": "result", "ok": True, "token": self.token,
                           "receipt": _receipt_json(receipt), "outcome": "committed", "offset": receipt.size}
-                self._update(state="complete", offset=receipt.size)
+                self._update(state="complete", offset=receipt.size, **receipt_details(receipt))
         except Exception as exc:
             offset = getattr(exc, "offset", self.status()["offset"])
             outcome = getattr(exc, "outcome", "unconfirmed" if ready_sent else "not-sent")
