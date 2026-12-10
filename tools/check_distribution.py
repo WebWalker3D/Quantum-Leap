@@ -80,7 +80,10 @@ def main():
                          "tools/check_file_vectors.py", "tools/file_interop.py", "docs/PROTOCOL_V5.md",
                          "tools/session_interop.py", "tests/shard_vectors.json", "docs/SESSION_V6.md",
                          "docs/SHARD_V6.md", "docs/COMMUNICATION_V6.md", "docs/vectors/session6.txt",
-                         "docs/TOOLS_6_1.md", "docs/TOOLS_CONTROL_V1.md", "docs/QLHTTP_DRAFT.md", "docs/ECOSYSTEM_ROADMAP.md"):
+                         "docs/TOOLS_6_1.md", "docs/TOOLS_6_2.md", "docs/TOOLS_CONTROL_V1.md",
+                         "docs/QLHTTP_DRAFT.md", "docs/ECOSYSTEM_ROADMAP.md", "docs/FILE_V6.md",
+                         "tools/file_v6_interop.py", "tests/transfer_policy_vectors.tsv",
+                         "docs/vectors/file6.txt"):
             if not (distribution / required).is_file():
                 raise RuntimeError(f"sdist omitted required verification artifact: {required}")
         build_wheel = "import setuptools.build_meta as b,sys; b.build_wheel(sys.argv[1])"

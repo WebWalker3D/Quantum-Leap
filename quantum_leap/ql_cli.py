@@ -130,7 +130,9 @@ def parser(prog="ql"):
     cp.add_argument("--timeout", type=_seconds, default=600.0, help="per-phase timeout including hashing")
     cp.add_argument("--transfer-timeout", type=_seconds, help="cap the complete transfer including preparation")
     cp.add_argument("--state-dir", help="private checkpoint directory for a pull, on the destination filesystem")
-    cp.add_argument("--literal", action="store_true", help="disable QLF5 shard reuse for this copy")
+    cp.add_argument("--literal", action="store_true", help="disable shard recipe savings for this copy")
+    cp.add_argument("--protocol", choices=("auto", "5", "6"), default="auto",
+                    help="copy profile: auto prefers negotiated QLF6; 5 selects legacy QLF5; 6 requires QLF6")
     cp.add_argument("--no-connect", action="store_true", help="require an already connected local agent")
     add("doctor", "check local provider, identity, permissions and host configuration")
     return root
@@ -239,7 +241,7 @@ def _settle_job(home, alias, token, *, cancel=False):
 
 def _copy(args, home):
     from . import ql_copy
-    from .ql_control import connect_daemon, rpc
+    from .ql_control import connect_daemon, rpc, select_bulk_profile
     left, right = _remote(args.source), _remote(args.destination)
     if (left is None) == (right is None):
         raise ValueError("QLCP requires exactly one remote endpoint: local-file host:path or host:path local-file")
@@ -265,29 +267,48 @@ def _copy(args, home):
     key = home.identity()
     public = MLDSA65PublicKey.from_public_bytes(peer.pin)
     if not args.no_connect:
-        connect_daemon(home, alias, timeout=min(30.0, args.timeout, remaining() or args.timeout))
+        state = connect_daemon(home, alias, timeout=min(30.0, args.timeout, remaining() or args.timeout))
     else:
         from .ql_control import ToolError
         state = rpc(home, alias, "status", timeout=min(2.0, args.timeout, remaining() or args.timeout))
         if state.get("connected") is not True:
             raise ToolError("not_connected", "--no-connect requires an authenticated responsive connection")
+    profile = select_bulk_profile(state.get("peer_bulk_profiles", ["qlf5"]), args.protocol)
     ready = None
+    last_report = 0.0
+
+    def report_metrics(values):
+        nonlocal last_report
+        now = time.monotonic()
+        if ready is None or now - last_report < .5:
+            return
+        last_report = now
+        try:
+            wait = min(.2, remaining() or .2)
+            rpc(home, alias, "progress", {"token": ready["token"], "metrics": values}, timeout=wait)
+        except (OSError, ValueError, RuntimeError, KeyError):
+            # Observability must never turn a verified copy into a failed one.
+            pass
     try:
         if direction == "push":
             with ql_copy.prepare_push(local, key, public, path, timeout=args.timeout,
-                                      transfer_timeout=remaining(), literal=args.literal) as prepared:
+                                      transfer_timeout=remaining(), literal=args.literal, profile=profile) as prepared:
                 prepared.request["transfer_timeout"] = remaining()
                 ready = rpc(home, alias, "prepare", prepared.request, timeout=min(args.timeout, remaining() or args.timeout))
                 receipt = ql_copy.run_transfer(direction, local, ready, key, public, peer.address,
                                                 source=prepared.source, timeout=args.timeout,
-                                                transfer_timeout=remaining())
+                                                transfer_timeout=remaining(), expected_profile=profile,
+                                                metrics=report_metrics)
         else:
             request = {"direction": "pull", "path": path, "literal": args.literal,
                        "timeout": args.timeout, "transfer_timeout": remaining()}
+            if profile != "qlf5":
+                request["profile"] = profile
             ready = rpc(home, alias, "prepare", request, timeout=min(args.timeout, remaining() or args.timeout))
             receipt = ql_copy.run_transfer(direction, local, ready, key, public, peer.address,
                                             timeout=args.timeout, transfer_timeout=remaining(),
-                                            state_dir=args.state_dir)
+                                            state_dir=args.state_dir, expected_profile=profile,
+                                            metrics=report_metrics)
     except BaseException:
         if ready is not None:
             try:
@@ -300,10 +321,11 @@ def _copy(args, home):
         _settle_job(home, alias, ready["token"])
     except (OSError, ValueError, RuntimeError):
         pass
+    details = ql_copy.receipt_details(receipt)
     return {"host": alias, "direction": direction, "source": args.source, "destination": args.destination,
             "state": "committed", "operation_id": receipt.operation_id.hex(), "bytes": receipt.size,
             "resumed_from": receipt.resumed_from, "encoded_bytes": receipt.encoded_size,
-            "sha256": receipt.digest.hex()}
+            "sha256": receipt.digest.hex(), **details}
 
 
 def _execute(args, home):
@@ -372,10 +394,32 @@ def _human(result, command):
             lines.append(f"{row.get('alias', row.get('host', '')):<18} {row.get('state', 'trusted'):<14} {endpoint:<30} {row.get('fingerprint', '')}")
             for connection in row.get("connections", []):
                 lines.append(f"  {connection.get('role', '')}: {connection.get('state', 'unknown')}" + (f" — {connection['error']}" if connection.get("error") else ""))
+                profiles = connection.get("peer_bulk_profiles")
+                if profiles:
+                    lines.append("    Peer copy profiles: " + ", ".join(profiles))
+                bulk = connection.get("bulk")
+                if isinstance(bulk, dict):
+                    label = bulk.get("profile", "qlf5").upper()
+                    progress = bulk.get("durable_prefix", bulk.get("offset", 0))
+                    lines.append(f"    {label}: {bulk.get('state', 'active')}; durable prefix {progress} bytes")
+                    if "verified_shards" in bulk:
+                        lines.append(f"    Verified shards {bulk['verified_shards']}; "
+                                     f"reassignments {bulk.get('reassigned_shards', 0)}; "
+                                     f"recovered lanes {bulk.get('recovered_lanes', 0)}")
+                stats = connection.get("stats", {})
+                rtt = stats.get("srtt_seconds")
+                if isinstance(rtt, (int, float)):
+                    lines.append(f"    RTT {rtt * 1000:.1f} ms; "
+                                 f"fast repairs {stats.get('fast_retransmissions', 0)}; "
+                                 f"timeouts {stats.get('timeout_events', 0)}")
         return "\n".join(lines)
     if command == "cp":
         return (f"Committed {result['bytes']} bytes ({result['direction']} {result['host']}). "
-                f"Resumed from {result['resumed_from']}.\nSHA-256 {result['sha256']}\nOperation {result['operation_id']}")
+                f"Profile {result['profile'].upper()}. Resumed from {result['resumed_from']}.\n"
+                f"SHA-256 {result['sha256']}\nOperation {result['operation_id']}" +
+                (f"\nReused verified bytes {result['resumed_bytes']}\nMerkle {result['merkle_root']}\nVerified shards {result['verified_shards']}; "
+                 f"reassignments {result['reassigned_shards']}; recovered lanes {result['recovered_lanes']}"
+                 if result['profile'] == 'qlf6' else ""))
     if command == "keygen":
         return (f"{'Created' if result['created'] else 'Reused existing'} ML-DSA-65 identity.\n"
                 f"Public pin: {result.get('exported_public_key', result['public_key'])}\nSHA-256 {result['fingerprint']}")

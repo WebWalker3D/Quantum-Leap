@@ -134,6 +134,67 @@ and credit controls receive scheduling priority; application classes use a
 weighted round robin with weights 8:4:1 and round robin among equal-priority
 streams/direct traffic. Blocked streams do not block other runnable streams.
 
+### Evidence-based recovery in software 6.2.0
+
+The wire profile is unchanged. Each physical reliable-record dispatch receives
+a local increasing transmission serial; it is not added to a frame. The sender
+retains only the three highest distinct serials proven by acknowledgments of
+records sent exactly once. Repeated ACK snapshots add no evidence. An ACK for
+an exact-ciphertext retransmission cannot identify which attempt arrived, so it
+provides neither a new loss witness nor an RTT sample.
+
+A charged outstanding record is eligible for fast repair only after three later
+first transmissions have been acknowledged and this reordering guard has elapsed
+since its latest physical dispatch:
+
+```text
+max(smoothed_rtt, latest_rtt) + max(1 millisecond, minimum_rtt / 4)
+```
+
+Before the first RTT sample, the corresponding default is 100 milliseconds.
+The first loss in a recovery episode records the highest dispatched reliable
+number and reduces the congestion window once. Its slow-start threshold is at
+least two 1200-byte segments; declaring loss never increases a smaller current
+window. Additional fast-loss declarations in that episode do not repeatedly
+reduce the window.
+Each record can receive at most one fast repair in an episode. The episode ends
+when all pending numbers through its recorded frontier have been acknowledged.
+
+Declaring a loss releases that physical send's flight charge exactly once.
+Repair uses its immutable original ciphertext and consumes the same aggregate
+window, pacer, attempt budget and byte charge as other transmissions. Repairs
+precede fresh reliable records. A repair waiting for window space retains its
+original RTO deadline, so a full or reduced window cannot stall recovery forever.
+
+A lost tail or lost final ACK may have no later witnesses. The existing bounded
+RTO fallback remains: back off the RTO, collapse the window to one segment,
+release old flight charges and allow only the oldest pending record as a rescue
+until its acknowledgment. If a delayed old ACK satisfies that record before
+the rescue is sent, the single-rescue gate moves to the next pending record.
+Only newly charged transmissions can grow the window after timeout. This is
+not an additional speculative tail-probe protocol. Before acting on a due
+recovery timer, the event pump checks at most two already queued datagrams for
+progress; unrelated traffic cannot indefinitely postpone recovery.
+
+`Connection.stats` in Python and `Connection::stats()` in Rust expose the same
+additional recovery measurements. RTT values use seconds, windows and flight
+use bytes, and counters are cumulative for this connection:
+
+| Fields | Meaning |
+|---|---|
+| `srtt_seconds`, `latest_rtt_seconds`, `min_rtt_seconds` | Unambiguous measured RTTs; absent before a sample |
+| `rttvar_seconds`, `rto_seconds` | RTT variation and current retransmission timeout |
+| `cwnd_bytes`, `ssthresh_bytes`, `flight_bytes` | Current congestion window, threshold and charged flight |
+| `pending_records`, `repair_records` | Outstanding reliable records and repairs waiting to be sent |
+| `recovery_active`, `rescue_record` | Recovery episode state and optional single-rescue record number |
+| `fast_loss_records`, `fast_retransmissions` | Records declared lost from evidence, and actual fast repair dispatches |
+| `timeout_events`, `recovery_events` | RTO fallback events and distinct recovery episodes |
+
+These are transport observations, not verified application throughput or durable
+file progress. Existing implementation-specific initial windows, window ceilings
+and retry limits are unchanged; compare measured values rather than assuming
+identical performance policy from wire compatibility.
+
 ## Flow control and bounds
 
 Initial connection application credit is 4 MiB per direction; initial credit is
@@ -169,6 +230,14 @@ directions, timers, ACKs, credits and the scheduler and returns the next event o
 a deadline result. Callers must continue polling for progress, including after
 queueing only outbound work. Python retains process/thread ownership and rejects
 reentrant session operations. Session keys/counters are never serialized.
+
+The deadline supplied to persistent `poll` is a scheduling wake. A valid
+datagram already acquired by a receive operation remains owned and is processed
+even if that wake elapses before the receive call returns. It must not be
+discarded merely because the application uses short polling ticks. Invalid
+datagrams still consume only the current tick, and no new receive begins after
+it expires. This differs from the true operation-expiry check retained by legacy
+QLP5 exchanges; application transfer budgets remain independently enforced.
 
 Events are Direct, StreamOpened, StreamData, StreamFinished, StreamReset and
 Closed. Concurrent application traffic runs through the one event pump. The

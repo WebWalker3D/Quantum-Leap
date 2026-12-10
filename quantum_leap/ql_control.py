@@ -34,12 +34,49 @@ import time
 APP = "quantum-leap/tools/1"
 MAX_MESSAGE = 8192
 MAX_PENDING = 8
+BULK_PROFILES = ("qlf6", "qlf5")
+COPY_METRICS = frozenset(("verified_shards", "reassigned_shards", "recovered_lanes",
+                          "active_lanes", "encoded_size", "durable_prefix"))
 
 
 class ToolError(RuntimeError):
     def __init__(self, code, message):
         self.code = str(code)
         super().__init__(str(message))
+
+
+def bulk_profiles(hello):
+    """Read an authenticated hello while retaining the 6.1 legacy contract."""
+    if type(hello) is not dict or hello.get("app") != APP or hello.get("bulk") != "QLF5":
+        raise ToolError("protocol", "tool application hello mismatch")
+    offered = hello.get("bulk_profiles", ["qlf5"])
+    if (type(offered) is not list or not 1 <= len(offered) <= 8
+            or any(type(item) is not str or not 1 <= len(item) <= 16
+                   or not item.isascii() or not item.isalnum() for item in offered)
+            or len(set(offered)) != len(offered) or "qlf5" not in offered):
+        raise ToolError("protocol", "invalid bulk profile capabilities")
+    return tuple(item for item in BULK_PROFILES if item in offered)
+
+
+def select_bulk_profile(offered, choice="auto"):
+    """Select before preparation; never change profile after an uncertain copy."""
+    if choice not in ("auto", "5", "6"):
+        raise ToolError("invalid", "copy protocol must be auto, 5 or 6")
+    if type(offered) not in (tuple, list) or any(type(item) is not str for item in offered):
+        raise ToolError("protocol", "missing negotiated bulk profiles")
+    selected = (next((item for item in BULK_PROFILES if item in offered), None)
+                if choice == "auto" else "qlf" + choice)
+    if selected is None or selected not in offered:
+        raise ToolError("unsupported_profile", "the connected peer does not support the requested copy protocol")
+    return selected
+
+
+def copy_metrics(value):
+    if (type(value) is not dict or not value or set(value) - COPY_METRICS
+            or any(type(count) is not int or not 0 <= count < (1 << 64) for count in value.values())
+            or value.get("active_lanes", 0) > 4):
+        raise ToolError("invalid", "invalid QLF6 diagnostic counters")
+    return dict(value)
 
 
 def duration(value, name="timeout"):

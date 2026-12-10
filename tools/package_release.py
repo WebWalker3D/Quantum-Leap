@@ -33,7 +33,7 @@ import tempfile
 import tomllib
 
 
-VERSION = "6.1.0"
+VERSION = "6.2.0"
 PLATFORM = "linux-x86_64-gnu"
 TARGET = "x86_64-unknown-linux-gnu"
 NOTICE_PREFIXES = ("LICENSE", "COPYING", "NOTICE", "COPYRIGHT")

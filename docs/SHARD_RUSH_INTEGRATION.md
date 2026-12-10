@@ -1,4 +1,44 @@
-# Shard Rush concepts in Quantum Leap V6
+# Shard Rush concepts in Quantum Leap 6.2 and earlier
+
+## 6.2.0: SRP/3 scheduling, recovery and commitment
+
+The 6.2.0 reference is [Shard Rush 0.4.0/SRP/3](https://github.com/WebWalker3D/Shard-Rush/blob/53678038fe573396e9e6fbb141bbc9543074fed0/docs/SRP3.md),
+commit `53678038fe573396e9e6fbb141bbc9543074fed0`. The new [QLF6 contract](FILE_V6.md)
+adapts its transfer policies within QL's pinned QLS6 authentication and transport.
+The Python/Rust policy modules cite the upstream source. QL does not link to the
+C++ implementation or introduce its TCP/TLS/shared-token transport.
+
+| SRP/3 mechanism | QL 6.2.0 adaptation | Boundary |
+|---|---|---|
+| Receiver-local useful-throughput EWMA and RTT-based grants | Matching bounded grant policy uses locally observed QLS6 RTT and verified bytes | Work admission stays below QLS6 flow credit, aggregate congestion and pacing budgets |
+| Small tail grants, retained rescue capacity | Tail grants become one shard/depth one; live logical lanes remain usable for reclaimed work | Logical lanes share one path and transport owner; they are not independent TCP connections |
+| Exclusive leases and bounded reassignment | One owner per shard; four total assignments; reset plus producer quiescence before reclaim | No simultaneous receiver writes or speculative duplicate delivery |
+| Verified per-shard progress | Private bitmap/hash journal for 64 KiB shards within one 8 MiB window; actual disk bytes revalidated on resume | Completed windows form the durable prefix; memory does not grow with file size |
+| SHA-256 Merkle final commitment | Exact SRP/3 domain/geometry/index formula with an O(log N) accumulator, alongside conventional whole-file SHA-256 | Final commitment only; no proof exchange, multi-source fetch or partial-file publication |
+| Terminal integrity failures remain terminal | Wrong context, manifest, hash, lease, path or disk outcome cannot trigger a weaker profile | QLF5 fallback is an initial explicit compatibility selection, never recovery after an uncertain QLF6 write |
+
+QLS6 also gains evidence-based fast repair using authenticated subsequent
+progress and a reordering guard. Retransmissions retain their original sealed
+bytes and share the existing congestion and pacing budgets. This improves the
+common QL session layer; it is not a new crypto or wire version.
+
+QLCP negotiates QLF6 only when its authenticated peer advertises it. Low-level
+Rust/Python file commands require `--protocol 6` on both ends; their default `5`
+remains compatible with existing QLF5 automation. Profiles use isolated state.
+
+Content-defined reuse, ZERO/REPEAT and compression predate SRP/3 in Shard Rush.
+QLF6 uses QL's existing bounded QSH6 shard encoder, including RLE1 when useful;
+it does not claim Zstandard or a new automatic basis-discovery service. Explicit
+whole-file external bases remain supported by the preserved QLF5 path.
+
+SRP/3's release has no real-WAN qualification claim. Its earlier SRP/2 benchmark
+figures do not establish a 6.2.0 speedup. QL's validation must measure its own
+correctness, latency, CPU/memory and datagram accounting. Per-shard durability
+adds filesystem synchronization work, so throughput depends on storage as well
+as network conditions.
+
+QLHttp remains specification-only in this release. Its implementation milestone
+is now **6.2.1**, after the 6.2.0 transfer and tool foundation.
 
 ## V6: reuse for protocol communication
 

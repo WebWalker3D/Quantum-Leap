@@ -133,7 +133,10 @@ def valid_cookie(key, sid, addr, value, now, carrier):
         value, cookie(key, sid, addr, issued, carrier))
 
 
-def read_packet(sock, end, *, hard_end=None, poll=False):
+def read_packet(sock, end, *, hard_end=None, poll=False, soft=False):
+    # QLS6's caller tick is a scheduling wake, not session expiry. Its owner
+    # must keep an acquired datagram even if recv crosses that wake. Legacy
+    # exchanges retain their explicit post-receive hard-deadline check.
     hard_end = end if hard_end is None else hard_end
     wake = min(end, hard_end)
     while True:
@@ -150,7 +153,8 @@ def read_packet(sock, end, *, hard_end=None, poll=False):
         finally:
             if poll:
                 sock.settimeout(previous)
-        remaining(hard_end)
+        if not soft:
+            remaining(hard_end)
         try:
             addr = carriers.endpoint(addr, _socket_family(sock), raw=sock.type == socket.SOCK_RAW)
             kind, sid, body = w.parse(data)

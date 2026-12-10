@@ -22,11 +22,13 @@ mod admission;
 pub mod carrier;
 pub mod crypto;
 pub mod file_transfer;
+pub mod file_v6;
 pub mod files;
 pub mod message;
 pub mod object;
 pub mod session;
 pub mod shard;
+pub mod transfer_policy;
 pub mod transport;
 pub mod wire;
 

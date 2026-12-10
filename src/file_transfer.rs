@@ -286,12 +286,12 @@ impl Response {
 }
 
 #[derive(Clone, Copy)]
-struct Budget {
-    phase: Duration,
-    overall: Option<Instant>,
+pub(crate) struct Budget {
+    pub(crate) phase: Duration,
+    pub(crate) overall: Option<Instant>,
 }
 impl Budget {
-    fn new(phase: Duration, overall: Option<Duration>) -> io::Result<Self> {
+    pub(crate) fn new(phase: Duration, overall: Option<Duration>) -> io::Result<Self> {
         if phase.is_zero() || overall.is_some_and(|t| t.is_zero()) {
             return Err(invalid("timeout must be positive"));
         }
@@ -306,7 +306,7 @@ impl Budget {
             .ok_or_else(|| invalid("timeout overflow"))?;
         Ok(Self { phase, overall })
     }
-    fn end(&self) -> io::Result<Instant> {
+    pub(crate) fn end(&self) -> io::Result<Instant> {
         let end = Instant::now()
             .checked_add(self.phase)
             .ok_or_else(|| invalid("timeout overflow"))?;
@@ -343,12 +343,12 @@ impl Stamp {
         })
     }
 }
-struct Input {
+pub(crate) struct Input {
     file: File,
     stamp: Stamp,
 }
 impl Input {
-    fn open(path: &Path) -> io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
         let file = File::from(rfs::open(path, READ, Mode::empty())?);
         let stamp = Stamp::of(&file)?;
         if stamp.size > i64::MAX as u64 {
@@ -356,13 +356,16 @@ impl Input {
         }
         Ok(Self { file, stamp })
     }
-    fn check(&self) -> io::Result<()> {
+    pub(crate) fn len(&self) -> u64 {
+        self.stamp.size
+    }
+    pub(crate) fn check(&self) -> io::Result<()> {
         if Stamp::of(&self.file)? != self.stamp {
             return Err(invalid("source or basis changed during transfer"));
         }
         Ok(())
     }
-    fn read(&mut self, offset: u64, len: usize, end: Instant) -> io::Result<Vec<u8>> {
+    pub(crate) fn read(&mut self, offset: u64, len: usize, end: Instant) -> io::Result<Vec<u8>> {
         self.check()?;
         check_end(end)?;
         if offset
@@ -381,7 +384,7 @@ impl Input {
         check_end(end)?;
         Ok(out)
     }
-    fn digest(&mut self, len: u64, end: Instant) -> io::Result<[u8; 32]> {
+    pub(crate) fn digest(&mut self, len: u64, end: Instant) -> io::Result<[u8; 32]> {
         self.check()?;
         let digest = hash_file(&mut self.file, len, end)?;
         self.check()?;
@@ -838,6 +841,20 @@ pub struct StoreOptions<'a> {
     pub timeout: Duration,
     pub transfer_timeout: Option<Duration>,
 }
+pub(crate) struct ProfileBinding {
+    pub(crate) sender: [u8; 32],
+    pub(crate) receiver: [u8; 32],
+    pub(crate) parent_dev: u64,
+    pub(crate) parent_ino: u64,
+    pub(crate) leaf: Vec<u8>,
+}
+pub(crate) struct ProfileSnapshot {
+    pub(crate) manifest: Option<Manifest>,
+    pub(crate) stage_dev: u64,
+    pub(crate) stage_ino: u64,
+    pub(crate) size: u64,
+    pub(crate) prefix: [u8; 32],
+}
 pub struct Store {
     parent: OwnedFd,
     state: OwnedFd,
@@ -858,6 +875,8 @@ pub struct Store {
     resumed_from: u64,
     encoded_size: u64,
     prefix_hash: Sha256,
+    // Only the explicit QLF6 adapter may retain a journaled staging tail.
+    qlf6: bool,
 }
 type DurableReply<'a> = transport::PreparedReply<Box<dyn FnOnce() -> io::Result<()> + 'a>>;
 
@@ -876,6 +895,16 @@ impl Store {
         me: &Identity,
         peer: &Pin,
         options: StoreOptions<'_>,
+    ) -> io::Result<Self> {
+        Self::open_profile(output, state_path, me, peer, options, false)
+    }
+    pub(crate) fn open_profile(
+        output: &Path,
+        state_path: &Path,
+        me: &Identity,
+        peer: &Pin,
+        options: StoreOptions<'_>,
+        qlf6: bool,
     ) -> io::Result<Self> {
         let budget = Budget::new(options.timeout, options.transfer_timeout)?;
         crate::files::preflight_output(output)?;
@@ -936,6 +965,14 @@ impl Store {
                 format!("file state is already in use: {e}"),
             )
         })?;
+        let has_marker = match rfs::statat(&state, "qlf6.marker", AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => true,
+            Err(rustix::io::Errno::NOENT) => false,
+            Err(e) => return Err(e.into()),
+        };
+        if has_marker && !qlf6 {
+            return Err(invalid("QLF6 state cannot be opened by the QLF5 profile"));
+        }
         let sender = hash(&peer.to_bytes());
         let receiver = hash(&crypto::public_key(me));
         if sender == receiver {
@@ -968,6 +1005,9 @@ impl Store {
             Err(rustix::io::Errno::NOENT) => None,
             Err(e) => return Err(e.into()),
         };
+        if qlf6 && checkpoint.is_some() && !has_marker {
+            return Err(invalid("legacy checkpoint has no QLF6 profile marker"));
+        }
         let mut store = Self {
             parent,
             state,
@@ -987,6 +1027,7 @@ impl Store {
             tainted: false,
             encoded_size: 0,
             prefix_hash: Sha256::new(),
+            qlf6,
         };
         if let Some(cp) = store.checkpoint.clone() {
             let parent_meta = rfs::fstat(&store.parent)?;
@@ -1048,6 +1089,304 @@ impl Store {
         self.checkpoint
             .as_ref()
             .is_some_and(|c| c.phase == COMMITTED)
+    }
+    fn profile_live(&self) -> io::Result<()> {
+        if !self.qlf6 || self.tainted {
+            return Err(invalid("QLF6 store is unavailable or tainted"));
+        }
+        self.check_stage_stamp()?;
+        if let Some(cp) = &self.checkpoint
+            && cp.phase != 0
+        {
+            self.check_stage_name(cp)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn profile_budget(&self) -> Budget {
+        self.budget
+    }
+    pub(crate) fn profile_binding(&self) -> io::Result<ProfileBinding> {
+        self.profile_live()?;
+        let parent = rfs::fstat(&self.parent)?;
+        Ok(ProfileBinding {
+            sender: self.sender,
+            receiver: self.receiver,
+            parent_dev: parent.st_dev,
+            parent_ino: parent.st_ino,
+            leaf: self.leaf.clone(),
+        })
+    }
+    pub(crate) fn profile_snapshot(&self) -> io::Result<ProfileSnapshot> {
+        self.profile_live()?;
+        Ok(ProfileSnapshot {
+            manifest: self.checkpoint.as_ref().map(|c| c.manifest.clone()),
+            stage_dev: self.checkpoint.as_ref().map_or(0, |c| c.stage_dev),
+            stage_ino: self.checkpoint.as_ref().map_or(0, |c| c.stage_ino),
+            size: self
+                .stage
+                .as_ref()
+                .map(|f| f.metadata().map(|s| s.len()))
+                .transpose()?
+                .unwrap_or(0),
+            prefix: self
+                .checkpoint
+                .as_ref()
+                .map_or_else(empty_hash, |c| c.prefix),
+        })
+    }
+    pub(crate) fn profile_read(&self, marker: bool) -> io::Result<Option<Vec<u8>>> {
+        self.profile_live()?;
+        let (name, size) = if marker {
+            ("qlf6.marker", 544)
+        } else {
+            ("qlf6.window", 4180)
+        };
+        let fd = match rfs::openat(&self.state, name, READ, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut file = File::from(fd);
+        let meta = file.metadata()?;
+        if !meta.is_file() || !private(&meta) || meta.nlink() != 1 || meta.len() != size as u64 {
+            return Err(invalid("invalid private QLF6 state file"));
+        }
+        let stamp = Stamp::of(&file)?;
+        let mut bytes = vec![0; size];
+        file.read_exact(&mut bytes)?;
+        if Stamp::of(&file)? != stamp {
+            return Err(invalid("QLF6 state changed while reading"));
+        }
+        Ok(Some(bytes))
+    }
+    pub(crate) fn profile_write(&mut self, marker: bool, bytes: &[u8]) -> io::Result<()> {
+        let result = (|| {
+            self.profile_live()?;
+            let (name, size) = if marker {
+                ("qlf6.marker", 544)
+            } else {
+                ("qlf6.window", 4180)
+            };
+            if bytes.len() != size {
+                return Err(invalid("invalid QLF6 state size"));
+            }
+            let end = self.budget.end()?;
+            let mut made = None;
+            for _ in 0..32 {
+                let temp = format!(
+                    "qlf6.new-{:032x}",
+                    u128::from_be_bytes(crate::random::<16>()?)
+                );
+                match rfs::openat(
+                    &self.state,
+                    temp.as_str(),
+                    OFlags::WRONLY
+                        | OFlags::CREATE
+                        | OFlags::EXCL
+                        | OFlags::NOFOLLOW
+                        | OFlags::CLOEXEC,
+                    Mode::RUSR | Mode::WUSR,
+                ) {
+                    Ok(fd) => {
+                        made = Some((temp, File::from(fd)));
+                        break;
+                    }
+                    Err(rustix::io::Errno::EXIST) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            let (temp, mut file) =
+                made.ok_or_else(|| invalid("could not allocate QLF6 state temporary"))?;
+            let write = (|| {
+                file.write_all(bytes)?;
+                check_end(end)?;
+                file.sync_all()?;
+                if marker {
+                    rfs::linkat(
+                        &self.state,
+                        temp.as_str(),
+                        &self.state,
+                        name,
+                        AtFlags::empty(),
+                    )?;
+                    rfs::unlinkat(&self.state, temp.as_str(), AtFlags::empty())?;
+                } else {
+                    rfs::renameat(&self.state, temp.as_str(), &self.state, name)?;
+                }
+                rfs::fsync(&self.state)?;
+                Ok(())
+            })();
+            if write.is_err() {
+                let _ = rfs::unlinkat(&self.state, temp.as_str(), AtFlags::empty());
+            }
+            write
+        })();
+        if result.is_err() {
+            self.tainted = true;
+        }
+        result
+    }
+    /// Prepare a QLF6 stage without invoking QLF5 STATUS's tail truncation.
+    pub(crate) fn profile_begin(&mut self, manifest: &Manifest) -> io::Result<()> {
+        let result = (|| {
+            self.profile_live()?;
+            manifest.validate()?;
+            if manifest.total > self.maximum || manifest.basis || self.basis.is_some() {
+                return Err(invalid("QLF6 manifest exceeds quota or selects a basis"));
+            }
+            if self.profile_read(true)?.is_none() {
+                return Err(invalid("QLF6 marker must be durable before BEGIN"));
+            }
+            let end = self.budget.end()?;
+            if let Some(cp) = self.checkpoint.clone() {
+                if cp.manifest != *manifest {
+                    return Err(invalid("QLF6 checkpoint manifest mismatch"));
+                }
+                if cp.phase == 0 {
+                    let before = self.stage.as_ref().map(Stamp::of).transpose()?;
+                    self.apply(Plan::Recover(cp), before, end)?;
+                }
+            } else {
+                let (_, plan) = self.plan(&Request::encode(manifest, BEGIN, 0, &[], 0), end)?;
+                self.apply(plan, None, end)?;
+            }
+            self.requires_status = false;
+            Ok(())
+        })();
+        if result.is_err() {
+            self.tainted = true;
+        }
+        result
+    }
+    pub(crate) fn profile_read_stage(&mut self, offset: u64, length: usize) -> io::Result<Vec<u8>> {
+        self.profile_live()?;
+        if length > SEGMENT_SIZE || offset.checked_add(length as u64).is_none() {
+            return Err(invalid("unbounded QLF6 stage read"));
+        }
+        let end = self.budget.end()?;
+        let file = self
+            .stage
+            .as_mut()
+            .ok_or_else(|| invalid("QLF6 stage is absent"))?;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = vec![0; length];
+        for part in bytes.chunks_mut(1024 * 1024) {
+            check_end(end)?;
+            file.read_exact(part)?;
+        }
+        self.profile_live()?;
+        Ok(bytes)
+    }
+    pub(crate) fn profile_write_shard(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        let result = (|| {
+            self.profile_live()?;
+            let cp = self
+                .checkpoint
+                .as_ref()
+                .ok_or_else(|| invalid("QLF6 checkpoint is absent"))?;
+            if cp.phase != RECEIVING
+                || offset < cp.offset
+                || offset
+                    >= cp
+                        .offset
+                        .saturating_add(SEGMENT_SIZE as u64)
+                        .min(cp.manifest.total)
+                || !offset.is_multiple_of(65536)
+                || bytes.len() as u64 != (cp.manifest.total - offset).min(65536)
+            {
+                return Err(invalid("invalid QLF6 shard extent"));
+            }
+            self.check_destination(cp, false)?;
+            let end = self.budget.end()?;
+            let file = self.stage.as_mut().unwrap();
+            file.seek(SeekFrom::Start(offset))?;
+            check_end(end)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            self.stage_stamp = Some(Stamp::of(file)?);
+            Ok(())
+        })();
+        if result.is_err() {
+            self.tainted = true;
+        }
+        result
+    }
+    pub(crate) fn profile_discard_tail(&mut self) -> io::Result<()> {
+        let result = (|| {
+            self.profile_live()?;
+            let offset = self.offset();
+            let file = self
+                .stage
+                .as_mut()
+                .ok_or_else(|| invalid("QLF6 stage is absent"))?;
+            file.set_len(offset)?;
+            file.sync_all()?;
+            self.stage_stamp = Some(Stamp::of(file)?);
+            Ok(())
+        })();
+        if result.is_err() {
+            self.tainted = true;
+        }
+        result
+    }
+    /// Advance an independently verified, already written complete window.
+    /// No QLF5 DATA encoding or second write of its bytes is involved.
+    pub(crate) fn commit_verified_extent(&mut self) -> io::Result<()> {
+        let result = (|| {
+            self.profile_live()?;
+            let old = self
+                .checkpoint
+                .as_ref()
+                .ok_or_else(|| invalid("QLF6 checkpoint is absent"))?;
+            if old.phase != RECEIVING || old.offset == old.manifest.total {
+                return Err(invalid("no QLF6 extent to commit"));
+            }
+            self.check_destination(old, false)?;
+            let mut next = old.clone();
+            let length = (old.manifest.total - old.offset).min(SEGMENT_SIZE as u64) as usize;
+            if self.stage.as_ref().unwrap().metadata()?.len() != old.offset + length as u64 {
+                return Err(invalid("QLF6 stage has an unbound extent"));
+            }
+            let bytes = self.profile_read_stage(old.offset, length)?;
+            let mut h = self.prefix_hash.clone();
+            h.update(&bytes);
+            next.offset += length as u64;
+            next.prefix = h.clone().finalize().into();
+            if next.offset == next.manifest.total && next.prefix != next.manifest.digest {
+                return Err(invalid("completed QLF6 source digest mismatch"));
+            }
+            self.stage.as_ref().unwrap().sync_all()?;
+            self.write_checkpoint(&next, self.budget.end()?)?;
+            self.checkpoint = Some(next);
+            self.prefix_hash = h;
+            Ok(())
+        })();
+        if result.is_err() {
+            self.tainted = true;
+        }
+        result
+    }
+    pub(crate) fn profile_commit(&mut self) -> io::Result<FileReceipt> {
+        let result = (|| {
+            self.profile_live()?;
+            let cp = self
+                .checkpoint
+                .as_ref()
+                .ok_or_else(|| invalid("QLF6 checkpoint is absent"))?;
+            let request = Request::encode(&cp.manifest, COMMIT, cp.manifest.total, &[], 0);
+            {
+                let prepared = self.prepare(&request)?;
+                if prepared.response[5] != COMMITTED {
+                    return Err(invalid("QLF6 publication was rejected"));
+                }
+                (prepared.commit)()?;
+            }
+            self.receipt()
+        })();
+        if result.is_err() {
+            self.tainted = true;
+        }
+        result
     }
     fn basis_matches(&self, m: &Manifest) -> bool {
         m.basis == self.basis.is_some()

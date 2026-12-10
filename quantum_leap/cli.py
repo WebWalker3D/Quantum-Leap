@@ -207,21 +207,28 @@ def _transfer_resource(resource):
 
 def _large_transfer(args, key, peer, port):
     crypto.distinct_pins(key, peer)
+    module = ft
+    if args.protocol == "6":
+        if args.basis is not None:
+            raise ValueError("QLF6 does not accept an external basis; use --protocol 5 for explicit QLF5 basis reuse")
+        if args.command == "receive-file" and args.credit != t.WINDOW:
+            raise ValueError("QLF6 uses fixed QLS6 credits; a custom --credit requires --protocol 5")
+        from . import file_v6 as module
     sending = args.command == "send-file"
     host = args.host if sending else args.bind
     family = carriers.family_for(host)
     if sending:
-        with _transfer_resource(ft.prepare_source(
+        with _transfer_resource(module.prepare_source(
                 args.input, key, peer, timeout=args.timeout, basis=args.basis,
                 operation_id=args.operation_id, literal_only=args.literal,
                 transfer_timeout=args.transfer_timeout)) as prepared:
             with _transfer_resource(open_carrier(args.carrier, args.ip_protocol, family)) as sock:
                 if args.local_ip is not None:
                     sock.bind((args.local_ip, 0))
-                receipt = ft.send_file_on(sock, (host, port), key, peer, prepared)
+                receipt = module.send_file_on(sock, (host, port), key, peer, prepared)
         status = "Received authenticated file receipt"
     else:
-        with _transfer_resource(ft.Store(
+        with _transfer_resource(module.Store(
                 args.output, args.state_dir, key, peer, basis=args.basis,
                 maximum=args.max_file_size, timeout=args.timeout,
                 transfer_timeout=args.transfer_timeout)) as store:
@@ -232,13 +239,20 @@ def _large_transfer(args, key, peer, port):
                 endpoint = (f"{display_host}:{sock.getsockname()[1]}" if args.carrier == "udp"
                             else f"{host} (raw {version} protocol {args.ip_protocol})")
                 _write_output(f"Listening on {endpoint}\n", sys.stdout, readiness=True)
-                receipt = ft.receive_file_on(sock, key, peer, store, args.timeout,
-                                            credit=args.credit)
+                if args.protocol == "6":
+                    receipt = module.receive_file_on(sock, key, peer, store)
+                else:
+                    receipt = ft.receive_file_on(sock, key, peer, store, args.timeout,
+                                                credit=args.credit)
         status = "Accepted file"
     _report_success(f"{status}. Operation ID {receipt.operation_id.hex()}. "
                     f"Logical bytes {receipt.size}. Durable bytes {receipt.size}. "
                     f"Resumed from {receipt.resumed_from}. Encoded bytes {receipt.encoded_size}. "
-                    f"SHA-256 {receipt.digest.hex()}")
+                    f"SHA-256 {receipt.digest.hex()}" +
+                    (f". Profile QLF6. Merkle {receipt.merkle_root.hex()}. "
+                     f"Verified shards {receipt.verified_shards}. Reassigned shards {receipt.reassigned_shards}. "
+                     f"Recovered lanes {receipt.recovered_lanes}. Reused verified bytes {receipt.resumed_bytes}"
+                     if args.protocol == "6" else ""))
 
 
 def _unsigned_decimal(value):
@@ -317,7 +331,7 @@ def main(argv=None):
     parser = _ArgumentParser(prog="quantum-leap")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("tools", help="QL6.1 pinned hosts, connections, status and resumable copies (Python tools)")
+    commands.add_parser("tools", help="QL6.2 pinned hosts, connections, status and resumable copies (Python tools)")
     commands.add_parser("session", help="V6 persistent communication, streams and Shard modes")
     gen = commands.add_parser("keygen", help="create a private identity and public pin")
     gen.add_argument("--private", required=True)
@@ -355,6 +369,8 @@ def main(argv=None):
     rx_file.add_argument("--max-file-size", type=_unsigned_decimal,
                          default=ft.DEFAULT_MAX_FILE_SIZE, help="receiver quota in bytes (default 1 TiB)")
     for command in (tx_file, rx_file):
+        command.add_argument("--protocol", choices=("5", "6"), default="5",
+                             help="explicit large-file profile (default 5 for legacy compatibility)")
         command.add_argument("--transfer-timeout", type=_seconds,
                              help="optional overall deadline, including local file hashing")
     for command in (tx, rx, tx_obj, rx_obj, tx_file, rx_file):

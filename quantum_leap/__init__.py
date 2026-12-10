@@ -16,6 +16,6 @@
 # written by Blaine Bouvier are Copyright (c) 2026 Blaine Bouvier. All Rights Reserved.
 # Contributor: none designated in this notice.
 
-"""Quantum Leap 6.1 tools, persistent communication and resumable file transport."""
+"""Quantum Leap 6.2 tools, adaptive shard recovery and persistent communication."""
 
-__version__ = "6.1.0"
+__version__ = "6.2.0"
