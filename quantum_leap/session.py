@@ -134,8 +134,10 @@ def _code(value):
     return value
 
 
-def _lane_sid(base_sid, label):
-    return hashlib.sha256(b"QLS6/lane sid\0" + base_sid + CONTEXT + label).digest()[:16]
+def _lane_sid(base_sid, label, suite=1):
+    w.validate_suite(suite)
+    binding = (w.suite_tag(suite) if suite == 2 else b"") + base_sid + CONTEXT
+    return hashlib.sha256(b"QLS6/lane sid\0" + binding + label).digest()[:16]
 
 
 def _decode(plain):
@@ -206,8 +208,11 @@ class Connection(crypto._Owned):
         super().__init__()
         self.sock, self.addr, self._base_sid = sock, addr, base_sid
         self._data, self._feedback = lanes
-        self._data_sid = _lane_sid(base_sid, b"QLS6/data")
-        self._feedback_sid = _lane_sid(base_sid, b"QLS6/feedback")
+        self.__suite = w.validate_suite(self._data.suite)
+        if self._feedback.suite != self.__suite:
+            raise ValueError("mixed cryptographic suites in session lanes")
+        self._data_sid = _lane_sid(base_sid, b"QLS6/data", self.__suite)
+        self._feedback_sid = _lane_sid(base_sid, b"QLS6/feedback", self.__suite)
         self._stack, self._released, self._failure = stack, False, None
         self._server, self._opening = bool(server), opening
         self._ready_next = 0.
@@ -326,9 +331,13 @@ class Connection(crypto._Owned):
         return not self.pending
 
     @property
+    def suite(self):
+        return self.__suite
+
+    @property
     def stats(self):
         self._check_owner()
-        return dict(sent_records=self._tx_next, received_records=self._received_records,
+        return dict(suite=self.suite, sent_records=self._tx_next, received_records=self._received_records,
                     retransmissions=self._retransmissions, sent_bytes=self._sent_bytes,
                     received_bytes=self._received_bytes, handshakes=1,
                     tx_records=self._tx_next, rx_records=self._received_records,
@@ -980,7 +989,7 @@ class Connection(crypto._Owned):
                 if due and due_polls:
                     due_polls -= 1
                     try:
-                        packet = t.read_packet(self.sock, deadline, poll=True, soft=True)
+                        packet = t.read_packet(self.sock, deadline, poll=True, soft=True, suite=self.suite)
                     except TimeoutError:
                         due_polls = 0
                     except OSError as exc:
@@ -1001,9 +1010,9 @@ class Connection(crypto._Owned):
                 wake = min(deadline, feedback_wake, send_wake)
                 try:
                     if sent or wake <= now:
-                        packet = t.read_packet(self.sock, deadline, poll=True, soft=True)
+                        packet = t.read_packet(self.sock, deadline, poll=True, soft=True, suite=self.suite)
                     else:
-                        packet = t.read_packet(self.sock, wake, soft=True)
+                        packet = t.read_packet(self.sock, wake, soft=True, suite=self.suite)
                 except TimeoutError:
                     continue
                 except OSError as exc:
@@ -1028,6 +1037,10 @@ class _SessionAdmission(t._Admission):
 
     def packet(self, sock, packet, now, end):
         addr, kind, sid, _, raw = packet
+        try:
+            w.parse(raw, self.suite)
+        except ValueError:
+            return None
         if kind != w.RECORD:
             return super().packet(sock, packet, now, end)
         ctx = self.contexts.get((addr, sid))
@@ -1062,8 +1075,9 @@ def _lease(sock, identity, peer, *, listening):
         raise
 
 
-def connect(sock, addr, identity, peer, timeout=30):
+def connect(sock, addr, identity, peer, timeout=30, *, suite=1):
     """Authenticate one pinned peer and return a leased persistent Connection."""
+    t._check_suite(sock, suite)
     end = t.deadline(timeout)
     stack, carrier = _lease(sock, identity, peer, listening=False)
     try:
@@ -1072,7 +1086,7 @@ def connect(sock, addr, identity, peer, timeout=30):
         for attempt in range(3):
             try:
                 sid, records = t._handshake(sock, addr, identity, peer, carrier,
-                                          crypto.service_id(SERVICE), budget, end)
+                                          crypto.service_id(SERVICE), budget, end, suite=suite)
                 break
             except t._FlightTimeout:
                 if attempt == 2 or budget.used >= 16 or time.monotonic() >= end:
@@ -1086,24 +1100,25 @@ def connect(sock, addr, identity, peer, timeout=30):
                     raise crypto.ProtocolError("invalid authenticated session READY")
             records.open(raw, validate=validate)
             return True
-        t.exchange(sock, addr, sid, [opened], ready, end)
+        t.exchange(sock, addr, sid, [opened], ready, end, suite=suite)
         return Connection(sock, addr, sid, records.export_session(), stack)
     except BaseException:
         stack.close()
         raise
 
 
-def accept(sock, identity, peer, timeout=30):
+def accept(sock, identity, peer, timeout=30, *, suite=1):
     """Accept one authenticated OPEN using bounded cookie and proof admission."""
+    t._check_suite(sock, suite)
     end = t.deadline(timeout)
     stack, carrier = _lease(sock, identity, peer, listening=True)
     try:
         table = _SessionAdmission(identity, peer, os.urandom(32), carrier, time.monotonic(),
-                                  crypto.service_id(SERVICE))
+                                  crypto.service_id(SERVICE), suite=suite)
         while True:
             wake = table.expire(time.monotonic(), end)
             try:
-                packet = t.read_packet(sock, wake, hard_end=end)
+                packet = t.read_packet(sock, wake, hard_end=end, suite=suite)
             except TimeoutError:
                 t.remaining(end)
                 continue

@@ -160,7 +160,7 @@ class TransportTests(unittest.TestCase):
             else:
                 sock.recvfrom.side_effect = error
             with self.subTest(operation=operation), self.assertRaises(OSError) as caught:
-                t.incoming_record(sock, ('127.0.0.1', 1), bytes(16), None, [b'data'], b'reply', [],
+                t.incoming_record(sock, ('127.0.0.1', 1), bytes(16), Mock(suite=1), [b'data'], b'reply', [],
                                   t.deadline(1))
             self.assertIs(caught.exception, error)
 

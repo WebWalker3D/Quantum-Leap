@@ -1,0 +1,131 @@
+# Quantum Leap 6.2.2 validation
+
+Date: 10 December 2026. Scope: activate the previously specified QLP5 suite 2
+through both runtimes and operator/file paths, while retaining suite-1 bytes.
+This record describes engineering verification and a separate automated review;
+it is not an independent external audit or a computational security proof.
+
+## Independent byte agreement
+
+`docs/vectors/qlp5_suite2.txt` contains 88 public test fields. ML-KEM keys and
+encapsulation randomness are specified; ML-DSA uses its deterministic zero-randomness
+variant with empty algorithm context; X25519 uses the RFC 7748 public test seeds.
+`examples/hybrid_fixture.rs` invokes providers only and never imports the QL
+handshake. The independent Python checker imports no QL implementation code:
+OpenSSL decapsulates/verifies Rust's values; standard `hashlib`/`hmac` compute
+the transcript and HKDF Extract/Expand; AESGCM checks AUTH and traffic bytes.
+
+Both runtime test suites consume the same fixture. Checks cover the complete
+CI/SC/SH/AUTH, ordered identity binding, both component secrets, Finished values,
+directional roots, three base record epochs, and both directions of data and
+feedback lanes. Original `qlp5.txt` is unchanged.
+
+```bash
+python tools/check_vectors.py
+python tools/check_hybrid_vectors.py
+python -O -m unittest discover -s tests -p 'test_hybrid*.py' -v
+cargo test --locked --all-targets
+```
+
+## State, parser and policy checks
+
+Negative tests cover exact fragment geometry, wrong suites and suite-bound
+cookies, mixed bundles, record/lane separation, both-component KDF sensitivity,
+altered shares, malformed provider output, RFC 7748 alternate encodings and
+null contributions. Providers must not trigger fallback. AUTH and exporter
+ownership remain single-use; speculative AEAD/replay handling retains the
+existing suite-1 limits.
+
+The operator tests verify legacy record preservation, strict suite values,
+explicit local policy replacement, revocation of existing owners, rejection of
+old/mismatched agents for connect/ping/copy, and honest status. A live in-memory
+IPC test runs hybrid persistent control with separate QLF5, QLF6 and QLF7 workers;
+the actual Unix-socket/CLI tests run on hosted Linux before publication.
+
+## Network interoperability
+
+Executed locally on Linux x86-64:
+
+- Rust suite-2 message and session demonstrations over UDP IPv4 and IPv6.
+- 18 Rust/Python QLS6 cases: both directions, direct/stream/shard, IPv4, IPv6,
+  and injected lost READY, dropped/corrupted/duplicated/reordered records.
+  Each reports suite 2 at both endpoints, one handshake and three receipts.
+- QLF7 in both directions with 262,161 bytes, IPv6, sparse partial reads,
+  language-switched restart, every-17th-packet loss and 5 ms relay delay.
+  Both reuse 65,553 verified bytes and finish with matching SHA-256/Merkle seals.
+- Eight mismatch cases across both languages, both suite directions and both
+  IP families. A public-header observer sees exactly the configured client
+  suite, three PROBEs, no server response, both failures and no output file.
+
+```bash
+python tools/session_interop.py --suite 2
+python tools/session_interop.py --suite 2 --ipv6
+python tools/session_interop.py --suite 2 --faults --timeout 90
+python tools/file_v7_interop.py --suite 2 --size 262161 --resume --ipv6 --drop-every 17 --delay-ms 5
+python tools/hybrid_no_downgrade.py
+python tools/hybrid_no_downgrade.py --ipv6
+```
+
+The [archived cross-language log](data/v6.2.2-cross-language.log) records these
+outcomes. These are local correctness experiments, not WAN benchmarks.
+
+## Review findings addressed before release
+
+1. Python's native carrier initially parsed only suite 1. Bind both native IP
+   parsers to immutable local policy and reject socket/operation policy mismatch
+   before network activity; test both families and protocols 253/254.
+2. A Rust authenticated null-share response initially left its attempt reusable.
+   Destroy both ephemeral owners and reject any subsequent valid response on
+   that same owner; fresh retries retain the configured suite.
+3. `qlping` initially bypassed the stale-agent suite guard. Apply the status
+   policy check before dispatch, and label mismatched status honestly. The
+   exact 6.2.1 agent also rejects new suite-bearing host records under its strict
+   schema; this is defense in depth, not evidence of a working 6.2.1 downgrade.
+4. The first QLF5 propagation pass omitted a private sender helper argument.
+   Full operator tests exposed it; both helper call paths now preserve the suite.
+
+These findings were reviewed by a separate automated reviewer, not an external
+cryptographer. Formal assurance and negative-control models follow in 6.2.3.
+
+## Provider qualification and local cost
+
+Python 3.12.16, cryptography 51.0.1/OpenSSL 4.1.1; Rust 1.100.1,
+x25519-dalek 3.0.0/curve25519-dalek 5.1.0. The
+[dependency review](../CRYPTO_DEPENDENCY_REVIEW.md) records the provider limits.
+
+The [50-sample cost record](data/v6.2.2-handshake-cost.json) is generated by
+`python tools/benchmark_hybrid.py`. It alternates suite order after warmup and
+separates server construction from the whole in-process cryptographic handshake.
+
+| Sample metric | Suite 1 | Suite 2 |
+|---|---:|---:|
+| Median full cryptographic CPU | 1.106445 ms | 1.211756 ms |
+| Median admitted server construction CPU | 0.393458 ms | 0.422256 ms |
+| Peak Python-tracked allocation | 26,036 bytes | 26,139 bytes |
+
+Memory excludes native OpenSSL allocations. No networking, retransmission,
+constant-time or denial-of-service qualification follows from this small sample.
+The bounded admission budgets are unchanged; operators must qualify their own
+hardware and traffic load.
+
+## Build and publication gates
+
+Fresh local checks: Rust all-targets **175 passed, zero failed, one privileged
+raw-IP test ignored**; formatting, clippy and build passed. The isolated
+sdist-built wheel ran **522 discovered Python tests, zero failures and 12
+expected skips** (raw privileges, local Unix IPC and unavailable packaged Rust
+binary). All 21 operator entry points reported version 6.2.2. The test inventory
+in the sdist matched the repository, and suite-1/suite-2 installed smoke checks
+passed outside the checkout.
+
+The workflow requires formatting, clippy with warnings denied, all Rust targets,
+Python provider checks, original and hybrid vectors, installed sdist/wheel
+verification, all operator tests with working Unix IPC, full existing profile
+interop, hybrid mismatch/fault tests and privileged native-IP tests. Release
+artifacts are built from the exact tested commit and carry source provenance
+and checksums. The release job refuses replacement of an existing published tag.
+
+The local workspace lacks raw-IP privileges and Unix-domain IPC; those tests
+are skipped locally and required in hosted Linux jobs. The release's linked
+Actions run is authoritative for native execution and final packaging. A passing
+workflow does not establish external audit, production readiness or WAN speed.

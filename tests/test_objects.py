@@ -190,7 +190,8 @@ class ObjectCallbacks(TestCase):
     def test_verified_pack_goes_to_receiver_callback(self):
         from quantum_leap import transport
 
-        def accept(sock, identity, peer, deliver, timeout, *, credit):
+        def accept(sock, identity, peer, deliver, timeout, *, credit, suite=1):
+            self.assertEqual(suite, 1)
             self.assertEqual(credit, 17)
             self.assertIsNone(deliver(GOLDEN))
             return sha256(GOLDEN).digest()
@@ -262,7 +263,8 @@ class ObjectCallbacks(TestCase):
                 with self.subTest(submit=submit.__name__, supplied=supplied):
                     cause = TimeoutError("receipt deadline expired")
                     error = transport.SendError("unconfirmed", mid, digest, cause)
-                    def fail(_sock, _addr, _identity, _peer, pack, _end):
+                    def fail(_sock, _addr, _identity, _peer, pack, _end, *, suite=1):
+                        self.assertEqual(suite, 1)
                         self.assertEqual(pack, GOLDEN)
                         raise error from cause
                     with (patch.object(o.os, "urandom", return_value=OP) as rng,

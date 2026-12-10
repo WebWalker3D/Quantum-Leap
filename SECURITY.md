@@ -1,4 +1,4 @@
-# Quantum Leap 6.2.1 security model
+# Quantum Leap 6.2.2 security model
 
 Quantum Leap is experimental. Its primitives are standardized, but QLP5's
 composition, state machines and implementations are new. Internal review,
@@ -8,23 +8,24 @@ codec contract is in [SHARD_V6.md](docs/SHARD_V6.md). The new file profile is in
 [FILE_V7.md](docs/FILE_V7.md); preserved file profiles are in
 [FILE_V6.md](docs/FILE_V6.md) and
 [PROTOCOL_V5.md](docs/PROTOCOL_V5.md). Current evidence is in
-[6.2.1 validation](docs/audits/V6_2_1_VALIDATION.md); the
+[6.2.2 validation](docs/audits/V6_2_2_VALIDATION.md); the
+[6.2.1 validation](docs/audits/V6_2_1_VALIDATION.md),
 [6.2.0 validation](docs/audits/V6_2_VALIDATION.md),
 [V6 validation](docs/audits/V6_VALIDATION.md) and [V5 evidence](docs/VALIDATION.md)
 remain historical.
 
-## Implemented suite and proposed hybrid
+## Implemented suites and hybrid boundary
 
-The implemented handshake is **QLP5/version 5/suite 1**: ephemeral ML-KEM-768,
-mutually pinned ML-DSA-65 identities, HKDF/HMAC-SHA384 and AES-256-GCM. The
-current release and development code do not implement X25519 hybrid key
-agreement. Unknown suites are rejected; there is no cryptographic downgrade or
-automatic fallback.
+**QLP5/version 5/suite 2** combines ephemeral X25519 and ML-KEM-768. Suite 1
+retains the original ML-KEM-768 handshake and byte-for-byte fixtures. Both use
+mutually pinned ML-DSA-65 identities, HKDF/HMAC-SHA384 and AES-256-GCM. Each owner
+binds exactly one suite. Unknown or mismatched suites are rejected before
+admission work; there is no cryptographic downgrade or automatic fallback.
 
-[The hybrid-handshake draft](docs/HYBRID_HANDSHAKE_DRAFT.md) specifies a proposed
-separate suite and its compatibility, validation and transcript rules. It is a
-design for review, not an enabled feature, external audit or security proof.
-Its intended hedge concerns session-key agreement: confidentiality would still
+[The hybrid-handshake contract](docs/HYBRID_HANDSHAKE_DRAFT.md) specifies the
+implemented suite's compatibility, validation and transcript rules. Its
+historical filename is retained for existing links. Its hedge concerns
+session-key agreement: confidentiality still
 depend on the combiner, authentication, symmetric primitives and implementation.
 ML-DSA authentication remains a separate assumption; a forged peer signature
 during establishment is not repaired by combining two key exchanges.
@@ -202,7 +203,7 @@ application content; the protocol authenticates origin, not content safety.
 ## Handshake assumptions and order
 
 After a small return-path exchange, an unsigned INIT carries a fresh ephemeral
-ML-KEM key and nonce. It contains no stable client pin hash or signature. The
+ML-KEM key and nonce, plus an ephemeral X25519 share in suite 2. It contains no stable client pin hash or signature. The
 server validates the carrier, service and cookie, then spends bounded work to encapsulate
 and sign the transcript. The client verifies its pinned server signature and
 Finished before producing its own proof. Client AUTH contains its signature and
@@ -211,7 +212,7 @@ checks the expected client signature: possession of an initiator's own handshake
 secret or a valid AUTH tag is not client authentication.
 
 Role labels, canonical headers, exact lengths, SID, selected carrier and service, both
-nonces and KEM material bind the exchange. The encrypted client signature binds
+nonces, both exchange contributions and the selected suite bind the exchange. The encrypted client signature binds
 ordered client/server identities. No negotiation or fallback can silently remove
 authentication, change a suite, adopt an unknown pin, or switch carriers. The
 first encrypted server record confirms that client authentication succeeded.

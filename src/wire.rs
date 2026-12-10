@@ -26,6 +26,49 @@ pub const CLIENT_SIZE: usize = 1289;
 pub const AUTH_SIZE: usize = 3373;
 pub const SERVER_SIZE: usize = 4477;
 pub type Sid = [u8; 16];
+
+/// Immutable cryptographic policy for a carrier and all its associations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Suite {
+    #[default]
+    Legacy = 1,
+    Hybrid = 2,
+}
+impl TryFrom<u8> for Suite {
+    type Error = io::Error;
+    fn try_from(value: u8) -> io::Result<Self> {
+        match value {
+            1 => Ok(Self::Legacy),
+            2 => Ok(Self::Hybrid),
+            _ => Err(invalid("unknown QLP5 suite")),
+        }
+    }
+}
+impl Suite {
+    pub(crate) fn prefix(self) -> &'static [u8] {
+        match self {
+            Self::Legacy => b"QLP5/",
+            Self::Hybrid => b"QLP5/suite2/",
+        }
+    }
+    pub(crate) fn domain(self, label: &[u8]) -> Vec<u8> {
+        [self.prefix(), label].concat()
+    }
+    pub(crate) fn tag(self) -> [u8; 6] {
+        [b'Q', b'L', b'P', b'5', 5, self as u8]
+    }
+    pub(crate) fn client_size(self) -> usize {
+        CLIENT_SIZE + if self == Self::Hybrid { 32 } else { 0 }
+    }
+    pub(crate) fn server_core_size(self) -> usize {
+        1120 + if self == Self::Hybrid { 32 } else { 0 }
+    }
+    pub(crate) fn server_size(self) -> usize {
+        SERVER_SIZE + if self == Self::Hybrid { 32 } else { 0 }
+    }
+}
+
 pub const PROBE: u8 = 1;
 pub const RETRY: u8 = 2;
 pub const INIT: u8 = 3;
@@ -36,9 +79,14 @@ pub const BUNDLE: u8 = 7;
 pub const MAX_CHILD: usize = HEADER + 8 + 16 + 25 + PIECE;
 pub(crate) const BUNDLE_OVERHEAD: usize = HEADER + 1 + 2 + 2;
 
+#[cfg(test)]
 pub(crate) fn bundle(sid: &Sid, first: &[u8], second: &[u8]) -> Vec<u8> {
+    bundle_for_suite(sid, first, second, Suite::Legacy)
+}
+
+pub(crate) fn bundle_for_suite(sid: &Sid, first: &[u8], second: &[u8], suite: Suite) -> Vec<u8> {
     [
-        header(BUNDLE, sid).as_slice(),
+        header_for_suite(BUNDLE, sid, suite).as_slice(),
         &[2],
         &(first.len() as u16).to_be_bytes(),
         first,
@@ -50,6 +98,14 @@ pub(crate) fn bundle(sid: &Sid, first: &[u8], second: &[u8]) -> Vec<u8> {
 
 /// Validate both complete members before returning either one for authentication.
 pub fn bundle_members<'a>(sid: &Sid, body: &'a [u8]) -> io::Result<[&'a [u8]; 2]> {
+    bundle_members_for_suite(sid, body, Suite::Legacy)
+}
+
+pub fn bundle_members_for_suite<'a>(
+    sid: &Sid,
+    body: &'a [u8],
+    suite: Suite,
+) -> io::Result<[&'a [u8]; 2]> {
     let Some((&2, mut rest)) = body.split_first() else {
         return Err(invalid("invalid bundle count"));
     };
@@ -66,7 +122,7 @@ pub fn bundle_members<'a>(sid: &Sid, body: &'a [u8]) -> io::Result<[&'a [u8]; 2]
         let (child, tail) = tail
             .split_at_checked(len)
             .ok_or_else(|| invalid("truncated child"))?;
-        let (kind, child_sid, payload) = parse(child)?;
+        let (kind, child_sid, payload) = parse_for_suite(child, suite)?;
         let seq = u64::from_be_bytes(payload[..8].try_into().unwrap());
         if kind != RECORD || &child_sid != sid || last.is_some_and(|p| seq <= p) {
             return Err(invalid("invalid bundle member"));
@@ -81,21 +137,35 @@ pub fn bundle_members<'a>(sid: &Sid, body: &'a [u8]) -> io::Result<[&'a [u8]; 2]
     Ok(members)
 }
 
+#[cfg(test)]
 pub(crate) fn header(kind: u8, sid: &Sid) -> [u8; HEADER] {
+    header_for_suite(kind, sid, Suite::Legacy)
+}
+
+pub(crate) fn header_for_suite(kind: u8, sid: &Sid, suite: Suite) -> [u8; HEADER] {
     let mut h = [0; HEADER];
-    h[..6].copy_from_slice(b"QLP5\x05\x01");
+    h[..6].copy_from_slice(&suite.tag());
     h[6] = kind;
     h[7..].copy_from_slice(sid);
     h
 }
 
+#[cfg(test)]
 pub(crate) fn packet(kind: u8, sid: &Sid, body: &[u8]) -> Vec<u8> {
-    [header(kind, sid).as_slice(), body].concat()
+    packet_for_suite(kind, sid, body, Suite::Legacy)
+}
+
+pub(crate) fn packet_for_suite(kind: u8, sid: &Sid, body: &[u8], suite: Suite) -> Vec<u8> {
+    [header_for_suite(kind, sid, suite).as_slice(), body].concat()
 }
 
 pub fn parse(data: &[u8]) -> io::Result<(u8, Sid, &[u8])> {
+    parse_for_suite(data, Suite::Legacy)
+}
+
+pub fn parse_for_suite(data: &[u8], suite: Suite) -> io::Result<(u8, Sid, &[u8])> {
     if !(HEADER..=MAX).contains(&data.len())
-        || &data[..6] != b"QLP5\x05\x01"
+        || data[..6] != suite.tag()
         || !(PROBE..=BUNDLE).contains(&data[6])
     {
         return Err(invalid("unknown or oversized QLP5 packet"));
@@ -107,11 +177,22 @@ pub fn parse(data: &[u8]) -> io::Result<(u8, Sid, &[u8])> {
     ))
 }
 
+#[cfg(test)]
 pub(crate) fn flight(kind: u8, sid: &Sid, prefix: &[u8], hello: &[u8]) -> Vec<Vec<u8>> {
+    flight_for_suite(kind, sid, prefix, hello, Suite::Legacy)
+}
+
+pub(crate) fn flight_for_suite(
+    kind: u8,
+    sid: &Sid,
+    prefix: &[u8],
+    hello: &[u8],
+    suite: Suite,
+) -> Vec<Vec<u8>> {
     hello
         .chunks(PIECE)
         .enumerate()
-        .map(|(i, part)| packet(kind, sid, &[prefix, &[i as u8], part].concat()))
+        .map(|(i, part)| packet_for_suite(kind, sid, &[prefix, &[i as u8], part].concat(), suite))
         .collect()
 }
 
@@ -124,45 +205,62 @@ pub enum Flight {
 
 impl Flight {
     pub fn size(self) -> usize {
+        self.size_for_suite(Suite::Legacy)
+    }
+    pub fn size_for_suite(self, suite: Suite) -> usize {
         match self {
-            Self::Init => CLIENT_SIZE,
-            Self::Server => SERVER_SIZE,
+            Self::Init => suite.client_size(),
+            Self::Server => suite.server_size(),
             Self::Auth => AUTH_SIZE,
         }
     }
     pub fn fragment(self, fragment: &[u8]) -> io::Result<(usize, &[u8])> {
+        self.fragment_for_suite(fragment, Suite::Legacy)
+    }
+    pub fn fragment_for_suite(self, fragment: &[u8], suite: Suite) -> io::Result<(usize, &[u8])> {
         let (&index, part) = fragment
             .split_first()
             .ok_or_else(|| invalid("missing fragment index"))?;
         let start = usize::from(index) * PIECE;
-        if start >= self.size() || part.len() != PIECE.min(self.size() - start) {
+        if start >= self.size_for_suite(suite)
+            || part.len() != PIECE.min(self.size_for_suite(suite) - start)
+        {
             return Err(invalid("noncanonical fragment"));
         }
         Ok((start, part))
     }
     pub(crate) fn matches(self, flight: &[u8], fragment: &[u8]) -> bool {
-        self.fragment(fragment)
+        self.matches_for_suite(flight, fragment, Suite::Legacy)
+    }
+    pub(crate) fn matches_for_suite(self, flight: &[u8], fragment: &[u8], suite: Suite) -> bool {
+        self.fragment_for_suite(fragment, suite)
             .is_ok_and(|(start, part)| flight.get(start..start + part.len()) == Some(part))
     }
 }
 
 pub struct Collector {
     flight: Flight,
+    suite: Suite,
     buffer: Vec<u8>,
     mask: u16,
 }
 
 impl Collector {
     pub fn new(flight: Flight) -> Self {
+        Self::with_suite(flight, Suite::Legacy)
+    }
+
+    pub fn with_suite(flight: Flight, suite: Suite) -> Self {
         Self {
             flight,
-            buffer: vec![0; flight.size()],
+            suite,
+            buffer: vec![0; flight.size_for_suite(suite)],
             mask: 0,
         }
     }
 
     pub fn add(&mut self, fragment: &[u8]) -> io::Result<Option<&[u8]>> {
-        let (start, part) = self.flight.fragment(fragment)?;
+        let (start, part) = self.flight.fragment_for_suite(fragment, self.suite)?;
         let slot = &mut self.buffer[start..start + part.len()];
         let bit = 1 << (start / PIECE);
         if self.mask & bit != 0 && slot != part {
@@ -283,5 +381,51 @@ mod tests {
         assert!(decode_ipv4(&data, 253).is_ok());
         data.pop();
         assert!(decode_ipv4(&data, 253).is_err());
+    }
+    #[test]
+    fn hybrid_exact_sizes_fragments_and_mixed_bundle_rejection() {
+        let suite = Suite::Hybrid;
+        for (shape, size, tail) in [
+            (Flight::Init, 1321, 121),
+            (Flight::Server, 4509, 109),
+            (Flight::Auth, 3373, 173),
+        ] {
+            assert_eq!(shape.size_for_suite(suite), size);
+            let value = vec![17; size];
+            let packets = flight_for_suite(INIT, &[2; 16], &[], &value, suite);
+            assert_eq!(packets.last().unwrap().len(), HEADER + 1 + tail);
+            let mut collector = Collector::with_suite(shape, suite);
+            for packet in &packets {
+                assert!(parse(packet).is_err());
+                let fragment = parse_for_suite(packet, suite).unwrap().2;
+                let _ = collector.add(fragment).unwrap();
+                let mut bad = fragment.to_vec();
+                bad.push(0);
+                assert!(collector.add(&bad).is_err());
+            }
+            assert_eq!(collector.buffer, value);
+        }
+        let sid = [3; 16];
+        let first = packet_for_suite(
+            RECORD,
+            &sid,
+            &[&0u64.to_be_bytes()[..], &[0; 16]].concat(),
+            suite,
+        );
+        let second = packet_for_suite(
+            RECORD,
+            &sid,
+            &[&1u64.to_be_bytes()[..], &[0; 16]].concat(),
+            suite,
+        );
+        let bundled = bundle_for_suite(&sid, &first, &second, suite);
+        assert!(
+            bundle_members_for_suite(&sid, parse_for_suite(&bundled, suite).unwrap().2, suite)
+                .is_ok()
+        );
+        let mut legacy = second.clone();
+        legacy[5] = 1;
+        let mixed = bundle_for_suite(&sid, &first, &legacy, suite);
+        assert!(bundle_members_for_suite(&sid, &mixed[HEADER..], suite).is_err());
     }
 }

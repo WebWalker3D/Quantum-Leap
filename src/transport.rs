@@ -25,7 +25,7 @@ use crate::{
         MAX_MESSAGE, Message, RECEIPT, WINDOW, chunks,
     },
     random,
-    wire::{self, Collector, Flight, Sid},
+    wire::{self, Collector, Flight, Sid, Suite},
 };
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256, Sha384};
@@ -58,16 +58,33 @@ pub(crate) fn seconds() -> io::Result<u64> {
         .map_err(|_| invalid("system clock before Unix epoch"))
 }
 
+#[cfg(test)]
 pub(crate) fn cookie(key: &[u8], carrier: u8, sid: &Sid, addr: Address, stamp: u64) -> [u8; 40] {
+    cookie_for_suite(key, carrier, sid, addr, stamp, Suite::Legacy)
+}
+
+pub(crate) fn cookie_for_suite(
+    key: &[u8],
+    carrier: u8,
+    sid: &Sid,
+    addr: Address,
+    stamp: u64,
+    suite: Suite,
+) -> [u8; 40] {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key");
-    mac.update(b"QLP5/cookie\0");
+    mac.update(&suite.domain(b"cookie\0"));
+    if suite == Suite::Hybrid {
+        mac.update(&wire::header_for_suite(wire::PROBE, sid, suite));
+    }
     mac.update(&[carrier]);
     match addr.ip() {
         IpAddr::V4(ip) => mac.update(&ip.octets()),
         IpAddr::V6(ip) => mac.update(&ip.octets()),
     }
     mac.update(&addr.port().to_be_bytes());
-    mac.update(sid);
+    if suite == Suite::Legacy {
+        mac.update(sid);
+    }
     mac.update(&stamp.to_be_bytes());
     let mut out = [0; 40];
     out[..8].copy_from_slice(&stamp.to_be_bytes());
@@ -75,6 +92,7 @@ pub(crate) fn cookie(key: &[u8], carrier: u8, sid: &Sid, addr: Address, stamp: u
     out
 }
 
+#[cfg(test)]
 pub(crate) fn valid_cookie(
     key: &[u8],
     carrier: u8,
@@ -83,9 +101,24 @@ pub(crate) fn valid_cookie(
     proof: &[u8; 40],
     now: u64,
 ) -> bool {
+    valid_cookie_for_suite(key, carrier, sid, addr, proof, now, Suite::Legacy)
+}
+
+pub(crate) fn valid_cookie_for_suite(
+    key: &[u8],
+    carrier: u8,
+    sid: &Sid,
+    addr: Address,
+    proof: &[u8; 40],
+    now: u64,
+    suite: Suite,
+) -> bool {
     let issued = u64::from_be_bytes(proof[..8].try_into().unwrap());
     now.checked_sub(issued).is_some_and(|age| age <= 30)
-        && crypto::equal(proof, &cookie(key, carrier, sid, addr, issued))
+        && crypto::equal(
+            proof,
+            &cookie_for_suite(key, carrier, sid, addr, issued, suite),
+        )
 }
 
 fn send_flight_fragment(
@@ -193,21 +226,24 @@ fn exchange<T>(
                 r => r?,
             };
             remaining(end)?;
-            let Ok((kind, cid, body)) = wire::parse(&data) else {
+            let Ok((kind, cid, body)) = wire::parse_for_suite(&data, socket.suite()) else {
                 continue;
             };
             if addr != source || *sid != cid || kind != expected_kind || outgoing.contains(&data) {
                 continue;
             }
             let result = if kind == wire::SERVER {
-                if Flight::Server.fragment(body).is_err() {
+                if Flight::Server
+                    .fragment_for_suite(body, socket.suite())
+                    .is_err()
+                {
                     continue;
                 }
                 // A dequeued packet may cross the read wake while this attempt is live.
                 server_wake(&mut fragments, Instant::now(), until);
                 let (collector, expires) = fragments.get_or_insert_with(|| {
                     (
-                        Collector::new(Flight::Server),
+                        Collector::with_suite(Flight::Server, socket.suite()),
                         end.min(Instant::now() + SERVER_COLLECTOR),
                     )
                 });
@@ -282,13 +318,19 @@ pub(crate) fn handshake(
         socket,
         addr,
         &sid,
-        &[wire::packet(wire::PROBE, &sid, &[0; 40])],
+        &[wire::packet_for_suite(
+            wire::PROBE,
+            &sid,
+            &[0; 40],
+            socket.suite(),
+        )],
         end,
         wire::RETRY,
         |body, _| Ok(body.try_into().ok()),
     )?;
-    let mut owner = crypto::ClientOffer::new_for_service(sid, &proof, carrier, service)?;
-    let offer = wire::flight(wire::INIT, &sid, &proof, owner.hello());
+    let mut owner =
+        crypto::ClientOffer::new_for_suite(sid, &proof, carrier, service, socket.suite())?;
+    let offer = wire::flight_for_suite(wire::INIT, &sid, &proof, owner.hello(), socket.suite());
     let (auth, mut provisional) = exchange(
         socket,
         addr,
@@ -298,7 +340,7 @@ pub(crate) fn handshake(
         wire::SERVER,
         |response, _| budget.verify(response, || owner.authenticate(me, peer, response)),
     )?;
-    let packets = wire::flight(wire::AUTH, &sid, &[], &auth);
+    let packets = wire::flight_for_suite(wire::AUTH, &sid, &[], &auth, socket.suite());
     let records = exchange(socket, addr, &sid, &packets, end, wire::RECORD, |_, raw| {
         provisional.confirm(raw)
     })?;
@@ -820,7 +862,11 @@ fn send_on(
             attempts += 1;
             match handshake(socket, carrier, addr, me, peer, &service, &mut budget, end) {
                 Err(e)
-                    if e.kind() == io::ErrorKind::TimedOut && attempts < 3 && budget.spent < 16 =>
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::ConnectionAborted
+                    ) && attempts < 3
+                        && budget.spent < 16 =>
                 {
                     continue;
                 }
@@ -1011,10 +1057,11 @@ fn send_message_mode(
                         window.dispatch(indices, Instant::now())?;
                         let aggregate;
                         let wire = if bundled {
-                            aggregate = wire::bundle(
+                            aggregate = wire::bundle_for_suite(
                                 &session.sid,
                                 &window.cell(index).wire,
                                 &window.cell(index + 1).wire,
+                                socket.suite(),
                             );
                             aggregate.as_slice()
                         } else {
@@ -1046,7 +1093,7 @@ fn send_message_mode(
             }
         };
         remaining(end)?;
-        let Ok((wire::RECORD, sid, _)) = wire::parse(&raw) else {
+        let Ok((wire::RECORD, sid, _)) = wire::parse_for_suite(&raw, socket.suite()) else {
             continue;
         };
         if addr != session.addr || sid != session.sid || outgoing.contains(&raw) {
@@ -1158,7 +1205,7 @@ impl Reader {
                     result => result?,
                 };
                 remaining(end)?;
-                let Ok((kind, sid, body)) = wire::parse(&raw) else {
+                let Ok((kind, sid, body)) = wire::parse_for_suite(&raw, socket.suite()) else {
                     continue;
                 };
                 if addr != session.addr || sid != session.sid {
@@ -1167,7 +1214,9 @@ impl Reader {
                 match kind {
                     wire::RECORD => (raw, false),
                     wire::BUNDLE => {
-                        let Ok([first, second]) = wire::bundle_members(&sid, body) else {
+                        let Ok([first, second]) =
+                            wire::bundle_members_for_suite(&sid, body, socket.suite())
+                        else {
                             continue;
                         };
                         self.pending = Some(second.to_vec());
@@ -1427,7 +1476,11 @@ pub fn send_file_request(
                 end,
             ) {
                 Err(e)
-                    if e.kind() == io::ErrorKind::TimedOut && attempts < 3 && budget.spent < 16 =>
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::ConnectionAborted
+                    ) && attempts < 3
+                        && budget.spent < 16 =>
                 {
                     continue;
                 }
@@ -1488,7 +1541,7 @@ impl FileRetired {
         raw: &[u8],
         end: Instant,
     ) -> io::Result<(bool, bool)> {
-        let Ok((kind, sid, _)) = wire::parse(raw) else {
+        let Ok((kind, sid, _)) = wire::parse_for_suite(raw, socket.suite()) else {
             return Ok((false, false));
         };
         if addr != self.session.addr || sid != self.session.sid {

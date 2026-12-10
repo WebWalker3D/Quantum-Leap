@@ -39,8 +39,9 @@ import time
 
 
 class Proxy:
-    def __init__(self, server, ipv6):
+    def __init__(self, server, ipv6, suite=1):
         self.server = server
+        self.suite = suite
         self.sock = socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind((server[0], 0))
         self.client = None
@@ -84,7 +85,7 @@ class Proxy:
                     destination = self.server
                 if len(packet) > 1200:
                     raise RuntimeError("datagram ceiling exceeded")
-                if len(packet) >= 47 and packet[:7] == b"QLP5\x05\x01\x06":
+                if len(packet) >= 47 and packet[:7] == b"QLP5\x05" + bytes((self.suite, 6)):
                     sid = packet[7:23]
                     sequence = int.from_bytes(packet[23:31], "big")
                     key = (from_server, sid, sequence)
@@ -127,6 +128,7 @@ class Proxy:
 def exchange(receiver, sender, keys, directory, mode, data, basis, args, label):
     server, client = keys
     medium = ["--carrier", "raw-ip", "--ip-protocol", str(args.ip_protocol)] if args.ip_protocol else []
+    medium += ["--suite", str(getattr(args, "suite", 1))]
     host = "::1" if args.ipv6 else "127.0.0.1"
     (directory / "input").write_bytes(data)
     rx_options, tx_options = [], []
@@ -167,7 +169,7 @@ def exchange(receiver, sender, keys, directory, mode, data, basis, args, label):
                     raise RuntimeError(f"cannot parse listener endpoint: {line}")
                 number = int(match[1])
                 if args.faults:
-                    proxy = Proxy((host, number), args.ipv6)
+                    proxy = Proxy((host, number), args.ipv6, getattr(args, "suite", 1))
                     number = proxy.port
                 port = ["--port", str(number)]
             started = time.monotonic()
@@ -212,6 +214,7 @@ def exchange(receiver, sender, keys, directory, mode, data, basis, args, label):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/debug/quantum-leap"))
+    parser.add_argument("--suite", type=int, choices=(1, 2), default=1)
     parser.add_argument("--mode", choices=("direct", "stream", "shard", "all"), default="all")
     parser.add_argument("--size", type=int, default=1048576)
     parser.add_argument("--repeat", type=int, default=3)

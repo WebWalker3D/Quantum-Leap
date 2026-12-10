@@ -54,8 +54,9 @@ MAX_OBSERVED_ASSOCIATIONS = 4096
 
 class Relay:
     """One bounded local UDP relay; faults never read traffic keys."""
-    def __init__(self, destination, ipv6, drop_every, delay_ms):
+    def __init__(self, destination, ipv6, drop_every, delay_ms, suite=1):
         self.destination = destination
+        self.suite = suite
         self.drop_every, self.delay = drop_every, delay_ms / 1000
         self.sock = socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_DGRAM)
         if ipv6:
@@ -104,11 +105,12 @@ class Relay:
                 if len(packet) > 1200:
                     raise ValueError("QLS6 datagram exceeds1200bytes")
                 # Public QLP5 INIT: header[23], cookie[40], fragment index,
-                # then one canonical piece of the fixed 1289-byte offer.
+                # then one canonical piece of the suite-selected offer.
                 # Count each SID once, regardless of fragments or retries.
-                if not reverse and len(packet) >= 64 and packet[:7] == b"QLP5\x05\x01\x03":
+                if not reverse and len(packet) >= 64 and packet[:7] == b"QLP5\x05" + bytes((self.suite, 3)):
                     index = packet[63]
-                    if index < 4 and len(packet) == 64 + min(400, 1289 - index * 400):
+                    size = 1321 if self.suite == 2 else 1289
+                    if index < 4 and len(packet) == 64 + min(400, size - index * 400):
                         sid = packet[7:23]
                         if sid not in self.association_ids and len(self.association_ids) >= MAX_OBSERVED_ASSOCIATIONS:
                             raise ValueError("association observer bound exceeded")
@@ -220,7 +222,7 @@ def run_trial(args, direction):
             host = "::1" if args.ipv6 else "127.0.0.1"
             medium = ["--carrier", "raw-ip", "--ip-protocol", str(args.ip_protocol)] if args.ip_protocol else []
             shared = ["--protocol", "6", "--timeout", str(args.timeout),
-                      "--transfer-timeout", str(args.timeout), *medium]
+                      "--transfer-timeout", str(args.timeout), "--suite", str(getattr(args, "suite", 1)), *medium]
             receiver = Endpoint([*receiver_command, "receive-file", "--bind", host,
                                  "--identity", str(receiver_keys[0]), "--peer", str(sender_keys[1]),
                                  "--output", str(output), "--state-dir", str(state),
@@ -233,7 +235,7 @@ def run_trial(args, direction):
             if not args.ip_protocol:
                 number = int(greeting.rsplit(":", 1)[1])
                 if args.drop_every or args.delay_ms or args.expect_associations is not None:
-                    relay = Relay((host, number), args.ipv6, args.drop_every, args.delay_ms)
+                    relay = Relay((host, number), args.ipv6, args.drop_every, args.delay_ms, getattr(args, "suite", 1))
                     number = relay.port
                 port = ["--port", str(number)]
             sender = Endpoint([*sender_command, "send-file", "--host", host,
@@ -308,6 +310,7 @@ def main(argv=None):
     parser.add_argument("--expect-associations", type=int,
                         help="require this number of distinct public INIT session IDs observed by the UDP relay")
     parser.add_argument("--ip-protocol", type=int, choices=(253, 254))
+    parser.add_argument("--suite", type=int, choices=(1, 2), default=1)
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--directions", nargs="+", choices=("python-to-rust", "rust-to-python"),
                         default=["python-to-rust", "rust-to-python"])

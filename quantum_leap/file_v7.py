@@ -32,7 +32,7 @@ import stat
 import struct
 import time
 
-from . import crypto, file_transfer as ft, files, session, transport
+from . import crypto, file_transfer as ft, files, session, transport, wire
 
 MIN_BLOCK = 65536
 MAX_BLOCK = 67108864
@@ -1284,11 +1284,12 @@ class _Sender:
         raise ValueError("unexpected QLF7 source control state")
 
 
-def serve_source_on(sock, addr, identity, peer, source, timeout=600, *, progress=None, metrics=None, **options):
+def serve_source_on(sock, addr, identity, peer, source, timeout=600, *, progress=None, metrics=None, suite=1, **options):
     """Serve verified ranges; partial reader close returns a distinct outcome."""
+    wire.validate_suite(suite)
     if not isinstance(source, PreparedSource):
         with prepare_source(source, identity, peer, timeout, **options) as prepared:
-            return serve_source_on(sock, addr, identity, peer, prepared, progress=progress, metrics=metrics)
+            return serve_source_on(sock, addr, identity, peer, prepared, progress=progress, metrics=metrics, suite=suite)
     if options:
         raise ValueError("prepared QLF7 source options cannot be replaced")
     source._check_live()
@@ -1303,7 +1304,7 @@ def serve_source_on(sock, addr, identity, peer, source, timeout=600, *, progress
             try:
                 source._check_live()
                 end = source.budget.phase()
-                connection = session.connect(sock, addr, identity, peer, transport.remaining(end))
+                connection = session.connect(sock, addr, identity, peer, transport.remaining(end), suite=suite)
                 link = _Link(connection, sending=True)
                 sender = _Sender(link, source, state, progress, metrics)
                 outcome = "unconfirmed"
@@ -1341,9 +1342,9 @@ def serve_source_on(sock, addr, identity, peer, source, timeout=600, *, progress
         source._operation_lock.release()
 
 
-def send_file_on(sock, addr, identity, peer, source, timeout=600, *, progress=None, metrics=None, **options):
+def send_file_on(sock, addr, identity, peer, source, timeout=600, *, progress=None, metrics=None, suite=1, **options):
     result = serve_source_on(sock, addr, identity, peer, source, timeout,
-                             progress=progress, metrics=metrics, **options)
+                             progress=progress, metrics=metrics, suite=suite, **options)
     if isinstance(result, PartialOutcome):
         raise FileTransferError(result.operation_id, result.offset, "reader-closed-without-publication",
                                 ValueError("QLF7 bulk copy requires a durable complete-file receipt"))
@@ -1356,8 +1357,9 @@ class VerifiedReader(crypto._Owned):
     The caller retains the Store lifetime. Closing this reader releases its
     session and retains the cache without publishing the output pathname.
     """
-    def __init__(self, sock, identity, peer, store, timeout=600, *, progress=None, metrics=None):
+    def __init__(self, sock, identity, peer, store, timeout=600, *, progress=None, metrics=None, suite=1):
         super().__init__()
+        self.__suite = wire.validate_suite(suite)
         if not isinstance(store, Store):
             raise TypeError("QLF7 reader requires its open Store")
         store._check_live()
@@ -1434,7 +1436,7 @@ class VerifiedReader(crypto._Owned):
 
     def _accept(self):
         end = self.store.budget.phase()
-        self.connection = session.accept(self.sock, self.identity, self.peer, transport.remaining(end))
+        self.connection = session.accept(self.sock, self.identity, self.peer, transport.remaining(end), suite=self.__suite)
         self.link = _Link(self.connection, sending=False)
         while True:
             self.store.budget.check(end)
@@ -1636,6 +1638,6 @@ class VerifiedReader(crypto._Owned):
             self._release()
 
 
-def receive_file_on(sock, identity, peer, store, timeout=600, *, progress=None, metrics=None):
-    with VerifiedReader(sock, identity, peer, store, timeout, progress=progress, metrics=metrics) as reader:
+def receive_file_on(sock, identity, peer, store, timeout=600, *, progress=None, metrics=None, suite=1):
+    with VerifiedReader(sock, identity, peer, store, timeout, progress=progress, metrics=metrics, suite=suite) as reader:
         return reader.publish()

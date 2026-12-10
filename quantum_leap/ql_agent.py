@@ -236,18 +236,19 @@ class _IPC:
 
 class _Acceptor:
     """Retain admission state while the owner also services local control requests."""
-    def __init__(self, sock, identity, peer, peer_ip):
+    def __init__(self, sock, identity, peer, peer_ip, *, suite=1):
         self.sock, self.peer_ip = sock, peer_ip
+        self.suite = suite
         self.stack, carrier = session._lease(sock, identity, peer, listening=True)
         self.table = session._SessionAdmission(identity, peer, os.urandom(32), carrier,
-                                               time.monotonic(), crypto.service_id(session.SERVICE))
+                                               time.monotonic(), crypto.service_id(session.SERVICE), suite=suite)
 
     def step(self):
         now = time.monotonic()
         end = now + 30.
         self.table.expire(now, end)
         try:
-            packet = transport.read_packet(self.sock, end, poll=True)
+            packet = transport.read_packet(self.sock, end, poll=True, suite=self.suite)
         except TimeoutError:
             return None
         except OSError as exc:
@@ -313,12 +314,13 @@ class _Agent:
         try:
             self.home.validate()
             current = self.home.peer(self.alias)
-            valid = (current.pin, current.address, current.port) == (self.host.pin, self.host.address, self.host.port)
+            valid = ((current.pin, current.address, current.port, current.suite)
+                     == (self.host.pin, self.host.address, self.host.port, self.host.suite))
         except (OSError, ValueError):
             valid = False
         if not valid:
             self.revoked = True
-            raise ToolError("trust_changed", "host trust or endpoint changed; the old connection is closed")
+            raise ToolError("trust_changed", "host trust, endpoint or suite changed; the old connection is closed")
 
     def status(self):
         age = None if self.last_pong is None else max(0., time.monotonic() - self.last_pong)
@@ -331,6 +333,8 @@ class _Agent:
         return {"alias": self.alias, "role": self.role, "direction": "inbound" if self.role == "server" else "outbound",
                 "state": state, "connected": connected, "trusted": not self.revoked,
                 "address": self.host.address, "port": self.host.port, "fingerprint": self.host.fingerprint,
+                "configured_suite": self.host.suite,
+                "established_suite": None if self.connection is None else self.connection.suite,
                 "pid": os.getpid(), "started_at": self.started, "established_at": self.established,
                 "connected_at": self.connected_at, "last_activity": self.last_activity,
                 "last_auth_pong_age": age, "last_auth_pong_at": self.last_pong_wall,
@@ -342,6 +346,9 @@ class _Agent:
                 "stats": stats}
 
     def _set_connection(self, connection):
+        if connection.suite != self.host.suite:
+            connection.release()
+            raise ToolError("suite_mismatch", "authenticated connection differs from the configured suite")
         self.connection = connection
         self.acceptor = None
         self.state = "negotiating"
@@ -473,7 +480,7 @@ class _Agent:
                 self.job = ServerJob(root=self.root, peer_alias=self.alias, identity_seed=self.seed,
                                      peer_pin=self.host.pin, bind_host=self.sock.getsockname()[0],
                                      peer_ip=self.connection.addr[0], request=args, allow_write=self.allow_write,
-                                     maximum=self.maximum, timeout=self.timeout, data_port=self.data_port,
+                                     maximum=self.maximum, timeout=self.timeout, data_port=self.data_port, suite=self.host.suite,
                                      transfer_timeout=self.transfer_timeout, protected_home=self.home.path).start()
                 self.job_session = self.connection._base_sid
                 self.job_manifest = None
@@ -676,7 +683,7 @@ class _Agent:
         if self.role == "client" or self.revoked:
             self.stopping = True
         else:
-            self.acceptor = _Acceptor(self.sock, self.identity, self.peer, self.host.address)
+            self.acceptor = _Acceptor(self.sock, self.identity, self.peer, self.host.address, suite=self.host.suite)
 
     def run(self):
         while not self.stopping:
@@ -772,7 +779,7 @@ def connect(home, alias, timeout=30):
     try:
         sock.bind(("::" if family == socket.AF_INET6 else "0.0.0.0", 0))
         owner = _Agent(home, alias, "client", ipc, sock, timeout=timeout)
-        connection = session.connect(sock, (host.address, host.port), owner.identity, owner.peer, timeout)
+        connection = session.connect(sock, (host.address, host.port), owner.identity, owner.peer, timeout, suite=host.suite)
         owner._set_connection(connection)
         owner.run()
         if owner.connected_at is None and owner.last_error:
@@ -817,9 +824,10 @@ def serve(home, alias, bind, port, root, allow_write=False, maximum=1 << 40,
         sock.bind((bind, port))
         owner = _Agent(home, alias, "server", ipc, sock, root=root, allow_write=allow_write,
                        maximum=maximum, timeout=timeout, transfer_timeout=transfer_timeout, data_port=data_port)
-        owner.acceptor = _Acceptor(sock, owner.identity, owner.peer, host.address)
+        owner.acceptor = _Acceptor(sock, owner.identity, owner.peer, host.address, suite=host.suite)
         print(json.dumps({"ready": True, "alias": alias, "role": "server", "state": "listening",
-                          "address": sock.getsockname()[0], "port": sock.getsockname()[1]}), flush=True)
+                          "address": sock.getsockname()[0], "port": sock.getsockname()[1],
+                          "configured_suite": host.suite, "established_suite": None}), flush=True)
         owner.run()
     finally:
         if owner is not None:

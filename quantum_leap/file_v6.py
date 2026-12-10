@@ -29,7 +29,7 @@ import secrets
 import struct
 import time
 
-from . import crypto, file_transfer as ft, files, session, shards, transport
+from . import crypto, file_transfer as ft, files, session, shards, transport, wire
 from .transfer_policy import AdaptiveLaneWindow, Lease, LeaseScheduler, MerkleAccumulator
 
 BLOCK_SIZE = 8 * 1024 * 1024
@@ -1108,10 +1108,11 @@ class _Receiver:
         return None
 
 
-def send_file_on(sock, addr, identity, peer, source, timeout=600, *, progress=None, metrics=None, **options):
+def send_file_on(sock, addr, identity, peer, source, timeout=600, *, progress=None, metrics=None, suite=1, **options):
+    wire.validate_suite(suite)
     if not isinstance(source, PreparedSource):
         with prepare_source(source, identity, peer, timeout, **options) as prepared:
-            return send_file_on(sock, addr, identity, peer, prepared, progress=progress, metrics=metrics)
+            return send_file_on(sock, addr, identity, peer, prepared, progress=progress, metrics=metrics, suite=suite)
     if options:
         raise ValueError("prepared QLF6 source options cannot be replaced")
     source._check_live()
@@ -1128,7 +1129,7 @@ def send_file_on(sock, addr, identity, peer, source, timeout=600, *, progress=No
             try:
                 source._check_live()
                 end = source.budget.phase()
-                connection = session.connect(sock, addr, identity, peer, transport.remaining(end))
+                connection = session.connect(sock, addr, identity, peer, transport.remaining(end), suite=suite)
                 link = _Link(connection, sending=True)
                 sender = _Sender(link, source, state, progress, metrics)
                 outcome = "unconfirmed"
@@ -1171,7 +1172,8 @@ def send_file_on(sock, addr, identity, peer, source, timeout=600, *, progress=No
         source._operation_lock.release()
 
 
-def receive_file_on(sock, identity, peer, store, timeout=600, *, progress=None, metrics=None):
+def receive_file_on(sock, identity, peer, store, timeout=600, *, progress=None, metrics=None, suite=1):
+    wire.validate_suite(suite)
     if not isinstance(store, Store):
         raise TypeError("QLF6 receive requires its open Store")
     store._check_live()
@@ -1187,7 +1189,7 @@ def receive_file_on(sock, identity, peer, store, timeout=600, *, progress=None, 
             final_deadline = None
             try:
                 end = store.budget.phase()
-                connection = session.accept(sock, identity, peer, transport.remaining(end))
+                connection = session.accept(sock, identity, peer, transport.remaining(end), suite=suite)
                 link = _Link(connection, sending=False)
                 receiver_state = _Receiver(link, store, totals, progress, metrics)
                 while True:

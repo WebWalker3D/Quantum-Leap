@@ -31,7 +31,8 @@ the same READY, including after the server has switched to session lanes.
 
 Two fresh directional protection lanes are derived with the existing HKDF and
 AES-GCM implementation. In the formulas below `root` is the corresponding base
-directional traffic root and `base_sid` is the 16-byte handshake SID:
+directional traffic root and `base_sid` is the 16-byte handshake SID. These
+formulas retain the suite-1 encoding:
 
 ```
 salt = SHA384("QLS6/session lanes\0" || base_sid || CONTEXT)
@@ -39,6 +40,11 @@ label = "QLS6/data" or "QLS6/feedback"
 lane_root = HKDF-SHA384(ikm=root, salt=salt, info=label, length=48)
 lane_sid = SHA256("QLS6/lane sid\0" || base_sid || CONTEXT || label)[0:16]
 ```
+
+For suite 2, insert the exact six-byte tag `b"QLP5\x05\x02"` immediately
+before `base_sid` in both formulas. Lane records retain suite 2 in their header
+and AAD and use the `b"QLP5/suite2/"` traffic-KDF domain. The exact formulas and
+independent vectors are in the [hybrid suite contract](HYBRID_HANDSHAKE_DRAFT.md#qls6-exporter-binding).
 
 Each lane uses the existing QLP5 record envelope, record nonce construction and
 traffic-update labels, with the fixed profile: 32768 records per traffic epoch,

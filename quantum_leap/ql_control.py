@@ -303,10 +303,24 @@ def _startup_error(path, offset=0):
     return ToolError("connect_failed", "QL connection agent exited before authenticated readiness")
 
 
+def require_suite(state, host):
+    """Refuse an old or differently configured agent for a hybrid-only peer.
+
+    A pre-6.2.2 agent reports neither field and can only run suite 1. Its
+    status remains usable for explicitly legacy peers, never hybrid peers.
+    """
+    configured = state.get("configured_suite", 1)
+    established = state.get("established_suite", 1)
+    if (type(configured) is not int or type(established) is not int
+            or configured != host.suite or established != host.suite):
+        raise ToolError("suite_mismatch", "agent connection does not satisfy the configured cryptographic suite; reconnect with matching peers")
+    return state
+
+
 def connect_daemon(home, alias, timeout=30):
     home = _home(home)
     home.validate()
-    home.peer(alias)
+    host = home.peer(alias)
     home.identity_seed()
     timeout = duration(timeout)
     end = time.monotonic() + timeout
@@ -322,7 +336,7 @@ def connect_daemon(home, alias, timeout=30):
         # create a second process merely because its startup is still pending.
         current = {} if exc.code == "timeout" else None
     if current and current.get("connected"):
-        return current
+        return require_suite(current, host)
     if current is None:
         fd, log_path = _log_file(home, alias)
         try:
@@ -340,7 +354,7 @@ def connect_daemon(home, alias, timeout=30):
                 try:
                     value = rpc(home, alias, "status", timeout=min(.3, max(.01, end-time.monotonic())))
                     if value.get("connected"):
-                        return value
+                        return require_suite(value, host)
                 except ToolError:
                     pass
                 error = _startup_error(log_path, log_offset)
@@ -352,7 +366,7 @@ def connect_daemon(home, alias, timeout=30):
             try:
                 value = rpc(home, alias, "status", timeout=min(.3, max(.01, end-time.monotonic())))
                 if value.get("connected"):
-                    return value
+                    return require_suite(value, host)
                 if value.get("state") == "failed":
                     raise ToolError("connect_failed", value.get("last_error") or "connection failed")
             except ToolError as exc:

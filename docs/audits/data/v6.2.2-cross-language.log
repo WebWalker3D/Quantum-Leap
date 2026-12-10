@@ -1,0 +1,32 @@
+COMMAND /opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python tools/session_interop.py --suite 2
+{"case": "python-to-rust/direct", "client_suite": 2, "encoded_bytes": 93, "faults": {}, "handshakes": 1, "logical_bytes": 93, "server_suite": 2, "verified": 3}
+{"case": "rust-to-python/direct", "client_suite": 2, "encoded_bytes": 93, "faults": {}, "handshakes": 1, "logical_bytes": 93, "server_suite": 2, "verified": 3}
+{"case": "python-to-rust/stream", "client_suite": 2, "encoded_bytes": 3145728, "faults": {}, "handshakes": 1, "logical_bytes": 3145728, "server_suite": 2, "verified": 3}
+{"case": "rust-to-python/stream", "client_suite": 2, "encoded_bytes": 3145728, "faults": {}, "handshakes": 1, "logical_bytes": 3145728, "server_suite": 2, "verified": 3}
+{"case": "python-to-rust/shard", "client_suite": 2, "encoded_bytes": 64680, "faults": {}, "handshakes": 1, "logical_bytes": 3145800, "server_suite": 2, "verified": 3}
+{"case": "rust-to-python/shard", "client_suite": 2, "encoded_bytes": 64680, "faults": {}, "handshakes": 1, "logical_bytes": 3145800, "server_suite": 2, "verified": 3}
+EXIT 0
+COMMAND /opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python tools/session_interop.py --suite 2 --ipv6
+{"case": "python-to-rust/direct", "client_suite": 2, "encoded_bytes": 93, "faults": {}, "handshakes": 1, "logical_bytes": 93, "server_suite": 2, "verified": 3}
+{"case": "rust-to-python/direct", "client_suite": 2, "encoded_bytes": 93, "faults": {}, "handshakes": 1, "logical_bytes": 93, "server_suite": 2, "verified": 3}
+{"case": "python-to-rust/stream", "client_suite": 2, "encoded_bytes": 3145728, "faults": {}, "handshakes": 1, "logical_bytes": 3145728, "server_suite": 2, "verified": 3}
+{"case": "rust-to-python/stream", "client_suite": 2, "encoded_bytes": 3145728, "faults": {}, "handshakes": 1, "logical_bytes": 3145728, "server_suite": 2, "verified": 3}
+{"case": "python-to-rust/shard", "client_suite": 2, "encoded_bytes": 64680, "faults": {}, "handshakes": 1, "logical_bytes": 3145800, "server_suite": 2, "verified": 3}
+{"case": "rust-to-python/shard", "client_suite": 2, "encoded_bytes": 64680, "faults": {}, "handshakes": 1, "logical_bytes": 3145800, "server_suite": 2, "verified": 3}
+EXIT 0
+COMMAND /opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python tools/session_interop.py --suite 2 --faults --timeout 90
+{"case": "python-to-rust/direct", "client_suite": 2, "encoded_bytes": 93, "faults": {"corrupted_record": 2, "delayed_record": 4, "dropped_ready": 1, "dropped_record": 4, "duplicated_record": 4}, "handshakes": 1, "logical_bytes": 93, "server_suite": 2, "verified": 3}
+{"case": "rust-to-python/direct", "client_suite": 2, "encoded_bytes": 93, "faults": {"corrupted_record": 2, "delayed_record": 4, "dropped_ready": 1, "dropped_record": 4, "duplicated_record": 4}, "handshakes": 1, "logical_bytes": 93, "server_suite": 2, "verified": 3}
+{"case": "python-to-rust/stream", "client_suite": 2, "encoded_bytes": 3145728, "faults": {"corrupted_record": 4, "delayed_record": 3, "dropped_ready": 1, "dropped_record": 4, "duplicated_record": 4}, "handshakes": 1, "logical_bytes": 3145728, "server_suite": 2, "verified": 3}
+{"case": "rust-to-python/stream", "client_suite": 2, "encoded_bytes": 3145728, "faults": {"corrupted_record": 2, "delayed_record": 3, "dropped_ready": 1, "dropped_record": 3, "duplicated_record": 3}, "handshakes": 1, "logical_bytes": 3145728, "server_suite": 2, "verified": 3}
+{"case": "python-to-rust/shard", "client_suite": 2, "encoded_bytes": 64680, "faults": {"corrupted_record": 4, "delayed_record": 3, "dropped_ready": 1, "dropped_record": 4, "duplicated_record": 4}, "handshakes": 1, "logical_bytes": 3145800, "server_suite": 2, "verified": 3}
+{"case": "rust-to-python/shard", "client_suite": 2, "encoded_bytes": 64680, "faults": {"corrupted_record": 3, "delayed_record": 2, "dropped_ready": 1, "dropped_record": 3, "duplicated_record": 4}, "handshakes": 1, "logical_bytes": 3145800, "server_suite": 2, "verified": 3}
+EXIT 0
+COMMAND /opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python tools/file_v7_interop.py --suite 2 --size 262161 --resume --ipv6 --drop-every 17 --delay-ms 5
+{"delay_ms": 5.0, "direction": "python-to-rust", "drop_every": 17, "errors": [], "intentional_drops": [20, 46], "ipv6": true, "merkle_root": "d162917c41013ea5a84f579cb223b92f4794dd30ad78758c851a86830eb10a09", "passed": true, "resume": true, "reused_verified_bytes": 65553, "sha256": "e93b768abc8badf187f7955a1f18c6884ca89595b1ea3782bcd282faddfaf930", "size": 262161}
+{"delay_ms": 5.0, "direction": "rust-to-python", "drop_every": 17, "errors": [], "intentional_drops": [18, 51], "ipv6": true, "merkle_root": "d162917c41013ea5a84f579cb223b92f4794dd30ad78758c851a86830eb10a09", "passed": true, "resume": true, "reused_verified_bytes": 65553, "sha256": "e93b768abc8badf187f7955a1f18c6884ca89595b1ea3782bcd282faddfaf930", "size": 262161}
+EXIT 0
+OBSERVED separately: python tools/hybrid_no_downgrade.py and --ipv6 both exited 0.
+Eight total mismatches: Rust/Python both directions; configured 1->2 and 2->1; IPv4 and IPv6.
+Every case: 3 client PROBEs in configured suite; 1 SID; 0 server packets; both exits 1; no fallback; no output publication.
+Full original captured session/file results: /tmp/ql622-cross-language-full.log

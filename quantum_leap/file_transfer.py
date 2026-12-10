@@ -34,7 +34,7 @@ import stat
 import struct
 import time
 
-from . import crypto, files, objects, transport
+from . import crypto, files, objects, transport, wire
 
 SEGMENT_SIZE = 8 * 1024 * 1024
 MAX_REQUEST = 152 + 112 + SEGMENT_SIZE + (SEGMENT_SIZE // 65536) * 33
@@ -947,12 +947,13 @@ def _report_progress(callback, offset):
 
 
 def send_file_on(sock, addr, identity, peer, source, timeout=600, *, basis=None,
-                 operation_id=None, literal_only=False, transfer_timeout=None, progress=None):
+                 operation_id=None, literal_only=False, transfer_timeout=None, progress=None, suite=1):
     """Send or reconcile a whole file using fresh authenticated segment sessions."""
+    wire.validate_suite(suite)
     if not isinstance(source, PreparedSource):
         with prepare_source(source, identity, peer, timeout, basis=basis, operation_id=operation_id,
                             literal_only=literal_only, transfer_timeout=transfer_timeout) as prepared:
-            return send_file_on(sock, addr, identity, peer, prepared, progress=progress)
+            return send_file_on(sock, addr, identity, peer, prepared, progress=progress, suite=suite)
     source._check_live()
     if (basis is not None or operation_id is not None or literal_only or transfer_timeout is not None):
         raise ValueError("prepared source options cannot be replaced")
@@ -962,12 +963,12 @@ def send_file_on(sock, addr, identity, peer, source, timeout=600, *, basis=None,
     if not source._operation_lock.acquire(blocking=False):
         raise RuntimeError("prepared source is already in use")
     try:
-        return _send_prepared(sock, addr, identity, peer, source, progress)
+        return _send_prepared(sock, addr, identity, peer, source, progress, suite=suite)
     finally:
         source._operation_lock.release()
 
 
-def _send_prepared(sock, addr, identity, peer, source, progress_callback=None):
+def _send_prepared(sock, addr, identity, peer, source, progress_callback=None, *, suite=1):
     m = source.manifest
     confirmed = 0
     observed_receiving = False
@@ -978,7 +979,7 @@ def _send_prepared(sock, addr, identity, peer, source, progress_callback=None):
     previous_progress = None
     request = Request(m, STATUS)
     try:
-        with transport.FileSender(sock, identity, peer) as sender:
+        with transport.FileSender(sock, identity, peer, suite=suite) as sender:
             while True:
                 source._check_live()
                 end = source.budget.phase()
@@ -1045,8 +1046,9 @@ def _send_prepared(sock, addr, identity, peer, source, progress_callback=None):
         raise FileTransferError(m.operation_id, confirmed, outcome, exc) from exc
 
 
-def receive_file_on(sock, identity, peer, store, timeout=600, *, transfer_timeout=None, credit=2048, progress=None):
+def receive_file_on(sock, identity, peer, store, timeout=600, *, transfer_timeout=None, credit=2048, progress=None, suite=1):
     """Serve one durable file operation, including bounded final reconciliation."""
+    wire.validate_suite(suite)
     if not isinstance(store, Store):
         raise TypeError("receive_file_on requires an open Store")
     store._check_live()
@@ -1058,7 +1060,7 @@ def receive_file_on(sock, identity, peer, store, timeout=600, *, transfer_timeou
     final_end = None
     application_failure = False
     try:
-        with transport.FileReceiver(sock, identity, peer, credit) as listener:
+        with transport.FileReceiver(sock, identity, peer, credit, suite=suite) as listener:
             while True:
                 affirmed = False
 

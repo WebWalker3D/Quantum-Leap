@@ -195,6 +195,9 @@ enum Kind {
 }
 #[derive(Args)]
 struct Medium {
+    /// Exact QLP5 suite: 1 = ML-KEM, 2 = X25519 + ML-KEM. Never falls back.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
+    suite: u8,
     #[arg(long, value_enum, default_value = "udp")]
     carrier: Kind,
     #[arg(long)]
@@ -256,6 +259,9 @@ fn operation_id(value: &str) -> Result<[u8; 16], &'static str> {
 }
 
 impl Medium {
+    fn suite(&self) -> quantum_leap::wire::Suite {
+        quantum_leap::wire::Suite::try_from(self.suite).expect("clap validated suite")
+    }
     fn protocol(&self) -> Option<u8> {
         match (self.carrier, self.ip_protocol) {
             (Kind::Udp, None) => None,
@@ -304,13 +310,13 @@ fn demo(medium: Medium, service: &str, ipv6: bool) -> io::Result<()> {
     } else {
         IpAddr::V4(Ipv4Addr::LOCALHOST)
     };
-    let mut rx = Carrier::bind(SocketAddr::new(local, 0), protocol)?;
+    let mut rx = Carrier::bind_with_suite(SocketAddr::new(local, 0), protocol, medium.suite())?;
     let sender_ip = if protocol.is_some() && !ipv6 {
         Ipv4Addr::new(127, 0, 0, 2).into()
     } else {
         local
     };
-    let mut tx = Carrier::bind(SocketAddr::new(sender_ip, 0), protocol)?;
+    let mut tx = Carrier::bind_with_suite(SocketAddr::new(sender_ip, 0), protocol, medium.suite())?;
     let dest = rx.local_addr()?;
     let end = deadline(10.)?;
     let mut message = vec![0; 4097];
@@ -395,7 +401,11 @@ fn send_file(args: Sender, mode: SendMode) -> io::Result<()> {
         SendMode::Object { .. } => object::MAX_OBJECT,
     };
     let data = read_regular(&args.input, maximum, false)?;
-    let mut socket = Carrier::bind(SocketAddr::new(local, 0), protocol)?;
+    let mut socket = Carrier::bind_with_suite(
+        SocketAddr::new(local, 0),
+        protocol,
+        args.common.medium.suite(),
+    )?;
     match mode {
         SendMode::Message(service) => {
             let receipt = transport::send_for_service(
@@ -466,7 +476,7 @@ fn receive_file(args: Receiver, mode: ReceiveMode) -> io::Result<()> {
         ReceiveMode::Object(path) => snapshot(path)?,
         _ => None,
     };
-    let mut socket = Carrier::bind(address, protocol)?;
+    let mut socket = Carrier::bind_with_suite(address, protocol, args.common.medium.suite())?;
     let end = deadline(args.common.timeout)?;
     let version = if address.is_ipv6() { "IPv6" } else { "IPv4" };
     let endpoint = match protocol {
@@ -575,7 +585,11 @@ fn send_large_file(
                 transfer_timeout: transfer_timeout.map(Duration::from_secs_f64),
             },
         )?;
-        let mut socket = Carrier::bind(SocketAddr::new(local, 0), protocol)?;
+        let mut socket = Carrier::bind_with_suite(
+            SocketAddr::new(local, 0),
+            protocol,
+            args.common.medium.suite(),
+        )?;
         if reader {
             match file_v7::serve_reader_on(&mut socket, dest, &me, &peer, &mut prepared)? {
                 file_v7::ServeOutcome::Complete(receipt) => {
@@ -619,7 +633,11 @@ fn send_large_file(
                 transfer_timeout: transfer_timeout.map(Duration::from_secs_f64),
             },
         )?;
-        let mut socket = Carrier::bind(SocketAddr::new(local, 0), protocol)?;
+        let mut socket = Carrier::bind_with_suite(
+            SocketAddr::new(local, 0),
+            protocol,
+            args.common.medium.suite(),
+        )?;
         let receipt = file_v6::send_file_on(&mut socket, dest, &me, &peer, &mut prepared)?;
         report_v6_receipt("Received authenticated file receipt", &receipt);
         return Ok(());
@@ -636,7 +654,11 @@ fn send_large_file(
             transfer_timeout: transfer_timeout.map(Duration::from_secs_f64),
         },
     )?;
-    let mut socket = Carrier::bind(SocketAddr::new(local, 0), protocol)?;
+    let mut socket = Carrier::bind_with_suite(
+        SocketAddr::new(local, 0),
+        protocol,
+        args.common.medium.suite(),
+    )?;
     let receipt = file_transfer::send_file_on(&mut socket, dest, &me, &peer, &mut prepared)?;
     let _ = writeln!(
         io::stdout().lock(),
@@ -677,7 +699,7 @@ fn receive_large_file(
                 transfer_timeout: transfer_timeout.map(Duration::from_secs_f64),
             },
         )?;
-        let mut socket = Carrier::bind(address, protocol)?;
+        let mut socket = Carrier::bind_with_suite(address, protocol, args.common.medium.suite())?;
         writeln!(io::stdout().lock(), "Listening on {}", socket.local_addr()?)?;
         io::stdout().flush()?;
         let receipt = file_v7::receive_file_on(&mut socket, &me, &peer, &mut store, args.credit)?;
@@ -702,7 +724,7 @@ fn receive_large_file(
                 transfer_timeout: transfer_timeout.map(Duration::from_secs_f64),
             },
         )?;
-        let mut socket = Carrier::bind(address, protocol)?;
+        let mut socket = Carrier::bind_with_suite(address, protocol, args.common.medium.suite())?;
         let version = if address.is_ipv6() { "IPv6" } else { "IPv4" };
         let endpoint = match protocol {
             Some(p) => format!("{} (raw {version} protocol {p})", args.bind),
@@ -726,7 +748,7 @@ fn receive_large_file(
             transfer_timeout: transfer_timeout.map(Duration::from_secs_f64),
         },
     )?;
-    let mut socket = Carrier::bind(address, protocol)?;
+    let mut socket = Carrier::bind_with_suite(address, protocol, args.common.medium.suite())?;
     let version = if address.is_ipv6() { "IPv6" } else { "IPv4" };
     let endpoint = match protocol {
         Some(p) => format!("{} (raw {version} protocol {p})", args.bind),
@@ -801,7 +823,7 @@ fn read_range_file(options: RangeReceiver) -> io::Result<()> {
             transfer_timeout: options.transfer_timeout.map(Duration::from_secs_f64),
         },
     )?;
-    let mut socket = Carrier::bind(address, protocol)?;
+    let mut socket = Carrier::bind_with_suite(address, protocol, args.common.medium.suite())?;
     writeln!(io::stdout().lock(), "Listening on {}", socket.local_addr()?)?;
     io::stdout().flush()?;
     let mut reader = file_v7::VerifiedReader::accept(&mut socket, &me, &peer, &mut store)?;

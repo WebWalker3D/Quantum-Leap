@@ -18,7 +18,7 @@
 
 [package]
 name = "quantum-leap"
-version = "6.2.1"
+version = "6.2.2"
 edition = "2024"
 publish = false
 license = "CPAL-1.0"
@@ -41,6 +41,7 @@ rustix = { version = "1", features = ["fs", "process", "net"] }
 socket2 = { version = "0.6", features = ["all"] }
 subtle = "2"
 zeroize = "1"
+x25519-dalek = { version = "3.0.0", features = ["static_secrets", "zeroize"] }
 
 [profile.dev.package."*"]
 opt-level = 2

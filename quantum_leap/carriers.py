@@ -100,15 +100,15 @@ def udp(family=socket.AF_INET):
     return _open(family, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
 
 
-def raw_ip(protocol, family=socket.AF_INET):
-    return RawIPSocket(protocol, family)
+def raw_ip(protocol, family=socket.AF_INET, *, suite=1):
+    return RawIPSocket(protocol, family, suite=suite)
 
 
 def _raw_address(address, *, bind=False, family=socket.AF_INET):
     return endpoint(address, family, raw=True, bind=bind)
 
 
-def _decode_ipv4(packet, protocol):
+def _decode_ipv4(packet, protocol, suite=1):
     if len(packet) < MIN_IP_HEADER or packet[0] >> 4 != 4:
         raise ValueError("invalid IPv4 header")
     header_length = (packet[0] & 0x0F) * 4
@@ -119,7 +119,7 @@ def _decode_ipv4(packet, protocol):
     if packet[9] != protocol or int.from_bytes(packet[6:8], "big") & 0xBFFF:
         raise ValueError("unexpected IPv4 protocol or fragmentation")
     payload = packet[header_length:]
-    wire.parse(payload)
+    wire.parse(payload, suite)
     if not 1 <= packet[12] < 224:
         raise ValueError("unusable IPv4 source")
     return payload, (socket.inet_ntoa(packet[12:16]), 0)
@@ -134,7 +134,8 @@ class RawIPSocket:
     def carrier_id(self):
         return self._protocol - 251 + (3 if self.family == socket.AF_INET6 else 0)
 
-    def __init__(self, protocol, family=socket.AF_INET):
+    def __init__(self, protocol, family=socket.AF_INET, *, suite=1):
+        self.__suite = wire.validate_suite(suite)
         if not isinstance(protocol, int) or protocol not in RAW_IP_PROTOCOLS:
             raise ValueError("raw IP protocol must be 253 or 254")
         if not sys.platform.startswith("linux"):
@@ -147,6 +148,10 @@ class RawIPSocket:
             raise PermissionError(
                 exc.errno, "raw IP requires CAP_NET_RAW or equivalent raw socket privileges"
             ) from exc
+
+    @property
+    def suite(self):
+        return self.__suite
 
     def __enter__(self):
         return self
@@ -189,11 +194,11 @@ class RawIPSocket:
                 raw, source = self._socket.recvfrom(MAX_IP_HEADER + wire.MAX_UDP + 1)
                 try:
                     if self.family == socket.AF_INET6:
-                        wire.parse(raw)
+                        wire.parse(raw, self.suite)
                         address = _raw_address(source, family=self.family)
                         payload = raw
                     else:
-                        payload, address = _decode_ipv4(raw, self._protocol)
+                        payload, address = _decode_ipv4(raw, self._protocol, self.suite)
                 except ValueError:
                     if timeout == 0:
                         raise BlockingIOError(errno.EAGAIN, "no QLP5 packet available") from None

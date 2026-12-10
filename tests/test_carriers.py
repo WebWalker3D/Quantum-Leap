@@ -204,7 +204,7 @@ class CarrierValidationTests(unittest.TestCase):
         for medium, expected in ((socket.SOCK_DGRAM, endpoints[1]), (socket.SOCK_RAW, endpoints[0])):
             with self.subTest(medium=medium), patch.object(carriers.socket, "socket") as factory:
                 sock = factory.return_value
-                sock.type, sock.family = medium, socket.AF_INET
+                sock.type, sock.family, sock.suite = medium, socket.AF_INET, 1
                 sock.recvfrom.side_effect = [(PAYLOAD, addr) for addr in endpoints]
                 addr, *_ = transport.read_packet(sock, transport.deadline(1))
                 self.assertEqual(addr, expected)
@@ -420,7 +420,8 @@ class CarrierCLITests(unittest.TestCase):
         options = ["--carrier", "raw-ip", "--ip-protocol", "254",
                    "--identity", "identity.key", "--peer", "peer.pub"]
 
-        def receive(_sock, _identity, _peer, deliver, _timeout, *, service, credit):
+        def receive(_sock, _identity, _peer, deliver, _timeout, *, service, credit, suite=1):
+            self.assertEqual(suite, 1)
             self.assertEqual(credit, transport.WINDOW)
             self.assertEqual(service, cli.crypto.DEFAULT_SERVICE)
             deliver(payload)
@@ -445,7 +446,7 @@ class CarrierCLITests(unittest.TestCase):
             self.assertEqual(cli.main(["receive", "--bind", local, "--output", str(output)]
                                       + options), 0)
             self.assertEqual(output.read_bytes(), payload)
-        self.assertEqual(raw_ip.call_args_list, [call(254, socket.AF_INET), call(254, socket.AF_INET)])
+        self.assertEqual(raw_ip.call_args_list, [call(254, socket.AF_INET, suite=1), call(254, socket.AF_INET, suite=1)])
         self.assertEqual(sock.bind.call_args_list, [call((local, 0)), call((local, 0))])
         self.assertEqual(send.call_args.args[:2], (sock, (local, 0)))
         self.assertEqual(send.call_args.args[4], payload)

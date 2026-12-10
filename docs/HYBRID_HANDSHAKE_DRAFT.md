@@ -1,12 +1,14 @@
-# QLP5 hybrid suite 2: design draft
+# QLP5 hybrid suite 2: implementation contract
 
-**Status: design draft, 10 December 2026. Not implemented or enabled.**
-Quantum Leap 6.2.1 implements only QLP5/version 5/suite 1, whose handshake
-uses ML-KEM-768 without X25519. This document proposes a separate suite; it
-does not change suite 1, the released binaries, defaults, or existing vectors.
-The proposed suite has no external audit, formal verification, or completed
-Rust/Python interoperability evidence. The requirements below define a candidate
-for implementation and review, not a completed security qualification.
+**Status: implemented in Quantum Leap 6.2.2, 10 December 2026. Experimental.**
+The historical draft filename is retained for stable links. Suite 2 implements
+X25519 + ML-KEM-768 in both Rust and Python, preserving all suite-1 vectors and
+published older releases. New `qltrust add` entries default to suite 2; existing
+trust records and low-level API/CLI defaults retain suite 1. Select `--suite 2`
+on both low-level endpoints. There is no fallback or network-selected suite.
+[6.2.2 validation](audits/V6_2_2_VALIDATION.md) records implementation, provider,
+interoperability and review evidence. Formal assurance is the subsequent 6.2.3
+milestone. There is no independent external cryptographic audit.
 
 ## 1. Goal, security scope and identification
 
@@ -26,7 +28,7 @@ the handshake or recovery of retained ephemeral secrets. Forward secrecy and
 the component-compromise cases are review goals in section 11; this draft does
 not claim post-compromise security, complete memory erasure, or anonymity.
 
-| Property | Shipped suite 1 | Proposed suite 2 |
+| Property | Compatibility suite 1 | Hybrid suite 2 |
 |---|---|---|
 | Envelope magic / version | `QLP5` / `5` | `QLP5` / `5` |
 | Suite byte | `0x01` | `0x02` |
@@ -35,13 +37,13 @@ not claim post-compromise security, complete memory erasure, or anonymity.
 | KDF / Finished | HKDF-SHA384 / HMAC-SHA384 | HKDF-SHA384 / HMAC-SHA384 |
 | AEAD | AES-256-GCM, 16-byte tag | AES-256-GCM, 16-byte tag |
 | Domain prefix | `b"QLP5/"` | `b"QLP5/suite2/"` |
-| Availability | Implemented | Draft only; current parsers reject it |
+| Availability | Implemented | Implemented; explicitly pinned per owner |
 
-Suite 2 is a proposed **project-local** identifier, not a TLS NamedGroup or an
+Suite 2 is a **project-local** identifier, not a TLS NamedGroup or an
 IANA allocation. `QLP5` identifies the envelope generation; the suite byte
 selects its complete handshake, key schedule and traffic-protection profile.
 The unchanged envelope generation does not imply cross-suite interoperability.
-Any revision to this draft's wire meaning must receive a distinct experimental
+Any revision to this published wire meaning must receive a distinct experimental
 identifier before independently distributed implementations can use it.
 
 The authoritative shipped contracts remain [QLP5](PROTOCOL_V5.md) and
@@ -51,7 +53,7 @@ suite-1 bytes or modify QLF7/SRP/4 application formats.
 
 ## 2. Explicit selection and compatibility
 
-A future implementation must bind each configured peer and listener to exactly
+The implementation binds each configured peer and listener to exactly
 one complete suite. Both peers must be provisioned with the same selection.
 There is no supported-suite list, server-selected downgrade, retry suggestion,
 or automatic switch after a timeout, invalid signature, failed Finished, unknown
@@ -73,9 +75,12 @@ Existing contexts cannot have their suite replaced. Logs/status should report
 the selected and established suite as separate facts, and must not call a
 configured alias an authenticated connection.
 
-The current release gains no new CLI option or algorithm advertisement merely
-by including this document. Implementing a future option, trust-store schema,
-agent protocol and status representation is part of the qualification gate.
+`qltrust add --suite 2` stores this policy with the peer pin; old records without
+a suite field mean suite 1. Replacing a suite requires an explicit local trust
+edit. Agent status distinguishes `configured_suite` from `established_suite`.
+Connect, ping and copy refuse an existing agent that does not satisfy the pinned
+suite; every control and bulk association uses it. Low-level network commands
+accept `--suite 1|2` and retain suite 1 as their compatibility default.
 
 ## 3. Encodings and fragmentation
 
@@ -255,7 +260,7 @@ for its TLS hybrid. These are design inputs; QL's messages are not TLS messages.
 
 ## 7. Combiner, Finished and client authentication
 
-The proposed combiner input is exactly 64 bytes in this fixed order:
+The combiner input is exactly 64 bytes in this fixed order:
 
 ```text
 Z = Z_mlkem[32] || Z_x[32]
@@ -421,8 +426,7 @@ This draft creates no stronger memory-erasure or constant-time claim.
 
 ## 10. Implementation boundaries
 
-This is not a drop-in change to `derive()` or one appended field. Implementation
-must make the configured suite immutable throughout the following owners:
+The implementation makes the configured suite immutable throughout the following owners:
 
 | Area | Required suite-2 work |
 |---|---|
@@ -435,14 +439,16 @@ must make the configured suite immutable throughout the following owners:
 | Agent/tools/file workers | Explicit suite in peer policy and every authenticated association; accurate status/errors |
 | Documentation | Implemented-versus-draft status and the narrower confidentiality claim |
 
-No existing defaults, trust stores or release artifacts should advertise hybrid
-support before those paths are implemented and qualified together. QLP5 suite-1
-vectors and compatibility tests must continue to produce their existing bytes.
+These paths are exercised together by the 6.2.2 checks. Existing trust stores
+are not silently migrated. QLP5 suite-1 vectors and compatibility tests continue
+to produce their existing bytes.
 
 ## 11. Qualification gates and outstanding assurance
 
-The draft's byte layouts and formulas are specified above. These unresolved
-assurance and implementation tasks remain gates before enabling the suite:
+The byte layouts and formulas are specified above. The checklist below defines
+the assurance work; the validation record identifies completed checks and
+remaining limits. It is not a declaration that the implementation has received
+an external audit or computational proof:
 
 1. **Construction review.** Review the exact concatenation/extractor adaptation,
    transcript graph, identity binding, failure behavior and authentication
@@ -479,11 +485,12 @@ assurance and implementation tasks remain gates before enabling the suite:
    retransmission costs against the bounded admission policy. New mathematical
    ingredients do not constitute a whole-stack timing guarantee.
 
-The appropriate future claim, after the construction and implementation gates,
-would describe **hybrid session-key establishment with pinned ML-DSA-65
+The release claim, subject to the construction and implementation assumptions,
+describes **hybrid session-key establishment with pinned ML-DSA-65
 authentication**. It should name the tested release/providers and keep
 confidentiality, authentication, traffic-key updates and identity rotation
-separate. Publishing this draft is not evidence that any gate has passed.
+separate. Only the recorded executable checks and review findings are evidence;
+the existence of this contract is not itself security validation.
 
 ## References
 

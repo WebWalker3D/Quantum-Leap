@@ -117,23 +117,35 @@ def _profile(sock):
     raise ValueError("unknown IP carrier")
 
 
-def cookie(key, sid, addr, now, carrier):
+def _check_suite(sock, suite):
+    w.validate_suite(suite)
+    if (getattr(sock, "type", None) == socket.SOCK_RAW
+            and getattr(sock, "suite", 1) != suite):
+        raise ValueError("raw carrier suite differs from the operation policy")
+
+
+def cookie(key, sid, addr, now, carrier, suite=1):
+    w.validate_suite(suite)
     stamp = int(now).to_bytes(8, "big")
     family = socket.AF_INET6 if carrier >= 4 else socket.AF_INET
     path = bytes([carrier]) + socket.inet_pton(family, addr[0]) + struct.pack("!H", addr[1])
-    mac = hmac.digest(key, b"QLP5/cookie\0" + path + sid + stamp, "sha256")
+    transcript = (b"QLP5/cookie\0" + path + sid + stamp if suite == 1 else
+                  b"QLP5/suite2/cookie\0" + w.header(w.PROBE, sid, suite) + path + stamp)
+    mac = hmac.digest(key, transcript, "sha256")
     return stamp + mac
 
 
-def valid_cookie(key, sid, addr, value, now, carrier):
+def valid_cookie(key, sid, addr, value, now, carrier, suite=1):
+    w.validate_suite(suite)
     if len(value) != 40:
         return False
     issued = int.from_bytes(value[:8], "big")
     return 0 <= int(now) - issued <= COOKIE_AGE and hmac.compare_digest(
-        value, cookie(key, sid, addr, issued, carrier))
+        value, cookie(key, sid, addr, issued, carrier, suite))
 
 
-def read_packet(sock, end, *, hard_end=None, poll=False, soft=False):
+def read_packet(sock, end, *, hard_end=None, poll=False, soft=False, suite=1):
+    _check_suite(sock, suite)
     # QLS6's caller tick is a scheduling wake, not session expiry. Its owner
     # must keep an acquired datagram even if recv crosses that wake. Legacy
     # exchanges retain their explicit post-receive hard-deadline check.
@@ -157,7 +169,7 @@ def read_packet(sock, end, *, hard_end=None, poll=False, soft=False):
             remaining(hard_end)
         try:
             addr = carriers.endpoint(addr, _socket_family(sock), raw=sock.type == socket.SOCK_RAW)
-            kind, sid, body = w.parse(data)
+            kind, sid, body = w.parse(data, suite)
         except ValueError:
             if poll:
                 raise TimeoutError("no valid packet available") from None
@@ -209,7 +221,8 @@ class _FlightTimeout(TimeoutError):
     pass
 
 
-def exchange(sock, addr, sid, outgoing, accept, end, collector=None):
+def exchange(sock, addr, sid, outgoing, accept, end, collector=None, *, suite=1):
+    w.validate_suite(suite)
     for wait in WAITS:
         try:
             flight(sock, addr, outgoing, end)
@@ -219,7 +232,7 @@ def exchange(sock, addr, sid, outgoing, accept, end, collector=None):
         while True:
             try:
                 wake = min(until, collector.expires) if collector is not None else until
-                src, kind, cid, body, raw = read_packet(sock, wake, hard_end=end)
+                src, kind, cid, body, raw = read_packet(sock, wake, hard_end=end, suite=suite)
             except TimeoutError:
                 if collector is not None and wake < until:
                     collector.clear()
@@ -273,6 +286,9 @@ class _ProofBudget:
             return None
         try:
             return pending.authenticate(assembled, before_verify=self.charge)
+        except crypto.InvalidContribution as exc:
+            self.rejected.add(fingerprint)
+            raise _FlightTimeout("unusable authenticated peer key contribution") from exc
         except INVALID as exc:
             self.rejected.add(fingerprint)
             if self.used >= 16:
@@ -280,18 +296,19 @@ class _ProofBudget:
             return None
 
 
-def _handshake(sock, addr, identity, peer, carrier, service, budget, end):
+def _handshake(sock, addr, identity, peer, carrier, service, budget, end, *, suite=1):
+    _check_suite(sock, suite)
     sid = os.urandom(16)
-    probe = w.packet(w.PROBE, sid, bytes(40))
+    probe = w.packet(w.PROBE, sid, bytes(40), suite)
 
     def retry(kind, body, _raw):
         if kind == w.RETRY and len(body) == 40:
             return body
 
-    cookie_value = exchange(sock, addr, sid, [probe], retry, end)
-    pending = crypto._ClientOffer(identity, peer, sid, cookie_value, carrier, service)
-    offer = [w.packet(w.INIT, sid, cookie_value + f) for f in w.fragments(pending.hello)]
-    collector = _TimedCollector(w.SERVER_SIZE)
+    cookie_value = exchange(sock, addr, sid, [probe], retry, end, suite=suite)
+    pending = crypto._ClientOffer(identity, peer, sid, cookie_value, carrier, service, suite=suite)
+    offer = [w.packet(w.INIT, sid, cookie_value + f, suite) for f in w.fragments(pending.hello)]
+    collector = _TimedCollector(w.server_size(suite))
 
     def response(kind, body, _raw):
         if kind == w.SERVER:
@@ -304,14 +321,14 @@ def _handshake(sock, addr, identity, peer, carrier, service, budget, end):
                     raise _FlightTimeout("SERVER collector expired during verification")
                 return result
 
-    auth, provisional = exchange(sock, addr, sid, offer, response, end, collector)
-    packets = [w.packet(w.AUTH, sid, f) for f in w.fragments(auth)]
+    auth, provisional = exchange(sock, addr, sid, offer, response, end, collector, suite=suite)
+    packets = [w.packet(w.AUTH, sid, f, suite) for f in w.fragments(auth)]
 
     def established(kind, _body, raw):
         if kind == w.RECORD:
             return provisional.confirm(raw)
 
-    return sid, exchange(sock, addr, sid, packets, established, end)
+    return sid, exchange(sock, addr, sid, packets, established, end, suite=suite)
 
 
 def _sequence(raw):
@@ -648,7 +665,7 @@ def _send_message(sock, addr, sid, records, message, mid, digest, end, mark_disp
         if due and due_polls:
             due_polls -= 1
             try:
-                packet = read_packet(sock, end, hard_end=end, poll=True)
+                packet = read_packet(sock, end, hard_end=end, poll=True, suite=records.suite)
             except TimeoutError:
                 due_polls = 0
         if packet is None:
@@ -673,7 +690,7 @@ def _send_message(sock, addr, sid, records, message, mid, digest, end, mark_disp
                         state.pending[index] = _Chunk(records.seal(plain))
                         state.sent += 1
                 cells = [state.pending[i].record for i in indices]
-                raw = w.bundle(sid, *cells) if len(cells) == 2 else cells[0]
+                raw = w.bundle(sid, *cells, suite=records.suite) if len(cells) == 2 else cells[0]
                 sock.settimeout(remaining(end))
                 write = sock.sendto
                 state.dispatch(indices, time.monotonic())
@@ -695,7 +712,7 @@ def _send_message(sock, addr, sid, records, message, mid, digest, end, mark_disp
                 continue
             writes = 0
             try:
-                packet = read_packet(sock, min(end, wake), hard_end=end, poll=poll)
+                packet = read_packet(sock, min(end, wake), hard_end=end, poll=poll, suite=records.suite)
             except TimeoutError:
                 continue
         src, kind, cid, _, raw = packet
@@ -740,15 +757,16 @@ def _ordinary_service(service):
     return service
 
 
-def send(sock, addr, identity, peer, message, timeout=600, *, service=crypto.DEFAULT_SERVICE):
-    return _send(sock, addr, identity, peer, message, timeout, _ordinary_service(service))
+def send(sock, addr, identity, peer, message, timeout=600, *, service=crypto.DEFAULT_SERVICE, suite=1):
+    return _send(sock, addr, identity, peer, message, timeout, _ordinary_service(service), suite=suite)
 
 
-def _send_object_payload(sock, addr, identity, peer, message, end):
-    return _send(sock, addr, identity, peer, message, None, crypto.OBJECT_SERVICE, end=end)
+def _send_object_payload(sock, addr, identity, peer, message, end, *, suite=1):
+    return _send(sock, addr, identity, peer, message, None, crypto.OBJECT_SERVICE, end=end, suite=suite)
 
 
-def _send(sock, addr, identity, peer, message, timeout, service, *, end=None):
+def _send(sock, addr, identity, peer, message, timeout, service, *, end=None, suite=1):
+    w.validate_suite(suite)
     if type(message) is not bytes:
         raise TypeError("message must be immutable bytes")
     if len(message) > MAX_MESSAGE:
@@ -765,6 +783,7 @@ def _send(sock, addr, identity, peer, message, timeout, service, *, end=None):
     with ExitStack() as leases:
         try:
             remaining(end)
+            _check_suite(sock, suite)
             carrier = leases.enter_context(_lease(sock, lambda: crypto.distinct_pins(identity, peer)))
             raw = carrier not in (1, 4)
             addr = carriers.endpoint(addr, _socket_family(sock), raw=raw)
@@ -780,7 +799,7 @@ def _send(sock, addr, identity, peer, message, timeout, service, *, end=None):
             for attempt in range(3):
                 try:
                     remaining(end)
-                    sid, records = _handshake(sock, addr, identity, peer, carrier, service, budget, end)
+                    sid, records = _handshake(sock, addr, identity, peer, carrier, service, budget, end, suite=suite)
                     break
                 except _FlightTimeout:
                     if attempt == 2 or budget.used >= 16 or time.monotonic() >= end:
@@ -838,10 +857,10 @@ class _Budgets:
 
 
 class _Context:
-    def __init__(self, cookie_value, now):
+    def __init__(self, cookie_value, now, suite=1):
         self.cookie = cookie_value
         self.expires = now + 24.
-        self.offer = w.Collector(w.INIT_SIZE)
+        self.offer = w.Collector(w.init_size(suite))
         self.pending = None
         self.response = None
         self.auth = _TimedCollector(w.AUTH_SIZE)
@@ -861,12 +880,17 @@ def _reply(cached, sock, addr, end):
 
 
 class _Admission:
-    def __init__(self, identity, peer, cookie_key, carrier, now, service=None, maximum=MAX_MESSAGE):
+    def __init__(self, identity, peer, cookie_key, carrier, now, service=None, maximum=MAX_MESSAGE, *, suite=1):
+        self.__suite = w.validate_suite(suite)
         self.service = crypto.service_id(crypto.DEFAULT_SERVICE) if service is None else service
         self.identity, self.peer, self.key, self.carrier = identity, peer, cookie_key, carrier
         self.contexts = {}
         self.maximum = maximum
         self.budgets = _Budgets(now)
+
+    @property
+    def suite(self):
+        return self.__suite
 
     def expire(self, now, end):
         self.budgets.expire(now)
@@ -885,14 +909,14 @@ class _Admission:
 
     def init(self, sock, addr, sid, body, now, end):
         proof, fragment = body[:40], body[40:]
-        if not valid_cookie(self.key, sid, addr, proof, time.time(), self.carrier):
+        if not valid_cookie(self.key, sid, addr, proof, time.time(), self.carrier, self.suite):
             return
         key = addr, sid
         ctx = self.contexts.get(key)
         if ctx is None:
             if len(self.contexts) >= 16 or sum(a[0] == addr[0] for a, _ in self.contexts) >= 2:
                 return
-            ctx = _Context(proof, now)
+            ctx = _Context(proof, now, self.suite)
         if not hmac.compare_digest(ctx.cookie, proof):
             return
         try:
@@ -910,17 +934,22 @@ class _Admission:
         if hello[:40] != proof or hello[40] != self.carrier or hello[41:73] != self.service:
             del self.contexts[key]
             return
+        try:
+            crypto._check_kem_encoding(hello[105:1289])
+        except ValueError:
+            del self.contexts[key]
+            return
         if not self.budgets.spend(1, addr[0], now):
             return
         try:
-            ctx.pending = crypto._PendingAuth(self.identity, self.peer, sid, hello, proof, self.carrier, self.service)
+            ctx.pending = crypto._PendingAuth(self.identity, self.peer, sid, hello, proof, self.carrier, self.service, suite=self.suite)
         except ValueError:
             del self.contexts[key]
             return
         if time.monotonic() >= min(end, ctx.expires):
             del self.contexts[key]
             return
-        ctx.response = CachedFlight([w.packet(w.SERVER, sid, f) for f in w.fragments(ctx.pending.response)])
+        ctx.response = CachedFlight([w.packet(w.SERVER, sid, f, self.suite) for f in w.fragments(ctx.pending.response)])
         ctx.expires = time.monotonic() + 40.
         _reply(ctx.response, sock, addr, min(end, ctx.expires))
 
@@ -979,10 +1008,14 @@ class _Admission:
 
     def packet(self, sock, packet, now, end):
         addr, kind, sid, body, raw = packet
+        try:
+            w.parse(raw, self.suite)
+        except ValueError:
+            return None
         if kind == w.PROBE and body == bytes(40):
             if self.budgets.spend(0, addr[0], now):
-                proof = cookie(self.key, sid, addr, time.time(), self.carrier)
-                _reply(CachedFlight([w.packet(w.RETRY, sid, proof)]), sock, addr, end)
+                proof = cookie(self.key, sid, addr, time.time(), self.carrier, self.suite)
+                _reply(CachedFlight([w.packet(w.RETRY, sid, proof, self.suite)]), sock, addr, end)
         elif kind == w.INIT:
             self.init(sock, addr, sid, body, now, end)
         else:
@@ -1013,12 +1046,12 @@ class _Admission:
                 return addr, sid, ctx.records, raw, message, complete
 
 
-def _admit(sock, identity, peer, carrier, service, end):
-    table = _Admission(identity, peer, os.urandom(32), carrier, time.monotonic(), service)
+def _admit(sock, identity, peer, carrier, service, end, *, suite=1):
+    table = _Admission(identity, peer, os.urandom(32), carrier, time.monotonic(), service, suite=suite)
     while True:
         until = table.expire(time.monotonic(), end)
         try:
-            packet = read_packet(sock, until, hard_end=end)
+            packet = read_packet(sock, until, hard_end=end, suite=suite)
         except TimeoutError:
             remaining(end)
             continue
@@ -1104,7 +1137,7 @@ def incoming_record(sock, addr, sid, records, requests, reply, echoes, end, *, s
                 raw = siblings.popleft()
                 bundled = True
             else:
-                src, kind, cid, body, raw = read_packet(sock, end)
+                src, kind, cid, body, raw = read_packet(sock, end, suite=records.suite)
                 if (src, cid) != (addr, sid):
                     continue
                 bundled = kind == w.BUNDLE
@@ -1112,7 +1145,7 @@ def incoming_record(sock, addr, sid, records, requests, reply, echoes, end, *, s
                     if siblings is None:
                         continue
                     try:
-                        children = w.bundle_members(sid, body)
+                        children = w.bundle_members(sid, body, records.suite)
                     except ValueError:
                         continue
                     raw, other = children
@@ -1155,23 +1188,25 @@ def _check_callback(deliver):
             raise TypeError("delivery callback must be synchronous")
 
 
-def receive(sock, identity, peer, deliver, timeout=600, *, service=crypto.DEFAULT_SERVICE, credit=WINDOW):
-    return _receive(sock, identity, peer, deliver, timeout, _ordinary_service(service), credit)
+def receive(sock, identity, peer, deliver, timeout=600, *, service=crypto.DEFAULT_SERVICE, credit=WINDOW, suite=1):
+    return _receive(sock, identity, peer, deliver, timeout, _ordinary_service(service), credit, suite=suite)
 
 
-def _receive_object_payload(sock, identity, peer, deliver, timeout=600, *, credit=WINDOW):
-    return _receive(sock, identity, peer, deliver, timeout, crypto.OBJECT_SERVICE, credit)
+def _receive_object_payload(sock, identity, peer, deliver, timeout=600, *, credit=WINDOW, suite=1):
+    return _receive(sock, identity, peer, deliver, timeout, crypto.OBJECT_SERVICE, credit, suite=suite)
 
 
-def _receive(sock, identity, peer, deliver, timeout, service, credit):
+def _receive(sock, identity, peer, deliver, timeout, service, credit, *, suite=1):
+    w.validate_suite(suite)
     if type(credit) is not int or not 1 <= credit <= WINDOW:
         raise ValueError("receiver credit must be an integer in 1..2048")
     end = deadline(timeout)
     _check_callback(deliver)
     service = crypto.service_id(service)
+    _check_suite(sock, suite)
     with _lease(sock, lambda: crypto.distinct_pins(identity, peer)) as carrier:
         carriers.endpoint(sock.getsockname(), _socket_family(sock), raw=carrier not in (1, 4))
-        addr, sid, records, raw, message, complete = _admit(sock, identity, peer, carrier, service, end)
+        addr, sid, records, raw, message, complete = _admit(sock, identity, peer, carrier, service, end, suite=suite)
         message.credit = credit
         requests = _Images()
         requests.append(raw)
@@ -1215,11 +1250,16 @@ class PreparedReply:
 class FileSender(crypto._Owned):
     """One owner leases the carrier for an entire multi-request file transfer."""
 
-    def __init__(self, sock, identity, peer):
+    def __init__(self, sock, identity, peer, *, suite=1):
         super().__init__()
+        self.__suite = w.validate_suite(suite)
         self.sock, self.identity, self.peer = sock, identity, peer
         self._stack = None
         self.carrier = None
+
+    @property
+    def suite(self):
+        return self.__suite
 
     @crypto._exclusive
     def __enter__(self):
@@ -1227,6 +1267,7 @@ class FileSender(crypto._Owned):
             raise RuntimeError("file sender is already entered")
         stack = ExitStack()
         try:
+            _check_suite(self.sock, self.suite)
             self.carrier = stack.enter_context(_lease(self.sock, lambda: crypto.distinct_pins(self.identity, self.peer)))
             carriers.endpoint(self.sock.getsockname(), _socket_family(self.sock), raw=self.carrier not in (1, 4), bind=True)
         except Exception:
@@ -1260,7 +1301,7 @@ class FileSender(crypto._Owned):
             service = crypto.service_id(crypto.FILE_SERVICE)
             for attempt in range(3):
                 try:
-                    sid, records = _handshake(self.sock, addr, self.identity, self.peer, self.carrier, service, budget, end)
+                    sid, records = _handshake(self.sock, addr, self.identity, self.peer, self.carrier, service, budget, end, suite=self.suite)
                     break
                 except _FlightTimeout:
                     if attempt == 2 or budget.used >= 16 or time.monotonic() >= end:
@@ -1276,8 +1317,8 @@ class FileSender(crypto._Owned):
             raise SendError(outcome, mid, digest, exc) from exc
 
 
-def send_file_request(sock, addr, identity, peer, message, *, end):
-    with FileSender(sock, identity, peer) as sender:
+def send_file_request(sock, addr, identity, peer, message, *, end, suite=1):
+    with FileSender(sock, identity, peer, suite=suite) as sender:
         return sender.send_request(addr, message, end=end)
 
 
@@ -1323,13 +1364,18 @@ class _FileRetired:
 class FileReceiver(crypto._Owned):
     """Persistent admission state, one live request, and one bounded receipt cache."""
 
-    def __init__(self, sock, identity, peer, credit=WINDOW):
+    def __init__(self, sock, identity, peer, credit=WINDOW, *, suite=1):
         super().__init__()
+        self.__suite = w.validate_suite(suite)
         if type(credit) is not int or not 1 <= credit <= WINDOW:
             raise ValueError("receiver credit must be an integer in 1..2048")
         self.sock, self.identity, self.peer, self.credit = sock, identity, peer, credit
         self._stack = None
         self.table = self.retired = None
+
+    @property
+    def suite(self):
+        return self.__suite
 
     @crypto._exclusive
     def __enter__(self):
@@ -1337,10 +1383,11 @@ class FileReceiver(crypto._Owned):
             raise RuntimeError("file receiver is already entered")
         stack = ExitStack()
         try:
+            _check_suite(self.sock, self.suite)
             carrier = stack.enter_context(_lease(self.sock, lambda: crypto.distinct_pins(self.identity, self.peer)))
             carriers.endpoint(self.sock.getsockname(), _socket_family(self.sock), raw=carrier not in (1, 4))
             self.table = _Admission(self.identity, self.peer, os.urandom(32), carrier, time.monotonic(),
-                                    crypto.service_id(crypto.FILE_SERVICE), maximum=MAX_FILE_REQUEST)
+                                    crypto.service_id(crypto.FILE_SERVICE), maximum=MAX_FILE_REQUEST, suite=self.suite)
         except Exception:
             stack.close()
             raise
@@ -1383,7 +1430,7 @@ class FileReceiver(crypto._Owned):
             if self.retired is not None:
                 wake = min(wake, self.retired.end, self.retired.next_retry)
             try:
-                packet = read_packet(self.sock, wake, hard_end=admission_end)
+                packet = read_packet(self.sock, wake, hard_end=admission_end, suite=self.suite)
             except TimeoutError:
                 continue
             except OSError as exc:

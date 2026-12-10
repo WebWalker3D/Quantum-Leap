@@ -115,10 +115,12 @@ class _UDPAgent:
             self.ready.put(sock.getsockname()[1])
             announced = True
             if role == "server":
-                owner.acceptor = a._Acceptor(sock, owner.identity, owner.peer, home.peer(alias).address)
+                owner.acceptor = a._Acceptor(sock, owner.identity, owner.peer, home.peer(alias).address,
+                                             suite=home.peer(alias).suite)
             else:
                 peer = home.peer(alias)
-                owner._set_connection(session.connect(sock, (peer.address, peer.port), owner.identity, owner.peer, 10))
+                owner._set_connection(session.connect(sock, (peer.address, peer.port), owner.identity, owner.peer, 10,
+                                                       suite=peer.suite))
             owner.run()
         except KeyboardInterrupt:
             pass
@@ -203,7 +205,7 @@ class ControlTests(unittest.TestCase):
                 a._job_arguments(args, "cancel")
 
     def test_concurrent_daemon_start_waits_for_winning_owner(self):
-        home = SimpleNamespace(validate=lambda: None, peer=lambda _: None, identity_seed=lambda: b"s" * 32,
+        home = SimpleNamespace(validate=lambda: None, peer=lambda _: SimpleNamespace(suite=1), identity_seed=lambda: b"s" * 32,
                                path=Path("/private/home"))
         calls = [c.ToolError("not_running", "absent"), {"state": "connecting", "connected": False},
                  {"state": "connecting", "connected": False}, {"state": "connected", "connected": True}]
@@ -230,13 +232,16 @@ class AgentTests(unittest.TestCase):
         self.root.mkdir(mode=0o700)
         self.bob.trust("alice", "127.0.0.1", 49400, self.alice.identity().public_key().public_bytes_raw())
 
-    def pair(self):
+    def pair(self, *, suite=1):
+        if suite != self.bob.peer("alice").suite:
+            self.bob.remove("alice")
+            self.bob.trust("alice", "127.0.0.1", 49400, self.alice.identity().public_key().public_bytes_raw(), suite=suite)
         server = _UDPAgent(self.bob, "alice", "server", self.root)
         self.addCleanup(server.close)
         idle = server.ipc.ask("status")
         self.assertEqual(idle["state"], "listening")
         self.assertFalse(idle["connected"])
-        self.alice.trust("bob", "127.0.0.1", server.port, self.bob.identity().public_key().public_bytes_raw())
+        self.alice.trust("bob", "127.0.0.1", server.port, self.bob.identity().public_key().public_bytes_raw(), suite=suite)
         client = _UDPAgent(self.alice, "bob", "client")
         self.addCleanup(client.close)
         client.connected()
@@ -308,6 +313,7 @@ class AgentTests(unittest.TestCase):
         while client.ipc.ask("status")["bulk_active"] and time.monotonic() < end:
             time.sleep(.01)
         self.assertFalse(client.ipc.ask("status")["bulk_active"])
+
         pending = client.ipc.submit("prepare", request)
         pending.alive = False
         # Ready is never delivered to this abandoned local requester. The
@@ -320,6 +326,34 @@ class AgentTests(unittest.TestCase):
             time.sleep(.01)
         self.assertFalse(status["bulk_active"])
         self.assertTrue(client.ipc.ask("ping")["authenticated"])
+        self.assertEqual(client.errors + server.errors, [])
+
+    def test_hybrid_control_and_all_bulk_profiles_preserve_suite_policy(self):
+        client, server = self.pair(suite=2)
+        for owner in (client, server):
+            status = owner.ipc.ask("status")
+            self.assertEqual((status["configured_suite"], status["established_suite"], status["stats"]["suite"]), (2, 2, 2))
+        payload = b"hybrid control and bulk\0" * 3000
+        (self.root / "hybrid-source").write_bytes(payload)
+        control_sid = client.ipc.ask("status")["session_id"]
+        for profile in ("qlf5", "qlf6", "qlf7"):
+            with self.subTest(profile=profile):
+                ready = client.ipc.ask("prepare", {"direction": "pull", "path": "hybrid-source", "profile": profile,
+                                                   "literal": True, "timeout": 10})
+                self.assertEqual(server.ipc.ask("status")["bulk"]["configured_suite"], 2)
+                output = self.base / (profile + "-hybrid")
+                receipt = ql_copy.run_transfer("pull", output, ready, self.alice.identity(), self.bob.identity().public_key(),
+                                              "127.0.0.1", timeout=10, expected_profile=profile, suite=2)
+                self.assertEqual(output.read_bytes(), payload)
+                end = time.monotonic() + 5
+                while time.monotonic() < end:
+                    finished = client.ipc.ask("finish", {"token": ready["token"], "operation_id": receipt.operation_id.hex()})
+                    if finished["state"] == "complete":
+                        break
+                    time.sleep(.02)
+                self.assertEqual(finished["state"], "complete")
+                self.assertTrue(finished["result"]["ok"])
+                self.assertEqual(client.ipc.ask("status")["session_id"], control_sid)
         self.assertEqual(client.errors + server.errors, [])
 
     def test_trust_revocation_stops_existing_owner(self):
@@ -349,7 +383,7 @@ class AgentTests(unittest.TestCase):
         with transport.udp() as sock:
             sock.bind(("127.0.0.1", 0))
             owner = a._Agent(self.alice, "bob", "client", _MemoryIPC(), sock)
-            owner.connection = SimpleNamespace(closed=False, stats={}, _base_sid=b"a" * 16)
+            owner.connection = SimpleNamespace(closed=False, stats={}, _base_sid=b"a" * 16, suite=1)
             owner.hello = True
             owner.state = "connected"
             owner.last_pong = time.monotonic() - 16

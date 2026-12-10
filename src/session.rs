@@ -187,6 +187,7 @@ struct Sent {
 
 /// One owner and one event pump for all streams and both sending directions.
 pub struct Connection<'a> {
+    suite: wire::Suite,
     socket: &'a dyn DatagramIo,
     addr: SocketAddr,
     client: bool,
@@ -308,7 +309,8 @@ fn connect_on<'a>(
         }
         match socket.read_until(due.min(end), end) {
             Ok((source, raw)) if source == addr => {
-                if let Ok((wire::RECORD, packet_sid, _)) = wire::parse(&raw)
+                if let Ok((wire::RECORD, packet_sid, _)) =
+                    wire::parse_for_suite(&raw, socket.suite())
                     && packet_sid == sid
                     && raw != open
                     && let Some(plain) = records.try_open(&raw)?
@@ -406,6 +408,7 @@ impl<'a> Connection<'a> {
     ) -> Self {
         let now = Instant::now();
         Self {
+            suite: data.suite(),
             socket,
             addr,
             client,
@@ -589,6 +592,10 @@ impl<'a> Connection<'a> {
         self.close_requested = Some(code);
         Ok(())
     }
+    pub fn suite(&self) -> wire::Suite {
+        self.suite
+    }
+
     pub fn stats(&self) -> Stats {
         Stats {
             cwnd_bytes: self.cwnd as u64,
@@ -1338,7 +1345,7 @@ impl<'a> Connection<'a> {
             }
             return Ok(());
         }
-        let Ok((wire::RECORD, sid, body)) = wire::parse(&raw) else {
+        let Ok((wire::RECORD, sid, body)) = wire::parse_for_suite(&raw, self.socket.suite()) else {
             return Ok(());
         };
         if body.len() < 24 {

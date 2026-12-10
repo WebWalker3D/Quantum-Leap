@@ -28,46 +28,67 @@ SERVER_SIZE = 32 + 1088 + 3309 + 48
 PIECE = 400
 MAX_CELL = 472
 BUNDLE_OVERHEAD = HEADER.size + 5
+LEGACY_SUITE, HYBRID_SUITE = 1, 2
 
 
-def header(kind, sid):
+def validate_suite(suite):
+    if type(suite) is not int or suite not in (LEGACY_SUITE, HYBRID_SUITE):
+        raise ValueError("unsupported cryptographic suite")
+    return suite
+
+
+def suite_tag(suite):
+    return b"QLP5\x05" + bytes([validate_suite(suite)])
+
+
+def init_size(suite=LEGACY_SUITE):
+    return INIT_SIZE + (32 if validate_suite(suite) == HYBRID_SUITE else 0)
+
+
+def server_size(suite=LEGACY_SUITE):
+    return SERVER_SIZE + (32 if validate_suite(suite) == HYBRID_SUITE else 0)
+
+
+def header(kind, sid, suite=LEGACY_SUITE):
     if not PROBE <= kind <= BUNDLE or type(sid) is not bytes or len(sid) != 16:
         raise ValueError("invalid packet type or session ID")
-    return HEADER.pack(b"QLP5", 5, 1, kind, sid)
+    return HEADER.pack(b"QLP5", 5, validate_suite(suite), kind, sid)
 
 
-def packet(kind, sid, body):
+def packet(kind, sid, body, suite=LEGACY_SUITE):
     if HEADER.size + len(body) > MAX_UDP:
         raise ValueError("oversized packet")
-    return header(kind, sid) + body
+    return header(kind, sid, suite) + body
 
 
-def parse(data):
+def parse(data, suite=LEGACY_SUITE):
+    expected_suite = validate_suite(suite)
     if not HEADER.size <= len(data) <= MAX_UDP:
         raise ValueError("invalid datagram length")
     magic, version, suite, kind, sid = HEADER.unpack_from(data)
-    if (magic, version, suite) != (b"QLP5", 5, 1) or not PROBE <= kind <= BUNDLE:
+    if (magic, version, suite) != (b"QLP5", 5, expected_suite) or not PROBE <= kind <= BUNDLE:
         raise ValueError("unknown wire format")
     return kind, sid, data[HEADER.size:]
 
 
-def _member_sequence(sid, child):
+def _member_sequence(sid, child, suite=LEGACY_SUITE):
     if not HEADER.size + 24 <= len(child) <= MAX_CELL:
         raise ValueError("invalid bundle member length")
-    kind, child_sid, record = parse(child)
+    kind, child_sid, record = parse(child, suite)
     if kind != RECORD or child_sid != sid:
         raise ValueError("invalid bundle member")
     return int.from_bytes(record[:8], "big")
 
 
-def bundle(sid, first, second):
-    if _member_sequence(sid, first) >= _member_sequence(sid, second):
+def bundle(sid, first, second, suite=LEGACY_SUITE):
+    if _member_sequence(sid, first, suite) >= _member_sequence(sid, second, suite):
         raise ValueError("unordered bundle members")
-    return b"".join((header(BUNDLE, sid), b"\x02", struct.pack("!H", len(first)), first,
+    return b"".join((header(BUNDLE, sid, suite), b"\x02", struct.pack("!H", len(first)), first,
                      struct.pack("!H", len(second)), second))
 
 
-def bundle_members(sid, body):
+def bundle_members(sid, body, suite=LEGACY_SUITE):
+    validate_suite(suite)
     if not body or body[0] != 2:
         raise ValueError("invalid bundle count")
     offset = 1
@@ -81,7 +102,7 @@ def bundle_members(sid, body):
         if not HEADER.size + 24 <= length <= MAX_CELL or offset + length > len(body):
             raise ValueError("invalid bundle member length")
         child = body[offset:offset + length]
-        seq = _member_sequence(sid, child)
+        seq = _member_sequence(sid, child, suite)
         if seq <= previous:
             raise ValueError("invalid bundle member")
         children.append(child)
@@ -100,7 +121,7 @@ def fragments(body):
 class Collector:
     """One fixed-size handshake flight. The first valid piece wins."""
     def __init__(self, size):
-        if size not in (INIT_SIZE, SERVER_SIZE, AUTH_SIZE):
+        if size not in (INIT_SIZE, SERVER_SIZE, AUTH_SIZE, init_size(2), server_size(2)):
             raise ValueError("unrecognized handshake size")
         self.size = size
         self.parts = {}

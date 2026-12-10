@@ -1,4 +1,46 @@
-# Quantum Leap 6.2.1 operator guide
+# Quantum Leap 6.2.2 operator guide
+
+## Cryptographic suite policy
+
+6.2.2 implements hybrid X25519 + ML-KEM-768 as **QLP5 suite 2** in both
+runtimes. Every peer is pinned to one suite for control and file traffic.
+`qltrust add` defaults to suite 2 for new peers; `--suite 1` explicitly selects
+the preserved ML-KEM-only profile. Existing host records without a suite field
+retain suite 1. The `Home.trust()` library API and low-level network CLI retain
+suite 1 as their compatibility default; pass `suite=2` or `--suite 2` explicitly.
+
+Both peers must agree. A timeout, unknown suite, invalid proof or missing
+provider never causes a fallback. Selecting QLF5 or QLF6 for a copy changes the
+file format inside the pinned cryptographic suite; it does not weaken suite 2.
+
+To migrate an existing alias, stop the old connection, explicitly remove its
+trust entry, and reimport the **same independently verified public pin** with
+`--suite 2` on both peers. Keep the actual address/port and original identity.
+
+```bash
+qldisconnect bob
+qltrust remove bob
+qltrust add bob --address 192.0.2.20 --port 49400 --public bob.qlpub --suite 2
+```
+
+Restart the peer listener with matching policy. `qlstatus --json` reports
+`configured_suite` separately from `established_suite`; a listener alone has
+no established suite. Connect, ping and copy reject an old or mismatched agent.
+Status labels such an existing connection `suite_mismatch` until it is replaced.
+
+For either independent low-level CLI:
+
+```bash
+quantum-leap demo --suite 2
+quantum-leap session demo --suite 2 --ipv6
+```
+
+The [hybrid contract](HYBRID_HANDSHAKE_DRAFT.md) defines the exact wire changes;
+[6.2.2 release notes](releases/v6.2.2.md) link the validation record. Pinned
+ML-DSA-65 authentication remains a separate security assumption. This is
+experimental software without an external audit.
+
+## Progressive delivery retained from 6.2.1
 
 6.2.1 makes the QLF7/SRP/4 profile the preferred QLCP transfer mode. It starts
 from file metadata, serves receiver-selected blocks, and retains a sparse

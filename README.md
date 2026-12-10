@@ -1,10 +1,17 @@
-# Quantum Leap 6.2.1
+# Quantum Leap 6.2.2
 
 **Verified progressive artifact delivery, post-quantum connected-host tools and
 persistent application sessions. Experimental software.**
 
 Move large artifacts securely, resume verified data, and read the parts you need
 before the download finishes.
+
+**6.2.2 adds X25519 + ML-KEM-768 hybrid key establishment in Rust and Python.**
+New `qltrust add` entries select suite 2 by default. Existing trusted hosts keep
+their original suite; use `--suite 2` explicitly on both low-level CLI endpoints.
+The selected suite covers control connections, file workers and session lanes,
+and never falls back after an error. See [setup and migration](docs/TOOLS_6_2.md#cryptographic-suite-policy)
+and [6.2.2 release notes](docs/releases/v6.2.2.md).
 
 6.2.1 makes **SRP/4 progressive transfer the preferred QLCP profile**, through
 the new QLF7 application over QL's existing authenticated QLS6 transport. Source
@@ -23,8 +30,8 @@ Install the Python package for these tools; the independent Rust transport CLI
 also exposes the new large-file profile.
 
 Start with the [two-machine tools guide](docs/TOOLS_6_2.md). The
-[QLHttp protocol draft](docs/QLHTTP_DRAFT.md) remains future work; 6.2.1 is the
-SRP/4 integration release and includes no HTTP runtime. The
+[QLHttp protocol draft](docs/QLHTTP_DRAFT.md) remains future work; the current
+release includes no HTTP runtime. The
 [ecosystem roadmap](docs/ECOSYSTEM_ROADMAP.md) distinguishes delivered commands
 from future tool concepts and explains why each would be useful.
 
@@ -35,7 +42,7 @@ Shard Rush-inspired content reuse. The Rust and Python APIs work on bytes; no
 file transfer is required.
 
 Quantum Leap authenticates both peers with pinned ML-DSA-65 identities, establishes
-fresh ML-KEM-768 secrets and encrypts traffic with AES-256-GCM. The connected-host
+fresh ML-KEM-768 secrets (combined with ephemeral X25519 in suite 2) and encrypts traffic with AES-256-GCM. The connected-host
 tools use explicitly configured UDP over IPv4 or IPv6. The low-level Linux CLI
 also supports native IP using experimental protocol 253/254 on paths that permit
 it. No carrier, wire-version or cryptographic downgrade is automatic; QLCP's
@@ -57,9 +64,9 @@ authenticated file-profile selection is described below.
 The software release number and the individual protocol names identify different
 layers. Their numbers do not advance together:
 
-| Name | Meaning and status in 6.2.1 |
+| Name | Meaning and status in 6.2.2 |
 |---|---|
-| **6.2.1** | Software release; adds the preferred SRP/4 file profile |
+| **6.2.2** | Software release; activates hybrid suite 2 and retains SRP/4 delivery |
 | **QLP5** | Existing mutually authenticated handshake and record envelope; still used by current sessions |
 | **QLS6** | Persistent session service, including Direct messages and bidirectional Streams |
 | **QSH6** | In-memory Shard content representation, including bounded reuse and optional RLE1 |
@@ -78,10 +85,12 @@ message, object, file and checkpoint formats remain compatible.
 
 The [protocol index](docs/PROTOCOL.md) links the contract for each layer.
 
-The [hybrid handshake design](docs/HYBRID_HANDSHAKE_DRAFT.md) is a proposal for a
-separate cryptographic suite. **X25519 + ML-KEM hybrid key exchange is not
-implemented or advertised by 6.2.1.** Current connections use ML-KEM-768 with
-ML-DSA-65 authentication. See the [dependency review](docs/CRYPTO_DEPENDENCY_REVIEW.md)
+The [hybrid handshake contract](docs/HYBRID_HANDSHAKE_DRAFT.md) specifies suite 2,
+implemented in 6.2.2. Suite 1 remains available for explicit compatibility and
+retains its exact published vectors. Both suites use pinned ML-DSA-65
+authentication. The hybrid hedge concerns session-key establishment; it still
+depends on correct authentication, the combiner and the implementation.
+See the [dependency review](docs/CRYPTO_DEPENDENCY_REVIEW.md)
 and [provider/erasure limits](SECURITY.md#ephemeral-secrets-and-providers).
 This remains experimental software without an independent external audit.
 
@@ -89,6 +98,7 @@ Start with the [V6 application guide](docs/COMMUNICATION_V6.md),
 [session contract](docs/SESSION_V6.md), [Shard format](docs/SHARD_V6.md),
 [Shard Rush integration](docs/SHARD_RUSH_INTEGRATION.md),
 [security model](SECURITY.md) and [6.2.1 validation](docs/audits/V6_2_1_VALIDATION.md).
+[6.2.2 validation](docs/audits/V6_2_2_VALIDATION.md) records the hybrid checks.
 [6.2.1 release notes](docs/releases/v6.2.1.md) describe the SRP/4 integration;
 [6.2.0 release notes](docs/releases/v6.2.0.md) describe the earlier SRP/3 adaptation;
 [6.1.0 release notes](docs/releases/v6.1.0.md) describe the tools foundation;
@@ -376,9 +386,9 @@ TCP fallback when native traffic is blocked.
 
 ## Security and remaining scope
 
-The current suite uses ML-DSA-65 identity pins, ephemeral ML-KEM-768 key
-establishment, and AES-256-GCM records with HKDF/HMAC-SHA384. The
-[proposed hybrid suite](docs/HYBRID_HANDSHAKE_DRAFT.md) is not active. Limits depend
+Both suites use ML-DSA-65 identity pins and AES-256-GCM records with
+HKDF/HMAC-SHA384. [Suite 2](docs/HYBRID_HANDSHAKE_DRAFT.md) combines ephemeral
+X25519 and ML-KEM-768; suite 1 retains ML-KEM-768. Limits depend
 on the selected record profile:
 
 | Record profile | Fresh records per epoch | Replay horizon | Fresh-record lifetime | Failed-tag lifetime |

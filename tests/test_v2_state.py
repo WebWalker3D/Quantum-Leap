@@ -266,7 +266,8 @@ class AdmissionTests(unittest.TestCase):
     def test_provider_finishing_after_partial_init_expiry_cannot_extend_context(self):
         addr = ('127.0.0.1', 1)
         sid, offer, parts = self.offer(addr, 1)
-        def finish_late(*args):
+        def finish_late(*args, suite=1):
+            self.assertEqual(suite, 1)
             self.clock.return_value = 35.
             return Mock(response=bytes(w.SERVER_SIZE))
         with patch.object(crypto, '_PendingAuth', side_effect=finish_late):
@@ -512,7 +513,8 @@ class ApplicationTests(unittest.TestCase):
         bundle = w.bundle(sid, images[4097], images[6143])
         siblings, replies = deque(), []
         former_bitmap = None
-        def packet(_sock, _end):
+        def packet(_sock, _end, *, suite=1):
+            self.assertEqual(suite, 1)
             if not replies or replies[-1] == before:
                 raw = bundle
             else:
@@ -972,7 +974,8 @@ class LeaseAndAcceptanceTests(unittest.TestCase):
     def test_overlapping_transfer_rejected_and_original_mode_restored(self):
         import threading
         active, release = threading.Event(), threading.Event()
-        def stall(*args):
+        def stall(*args, suite=1):
+            self.assertEqual(suite, 1)
             active.set()
             self.assertTrue(release.wait(3.))
             raise OSError('carrier failed')
