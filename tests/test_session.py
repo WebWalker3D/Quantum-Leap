@@ -871,6 +871,42 @@ class SessionSocketTests(unittest.TestCase):
         cls.client_key = MLDSA65PrivateKey.generate()
         cls.server_key = MLDSA65PrivateKey.generate()
 
+    def test_hybrid_session_recovers_two_lost_init_fragments_before_deadline(self):
+        class DropInitFragment:
+            def __init__(self, sock):
+                self.sock = sock
+                self.fragment = None
+                self.attempts = 0
+
+            def __getattr__(self, name):
+                return getattr(self.sock, name)
+
+            def sendto(self, raw, addr):
+                kind, _, _ = w.parse(raw, 2)
+                if kind == w.INIT:
+                    if self.fragment is None:
+                        self.fragment = raw
+                    if raw == self.fragment:
+                        self.attempts += 1
+                        if self.attempts <= 2:
+                            return len(raw)
+                return self.sock.sendto(raw, addr)
+
+        with t.udp() as listener, t.udp() as client_socket:
+            listener.bind(("127.0.0.1", 0))
+            sender = DropInitFragment(client_socket)
+
+            def accept():
+                with s.accept(listener, self.server_key, self.client_key.public_key(), 4, suite=2):
+                    return
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                accepted = pool.submit(accept)
+                with s.connect(sender, listener.getsockname(), self.client_key,
+                               self.server_key.public_key(), 3, suite=2):
+                    self.assertEqual(sender.attempts, 3)
+                accepted.result()
+
     def live(self, client_work, server_work, *, ipv6=False, drop_ready=False, faults=False, drop_close_ack=False, drop_sequence=0):
         family, host = (socket.AF_INET6, '::1') if ipv6 else (socket.AF_INET, '127.0.0.1')
         try:

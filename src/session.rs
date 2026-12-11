@@ -305,8 +305,17 @@ fn connect_on<'a>(
 ) -> io::Result<Connection<'a>> {
     let service = crypto::service_id(crypto::SESSION_SERVICE)?;
     let mut budget = ProofBudget::default();
-    let (sid, mut records) =
-        transport::handshake(socket, carrier, addr, me, peer, &service, &mut budget, end)?;
+    let (sid, mut records) = transport::handshake(
+        socket,
+        carrier,
+        addr,
+        me,
+        peer,
+        &service,
+        &mut budget,
+        end,
+        transport::SESSION_WAITS,
+    )?;
     let open = records.seal(&base_frame(0x30))?;
     let ready = base_frame(0x31);
     let mut attempts = 0u8;

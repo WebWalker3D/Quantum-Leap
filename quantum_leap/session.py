@@ -1216,7 +1216,7 @@ def connect(sock, addr, identity, peer, timeout=30, *, suite=1):
         for attempt in range(3):
             try:
                 sid, records = t._handshake(sock, addr, identity, peer, carrier,
-                                          crypto.service_id(SERVICE), budget, end, suite=suite)
+                                          crypto.service_id(SERVICE), budget, end, suite=suite, waits=t.SESSION_WAITS)
                 break
             except t._FlightTimeout:
                 if attempt == 2 or budget.used >= 16 or time.monotonic() >= end:
@@ -1230,7 +1230,7 @@ def connect(sock, addr, identity, peer, timeout=30, *, suite=1):
                     raise crypto.ProtocolError("invalid authenticated session READY")
             records.open(raw, validate=validate)
             return True
-        t.exchange(sock, addr, sid, [opened], ready, end, suite=suite)
+        t.exchange(sock, addr, sid, [opened], ready, end, suite=suite, waits=t.SESSION_WAITS)
         return Connection(sock, addr, sid, records.export_session(), stack)
     except BaseException:
         stack.close()
