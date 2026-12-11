@@ -59,6 +59,7 @@ MAX_ATTEMPTS = 6
 SMSS = 1200
 MAX_CWND = 1 << 20
 FEEDBACK_INTERVAL = .001
+RTO_CLOCK_GRANULARITY = .010
 _WEIGHTS = (0,) * 8 + (1,) * 4 + (2,)
 DIRECT, STREAM_OPEN, STREAM_DATA, STREAM_FIN, STREAM_RESET, CREDIT, CLOSE = range(1, 8)
 ACK = 0x80
@@ -551,7 +552,7 @@ class Connection(crypto._Owned):
         else:
             self._rttvar = .75 * self._rttvar + .25 * abs(self._srtt - rtt)
             self._srtt = .875 * self._srtt + .125 * rtt
-        self._rto = max(.2, min(4., self._srtt + max(.001, 4 * self._rttvar)))
+        self._rto = max(.2, min(4., self._srtt + max(RTO_CLOCK_GRANULARITY, 4 * self._rttvar)))
 
     def _timer(self):
         while self._deadlines:
