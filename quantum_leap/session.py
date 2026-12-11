@@ -26,6 +26,7 @@ its cached ACK. Releasing the carrier ends that recovery opportunity.
 """
 from collections import OrderedDict, deque
 from contextlib import ExitStack
+from heapq import heapify, heappop, heappush
 from dataclasses import dataclass, field
 from enum import IntEnum
 import hashlib
@@ -228,6 +229,7 @@ class Connection(crypto._Owned):
         self._received_bytes = self._consumed = 0
         self._tx_next, self._rx_base = 0, 0
         self._pending, self._repairs = OrderedDict(), OrderedDict()
+        self._deadlines = []
         self._rescue = None
         self._serial, self._evidence = 0, []
         self._recover_through, self._after_timeout = None, False
@@ -270,6 +272,7 @@ class Connection(crypto._Owned):
     def _abort(self, error):
         self._failure = error
         self._pending.clear()
+        self._deadlines.clear()
         self._repairs.clear()
         self._rescue = self._recover_through = None
         self._opens.clear()
@@ -549,7 +552,22 @@ class Connection(crypto._Owned):
         self._rto = max(.2, min(4., self._srtt + max(.001, 4 * self._rttvar)))
 
     def _timer(self):
-        return min((entry.deadline for entry in self._pending.values()), default=math.inf)
+        while self._deadlines:
+            deadline, sequence = self._deadlines[0]
+            entry = self._pending.get(sequence)
+            if entry is not None and entry.deadline == deadline:
+                return deadline
+            heappop(self._deadlines)
+        return math.inf
+
+    def _schedule_deadline(self, sequence, deadline):
+        heappush(self._deadlines, (deadline, sequence))
+        # ACKs and fast repairs can leave stale entries behind a live minimum.
+        # Compact periodically to keep the index bounded by the pending window.
+        if len(self._deadlines) > 2 * len(self._pending) + 64:
+            self._deadlines = [(entry.deadline, number) for number, entry in self._pending.items()
+                               if entry.deadline != math.inf]
+            heapify(self._deadlines)
 
     def _enter_recovery(self):
         if self._recover_through is None:
@@ -600,6 +618,7 @@ class Connection(crypto._Owned):
         self._after_timeout = True
         self._timeout_events += 1
         self._flight = 0
+        self._deadlines.clear()
         self._repairs = OrderedDict.fromkeys(self._pending)
         self._rescue = next(iter(self._pending), None)
         for entry in self._pending.values():
@@ -663,6 +682,7 @@ class Connection(crypto._Owned):
         entry.transmission, entry.fast_repair = self._serial, False
         entry.attempts += 1
         entry.last_sent, entry.deadline, entry.charge = now, now + self._rto, cost
+        self._schedule_deadline(sequence, entry.deadline)
         self._flight += cost
         self._tokens -= cost
         try:
@@ -717,6 +737,7 @@ class Connection(crypto._Owned):
         self._fast_loss(now)
         if self._close_acked:
             self._pending.clear()
+            self._deadlines.clear()
             self._repairs.clear()
             self._rescue = None
             self._recover_through = None
@@ -857,6 +878,7 @@ class Connection(crypto._Owned):
                 # must leave before that event even inside the response interval.
                 self._feedback_at = 0.
                 self._pending.clear()
+                self._deadlines.clear()
                 self._repairs.clear()
                 self._rescue = self._recover_through = None
                 self._flight = 0
