@@ -668,6 +668,26 @@ class SessionState(unittest.TestCase):
         plain, action = a._next_frame()
         self.assertEqual((plain[0], action), (s.CREDIT, ('credit', 0)))
 
+    def test_expired_write_tick_reschedules_the_exact_sealed_record(self):
+        a, _ = pair()
+        a.queue_direct(b'payload')
+        deadline = time.monotonic() + 1
+        with patch.object(t, '_write', side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                a._send_one(deadline)
+        staged = a._pending[0]
+        self.assertEqual(staged.attempts, 0)
+        self.assertEqual(a._flight, 0)
+        self.assertEqual(a._timer(), float('inf'))
+        self.assertEqual(list(a._repairs), [0])
+        with patch.object(t, '_write') as write:
+            self.assertTrue(a._send_one(deadline)[1])
+        write.assert_called_once_with(a.sock, a.addr, staged.raw, deadline)
+        self.assertEqual(staged.attempts, 1)
+        self.assertEqual(a._tx_next, 1)
+        self.assertEqual(a.stats['retransmissions'], 0)
+        self.assertFalse(a._repairs)
+
     def test_expired_write_tick_keeps_authenticated_feedback_pending(self):
         a, b = pair()
         frame(a, b, direct(1, b'body'))

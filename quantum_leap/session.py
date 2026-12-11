@@ -685,10 +685,21 @@ class Connection(crypto._Owned):
             entry = _Sent(raw, kind, stream)
             self._pending[sequence] = entry
             self._remember_echo(raw)
-        else:
+        try:
+            t._write(self.sock, self.addr, raw, end)
+        except TimeoutError:
+            # Poll ticks are soft. Keep the exact sealed record scheduled for
+            # the next tick, without charging flight or a physical attempt.
+            self._repairs[sequence] = None
+            self._repairs.move_to_end(sequence, last=False)
+            raise
+        except OSError as exc:
+            if exc.errno not in t.ASYNC_ROUTE_ERRORS:
+                raise
+        if entry.attempts:
             self._retransmissions += 1
             self._fast_retransmissions += int(entry.fast_repair)
-            self._repairs.pop(sequence, None)
+        self._repairs.pop(sequence, None)
         self._serial += 1
         entry.transmission, entry.fast_repair = self._serial, False
         entry.attempts += 1
@@ -696,11 +707,6 @@ class Connection(crypto._Owned):
         self._schedule_deadline(sequence, now + self._rto)
         self._flight += cost
         self._tokens -= cost
-        try:
-            t._write(self.sock, self.addr, raw, end)
-        except OSError as exc:
-            if exc.errno not in t.ASYNC_ROUTE_ERRORS:
-                raise
         return min(self._recovery_timer(), now), True
 
     def _acknowledge(self, plain):
