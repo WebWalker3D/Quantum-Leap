@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "default": "drop",
+  "rules": [
+    {"name": "loopback-in", "action": "accept", "protocol": "any", "hook": "input", "in_interface": "lo"},
+    {"name": "loopback-out", "action": "accept", "protocol": "any", "hook": "output", "out_interface": "lo"},
+    {"name": "outbound-web", "action": "accept", "protocol": "tcp", "hook": "output", "destination_ports": [80, 443]},
+    {"name": "outbound-dns", "action": "accept", "protocol": "udp", "hook": "output", "destination_ports": [53]},
+    {"name": "outbound-dns-tcp", "action": "accept", "protocol": "tcp", "hook": "output", "destination_ports": [53]},
+    {"name": "outbound-time", "action": "accept", "protocol": "udp", "hook": "output", "destination_ports": [123]},
+    {"name": "icmp-control", "action": "accept", "protocol": "icmp", "icmp_types": [0, 3, 8, 11, 12]},
+    {"name": "icmpv6-control", "action": "accept", "protocol": "icmpv6", "icmp_types": [1, 2, 3, 4, 128, 129, 133, 134, 135, 136]}
+  ],
+  "limits": {"max_flows": 16384, "max_sessions": 64},
+  "ql": {"default": "drop", "peers": []}
+}

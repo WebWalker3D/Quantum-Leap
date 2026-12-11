@@ -6,6 +6,19 @@ persistent application sessions. Experimental software.**
 Move large artifacts securely, resume verified data, and read the parts you need
 before the download finishes.
 
+## Firewall development
+
+This feature branch adds **Quantum Leap Firewall (QLFW)**: Quantum Leap's own
+packet-policy, connection-tracking and accept/drop engine for ordinary IPv4/IPv6
+TCP/UDP, plus verified-peer admission and application-frame enforcement inside
+the Python QLS6 implementation. Linux NFQUEUE delivers packets to QL; QL makes
+the firewall decisions. `qlfw demo` verifies the engine and a real encrypted
+QL session without changing host networking. Start with the
+[firewall guide](docs/FIREWALL.md) and [example policies](examples/firewall).
+This experimental development is not included in the published 6.2.3 artifacts.
+
+## Current release
+
 **6.2.3 adds executable formal analysis and a separate internal construction
 review of the hybrid handshake.** The ProVerif matrix checks 13 scenarios and
 104 expected outcomes, including compromise cases and deliberately broken

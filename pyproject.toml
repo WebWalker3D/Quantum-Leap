@@ -30,6 +30,8 @@ requires-python = ">=3.11"
 dependencies = ["cryptography>=51.0.1,<52.0.0"]
 
 [project.scripts]
+qlfw = "quantum_leap.firewall_cli:main"
+QLFirewall = "quantum_leap.firewall_cli:main"
 quantum-leap = "quantum_leap.cli:main"
 ql = "quantum_leap.ql_cli:main"
 qlcp = "quantum_leap.ql_cli:cp_main"

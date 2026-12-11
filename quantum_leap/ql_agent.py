@@ -236,12 +236,13 @@ class _IPC:
 
 class _Acceptor:
     """Retain admission state while the owner also services local control requests."""
-    def __init__(self, sock, identity, peer, peer_ip, *, suite=1):
+    def __init__(self, sock, identity, peer, peer_ip, *, suite=1, firewall=None):
         self.sock, self.peer_ip = sock, peer_ip
         self.suite = suite
         self.stack, carrier = session._lease(sock, identity, peer, listening=True)
         self.table = session._SessionAdmission(identity, peer, os.urandom(32), carrier,
-                                               time.monotonic(), crypto.service_id(session.SERVICE), suite=suite)
+                                               time.monotonic(), crypto.service_id(session.SERVICE),
+                                               suite=suite, firewall=firewall)
 
     def step(self):
         now = time.monotonic()
@@ -262,9 +263,18 @@ class _Acceptor:
             return None
         addr, sid, lanes, opening = selected
         stack, self.stack = self.stack, None
-        return session.Connection(self.sock, addr, sid, lanes, stack, server=True, opening=opening)
+        guard = self.table.take_guard()
+        try:
+            return session.Connection(self.sock, addr, sid, lanes, stack, server=True,
+                                      opening=opening, guard=guard)
+        except BaseException:
+            if guard is not None:
+                guard.close()
+            stack.close()
+            raise
 
     def close(self):
+        self.table.close()
         if self.stack is not None:
             self.stack.close()
             self.stack = None
@@ -272,7 +282,8 @@ class _Acceptor:
 
 class _Agent:
     def __init__(self, home, alias, role, ipc, sock, *, root=None, allow_write=False,
-                 maximum=1 << 40, timeout=600, transfer_timeout=None, data_port=0):
+                 maximum=1 << 40, timeout=600, transfer_timeout=None, data_port=0,
+                 firewall=None):
         self.home, self.alias, self.role, self.ipc, self.sock = home, alias, role, ipc, sock
         self.host = home.peer(alias)
         self.seed = home.identity_seed()
@@ -280,6 +291,7 @@ class _Agent:
         self.peer = MLDSA65PublicKey.from_public_bytes(self.host.pin)
         self.root, self.allow_write, self.maximum = root, allow_write, maximum
         self.timeout, self.transfer_timeout, self.data_port = timeout, transfer_timeout, data_port
+        self.firewall = firewall
         self.connection = self.acceptor = None
         self.state = "listening" if role == "server" else "connecting"
         self.started = time.time()
@@ -683,7 +695,8 @@ class _Agent:
         if self.role == "client" or self.revoked:
             self.stopping = True
         else:
-            self.acceptor = _Acceptor(self.sock, self.identity, self.peer, self.host.address, suite=self.host.suite)
+            self.acceptor = _Acceptor(self.sock, self.identity, self.peer, self.host.address,
+                                      suite=self.host.suite, firewall=self.firewall)
 
     def run(self):
         while not self.stopping:
@@ -793,7 +806,7 @@ def connect(home, alias, timeout=30):
 
 
 def serve(home, alias, bind, port, root, allow_write=False, maximum=1 << 40,
-          timeout=600, transfer_timeout=None, data_port=0):
+          timeout=600, transfer_timeout=None, data_port=0, firewall_policy=None):
     from .ql_config import Home
     home = home if isinstance(home, Home) else Home(home)
     timeout = duration(timeout)
@@ -808,6 +821,10 @@ def serve(home, alias, bind, port, root, allow_write=False, maximum=1 << 40,
         raise ToolError("invalid", "invalid listener port")
     if type(maximum) is not int or not 0 <= maximum <= (1 << 63) - 1 or type(allow_write) is not bool:
         raise ToolError("invalid", "invalid copy export policy")
+    firewall = None
+    if firewall_policy is not None:
+        from .firewall import Firewall, Policy
+        firewall = Firewall(Policy.load(firewall_policy))
     from .ql_copy import ExportRoot
     with ExportRoot(root, protected_home=home.path):
         pass
@@ -823,8 +840,10 @@ def serve(home, alias, bind, port, root, allow_write=False, maximum=1 << 40,
     try:
         sock.bind((bind, port))
         owner = _Agent(home, alias, "server", ipc, sock, root=root, allow_write=allow_write,
-                       maximum=maximum, timeout=timeout, transfer_timeout=transfer_timeout, data_port=data_port)
-        owner.acceptor = _Acceptor(sock, owner.identity, owner.peer, host.address, suite=host.suite)
+                       maximum=maximum, timeout=timeout, transfer_timeout=transfer_timeout,
+                       data_port=data_port, firewall=firewall)
+        owner.acceptor = _Acceptor(sock, owner.identity, owner.peer, host.address,
+                                   suite=host.suite, firewall=firewall)
         print(json.dumps({"ready": True, "alias": alias, "role": "server", "state": "listening",
                           "address": sock.getsockname()[0], "port": sock.getsockname()[1],
                           "configured_suite": host.suite, "established_suite": None}), flush=True)

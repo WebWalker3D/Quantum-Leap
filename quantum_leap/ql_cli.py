@@ -79,6 +79,7 @@ def parser(prog="ql"):
     root = _ArgumentParser(prog=prog, description="Quantum Leap known-host tools: persistent connections and resumable copying")
     _common(root, root=True)
     commands = root.add_subparsers(dest="command", required=True)
+    commands.add_parser("firewall", help="run Quantum Leap's packet and session firewall")
 
     def add(name, help):
         options = {"prog": prog} if prog.lower() == "ql" + name else {}
@@ -126,6 +127,7 @@ def parser(prog="ql"):
     serve.add_argument("--max-file-size", type=_size, default=1 << 40, help="per-file quota in bytes (default1TiB)")
     serve.add_argument("--timeout", type=_seconds, default=600.0, help="file phase timeout in seconds")
     serve.add_argument("--transfer-timeout", type=_seconds, help="server-side cap for one complete file transfer")
+    serve.add_argument("--firewall-policy", help="QL firewall policy for authenticated control-session admission and frames")
     cp = add("cp", "copy local-file host:path or host:path local-file using QL")
     cp.add_argument("source")
     cp.add_argument("destination")
@@ -391,7 +393,7 @@ def _execute(args, home):
         home.validate()
         serve(home, args.peer, bind=bind, port=args.port, root=args.root, allow_write=args.allow_write,
               maximum=args.max_file_size, timeout=args.timeout, transfer_timeout=args.transfer_timeout,
-              data_port=args.data_port)
+              data_port=args.data_port, firewall_policy=args.firewall_policy)
         return None
     if args.command == "cp":
         return _copy(args, home)
@@ -456,6 +458,10 @@ def _human(result, command):
 
 
 def main(argv=None, *, prog="ql"):
+    actual = sys.argv[1:] if argv is None else list(argv)
+    if actual and actual[0] == "firewall":
+        from .firewall_cli import main as firewall_main
+        return firewall_main(actual[1:])
     args = parser(prog).parse_args(argv)
     try:
         create = args.command == "keygen"
