@@ -648,6 +648,19 @@ class SessionState(unittest.TestCase):
         plain, action = a._next_frame()
         self.assertEqual((plain[0], action), (s.CREDIT, ('credit', 0)))
 
+    def test_flush_poll_returns_after_authenticated_ack_without_application_event(self):
+        a, b = pair()
+        a.queue_direct(b'receipt')
+        end = time.monotonic() + 5
+        self.assertTrue(a._send_one(end)[1])
+        raw = b._feedback.seal(acknowledgment(1))
+        kind, sid, body = w.parse(raw)
+        with patch.object(t, 'read_packet', return_value=(a.addr, kind, sid, body, raw)) as read:
+            self.assertIsNone(a.poll_until_flushed(end))
+        read.assert_called_once()
+        self.assertFalse(a.pending)
+        self.assertEqual(a._feedback_next, 0)
+
     def test_poll_tick_preserves_crypto_and_close_ack_precedes_event(self):
         with t.udp() as sock:
             sock.bind(('127.0.0.1', 0))
