@@ -694,9 +694,7 @@ class Connection(crypto._Owned):
         return min(self._recovery_timer(), now), True
 
     def _acknowledge(self, plain):
-        self._apply_ack(*_decode_ack(plain, self._tx_next))
-
-    def _apply_ack(self, base, mask):
+        base, mask = _decode_ack(plain, self._tx_next)
         now = time.monotonic()
         newly = [sequence for sequence in self._pending
                  if sequence < base or (sequence >= base and (mask >> (sequence - base)) & 1)]
@@ -948,17 +946,11 @@ class Connection(crypto._Owned):
         if hashlib.sha256(raw).digest() in self._echoes:
             return
         if sid == self._feedback_sid:
-            decoded = None
-
-            def validate_ack(clear, _):
-                nonlocal decoded
-                decoded = _decode_ack(clear, self._tx_next)
-
             try:
-                self._feedback.open(raw, validate=validate_ack)
+                plain = self._feedback.open(raw, validate=lambda clear, _: _decode_ack(clear, self._tx_next))
             except (ValueError, InvalidTag):
                 return
-            self._apply_ack(*decoded)
+            self._acknowledge(plain)
             return
         previous = self._received_images.get(sequence)
         if previous is not None:
