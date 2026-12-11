@@ -441,6 +441,21 @@ class SessionState(unittest.TestCase):
         feed(b, altered)
         self.assertEqual(b._feedback_next, count)
 
+    def test_deadline_index_discards_replaced_and_acknowledged_entries(self):
+        a, _ = pair()
+        a._pending[1] = s._Sent(b'first', s.DIRECT)
+        a._pending[2] = s._Sent(b'second', s.DIRECT)
+        a._schedule_deadline(1, 1.)
+        a._schedule_deadline(2, 2.)
+        a._schedule_deadline(1, 3.)
+        self.assertEqual(a._timer(), 2.)
+        a._pending.pop(2)
+        self.assertEqual(a._timer(), 3.)
+        for deadline in range(4, 300):
+            a._schedule_deadline(1, float(deadline))
+        self.assertLessEqual(len(a._deadlines), 2 * len(a._pending) + 64)
+        self.assertEqual(a._timer(), 299.)
+
     def test_retries_are_identical_and_single_rescue_respects_congestion(self):
         a, _ = pair()
         a.queue_direct(b'first')
@@ -449,7 +464,8 @@ class SessionState(unittest.TestCase):
         end = time.monotonic()+30
         a._send_one(end); a._send_one(end)
         original = a._pending[0].raw
-        for entry in a._pending.values(): entry.deadline = 0
+        for number in a._pending:
+            a._schedule_deadline(number, 0)
         a._tokens = 2*s.SMSS
         a._send_one(end)
         self.assertEqual(a._pending[0].raw, original)

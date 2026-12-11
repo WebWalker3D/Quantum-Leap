@@ -561,6 +561,7 @@ class Connection(crypto._Owned):
         return math.inf
 
     def _schedule_deadline(self, sequence, deadline):
+        self._pending[sequence].deadline = deadline
         heappush(self._deadlines, (deadline, sequence))
         # ACKs and fast repairs can leave stale entries behind a live minimum.
         # Compact periodically to keep the index bounded by the pending window.
@@ -681,8 +682,8 @@ class Connection(crypto._Owned):
         self._serial += 1
         entry.transmission, entry.fast_repair = self._serial, False
         entry.attempts += 1
-        entry.last_sent, entry.deadline, entry.charge = now, now + self._rto, cost
-        self._schedule_deadline(sequence, entry.deadline)
+        entry.last_sent, entry.charge = now, cost
+        self._schedule_deadline(sequence, now + self._rto)
         self._flight += cost
         self._tokens -= cost
         try:
