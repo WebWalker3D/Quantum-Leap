@@ -970,6 +970,14 @@ impl<'a> Connection<'a> {
             {
                 return Ok(());
             }
+            self.socket.send(self.addr, &sent.wire, end)?;
+            if sent.attempts == 0 {
+                self.stats.sent_records += 1;
+                self.stats.sent_bytes = self.tx_app;
+            } else {
+                self.stats.retransmissions += 1;
+                self.stats.fast_retransmissions += u64::from(sent.fast_repair);
+            }
             sent.attempts += 1;
             self.serial += 1;
             sent.serial = self.serial;
@@ -978,12 +986,9 @@ impl<'a> Connection<'a> {
             sent.charge = sent.wire.len();
             self.flight += sent.charge;
             self.tokens -= sent.wire.len() as f64;
-            self.stats.retransmissions += 1;
-            self.stats.fast_retransmissions += u64::from(sent.fast_repair);
             sent.fast_repair = false;
             let wire = sent.wire.clone();
             self.remember_sent(&wire);
-            self.socket.send(self.addr, &wire, end)?;
             return Ok(());
         }
         if self.rescue.is_some() {
@@ -1011,29 +1016,35 @@ impl<'a> Connection<'a> {
             let wire = self.data.as_mut().unwrap().seal(&plain)?;
             self.remember_sent(&wire);
             let size = wire.len();
-            self.tokens -= size as f64;
-            self.flight += size;
             let now = Instant::now();
-            self.serial += 1;
             self.pending.insert(
                 next,
                 Sent {
                     wire,
                     last: now,
                     due: now + self.rto,
-                    attempts: 1,
+                    attempts: 0,
                     open,
                     close,
-                    charge: size,
-                    serial: self.serial,
+                    charge: 0,
+                    serial: 0,
                     fast_episode: None,
                     fast_repair: false,
                 },
             );
-            self.stats.sent_records += 1;
-            self.stats.sent_bytes = self.tx_app;
+            // Retain the sealed image on a soft tick expiration. The repair
+            // path sends it on the next tick without consuming a nonce again.
             self.socket
                 .send(self.addr, &self.pending[&next].wire, end)?;
+            let sent = self.pending.get_mut(&next).unwrap();
+            self.serial += 1;
+            sent.serial = self.serial;
+            sent.attempts = 1;
+            sent.charge = size;
+            self.tokens -= size as f64;
+            self.flight += size;
+            self.stats.sent_records += 1;
+            self.stats.sent_bytes = self.tx_app;
             // Ending only at the per-flush cap means more may be sendable now;
             // the pump must not sleep out a pacing wake with tokens in hand.
             self.flush_more = sent_now + 1 == FLUSH_RECORDS;
@@ -1556,12 +1567,18 @@ impl<'a> Connection<'a> {
 mod tests {
     use super::*;
     use ml_dsa::Keypair;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     #[derive(Default)]
-    struct Capture(RefCell<Vec<Vec<u8>>>);
+    struct Capture(RefCell<Vec<Vec<u8>>>, Cell<bool>);
     impl DatagramIo for Capture {
         fn send(&self, _: SocketAddr, raw: &[u8], _: Instant) -> io::Result<()> {
+            if self.1.replace(false) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "injected write timeout",
+                ));
+            }
             self.0.borrow_mut().push(raw.to_vec());
             Ok(())
         }
@@ -2127,6 +2144,24 @@ mod tests {
         assert_eq!(right.take(), vec![ack]);
         assert!(b.pop_event().is_none());
         assert_eq!(b.feedback.as_ref().unwrap().next_number(), 1);
+    }
+
+    #[test]
+    fn expired_write_retries_sealed_record_without_charging_an_attempt() {
+        let left = Capture::default();
+        let right = Capture::default();
+        let (mut a, _, _, end) = owners(&left, &right);
+        a.queue_direct(b"payload", Priority::Interactive).unwrap();
+        left.1.set(true);
+        assert_eq!(a.flush(end).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(a.pending[&0].attempts, 0);
+        assert_eq!(a.flight, 0);
+        assert!(a.timer().is_none());
+        let sealed = a.pending[&0].wire.clone();
+        a.flush(end).unwrap();
+        assert_eq!(left.take(), vec![sealed]);
+        assert_eq!(a.pending[&0].attempts, 1);
+        assert_eq!(a.stats.retransmissions, 0);
     }
 
     #[test]
