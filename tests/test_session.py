@@ -929,6 +929,17 @@ class SessionSocketTests(unittest.TestCase):
             self.assertTrue(all(raw == server_sock.close_acks[0] for raw in server_sock.close_acks))
         return results
 
+    def test_udp_session_lease_grows_buffers_and_restores_settings(self):
+        with t.udp() as sock:
+            sock.bind(('127.0.0.1', 0))
+            options = (socket.SO_RCVBUF, socket.SO_SNDBUF)
+            before = [sock.getsockopt(socket.SOL_SOCKET, opt) for opt in options]
+            lease, _ = s._lease(sock, self.client_key, self.server_key.public_key(), listening=True)
+            with lease:
+                during = [sock.getsockopt(socket.SOL_SOCKET, opt) for opt in options]
+            self.assertTrue(all(new >= old for old, new in zip(before, during)))
+            self.assertEqual([sock.getsockopt(socket.SOL_SOCKET, opt) for opt in options], before)
+
     def test_real_duplex_streams_credit_cancel_and_direct(self):
         for ipv6 in (False, True):
             with self.subTest(ipv6=ipv6):

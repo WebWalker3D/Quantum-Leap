@@ -33,7 +33,9 @@ import hashlib
 import hmac
 import math
 import os
+import socket
 import struct
+import sys
 import time
 
 from cryptography.exceptions import InvalidTag
@@ -1149,11 +1151,35 @@ class _SessionAdmission(t._Admission):
         return addr, sid, lanes, (raw, ready)
 
 
+def _restore_buffer(sock, option, original):
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, option, original)
+    except OSError:
+        pass
+
+
+def _grow_buffers(sock, stack):
+    """Request larger per-socket UDP buffers and restore the caller's settings."""
+    request = 4 << 20
+    scale = 2 if sys.platform.startswith("linux") else 1
+    for option in (socket.SO_RCVBUF, socket.SO_SNDBUF):
+        try:
+            before = sock.getsockopt(socket.SOL_SOCKET, option)
+            if type(before) is not int or before >= scale * request:
+                continue
+            sock.setsockopt(socket.SOL_SOCKET, option, request)
+        except OSError:
+            continue
+        stack.callback(_restore_buffer, sock, option, before // scale)
+
+
 def _lease(sock, identity, peer, *, listening):
     stack = ExitStack()
     try:
         carrier = stack.enter_context(t._lease(sock, lambda: crypto.distinct_pins(identity, peer)))
         carriers.endpoint(sock.getsockname(), t._socket_family(sock), raw=carrier not in (1, 4), bind=not listening)
+        if carrier in (1, 4):
+            _grow_buffers(sock, stack)
         return stack, carrier
     except BaseException:
         stack.close()
