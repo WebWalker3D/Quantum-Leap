@@ -243,7 +243,7 @@ class Connection(crypto._Owned):
         self._rx_seen = set()
         self._received_images, self._echoes = OrderedDict(), OrderedDict()
         self._ack_plain = self._ack_image = None
-        self._ack_due = False
+        self._ack_due = self._ack_stale = False
         self._feedback_next = 0
         self._feedback_at = 0.
         self._schedule_slot = 0
@@ -934,23 +934,31 @@ class Connection(crypto._Owned):
         return bytes([ACK]) + struct.pack("!QH", self._rx_base, len(bitmap)) + bitmap
 
     def _schedule_ack(self, *, fresh):
+        if fresh:
+            self._ack_stale = True
+        elif not self._ack_stale and self._snapshot() != self._ack_plain:
+            raise crypto.ProtocolError("duplicate changed the ACK state")
+        self._ack_due = True
+
+    def _seal_ack(self):
+        if not self._ack_stale:
+            return
         plain = self._snapshot()
         if plain != self._ack_plain:
-            if not fresh:
-                raise crypto.ProtocolError("duplicate changed the ACK state")
             if self._feedback_next >= RECORD_LIMIT - CLOSE_RESERVE:
                 raise crypto.SecurityLimitError("session feedback record budget exhausted")
-            self._ack_image = self._feedback.seal(plain)
-            if t._sequence(self._ack_image) != self._feedback_next:
+            image = self._feedback.seal(plain)
+            if t._sequence(image) != self._feedback_next:
                 raise crypto.ProtocolError("feedback lane counter diverged")
             self._feedback_next += 1
-            self._ack_plain = plain
-            self._remember_echo(self._ack_image)
-        self._ack_due = True
+            self._ack_image, self._ack_plain = image, plain
+            self._remember_echo(image)
+        self._ack_stale = False
 
     def _send_ack(self, end):
         now = time.monotonic()
         if self._ack_due and now >= self._feedback_at:
+            self._seal_ack()
             try:
                 t._write(self.sock, self.addr, self._ack_image, end)
             except OSError as exc:

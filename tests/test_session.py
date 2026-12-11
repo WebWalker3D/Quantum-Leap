@@ -297,10 +297,12 @@ class SessionState(unittest.TestCase):
             frame(a, b, direct(1))
             frame(a, b, direct(2))
             delayed = frame(a, b, direct(3))
-            self.assertEqual((b._rx_base, b._feedback_next, b._rx_items), (2, 2, 2))
+            self.assertEqual((b._rx_base, b._rx_items), (2, 2))
+            self.assertEqual(b._snapshot(), acknowledgment(2))
             b._event()
             feed(b, delayed)
-            self.assertEqual((b._rx_base, b._feedback_next, b._rx_items), (3, 3, 2))
+            self.assertEqual((b._rx_base, b._rx_items), (3, 2))
+            self.assertEqual(b._snapshot(), acknowledgment(3))
 
     def test_credit_only_advances_when_events_are_consumed(self):
         a, b = pair()
@@ -436,6 +438,17 @@ class SessionState(unittest.TestCase):
         feed(a, raw)
         self.assertEqual(a._data._Records__failed, before)
         self.assertFalse(a._events)
+
+    def test_ack_seals_only_once_for_multiple_accepted_records(self):
+        a, b = pair()
+        first = frame(a, b, direct(1, b'a'))
+        frame(a, b, direct(2, b'b'))
+        feed(b, first)
+        self.assertEqual(b._feedback_next, 0)
+        self.assertIsNone(b._ack_image)
+        b._send_ack(time.monotonic() + 1)
+        self.assertEqual(b._feedback_next, 1)
+        self.assertEqual(b._ack_plain, acknowledgment(2))
 
     def test_duplicate_ack_is_exact_and_does_not_allocate_new_record(self):
         a, b = pair()
@@ -699,12 +712,15 @@ class SessionState(unittest.TestCase):
     def test_expired_write_tick_keeps_authenticated_feedback_pending(self):
         a, b = pair()
         frame(a, b, direct(1, b'body'))
-        image = b._ack_image
+        self.assertIsNone(b._ack_image)
         deadline = time.monotonic() + 1
         with patch.object(t, '_write', side_effect=TimeoutError):
             with self.assertRaises(TimeoutError):
                 b._send_ack(deadline)
         self.assertTrue(b._ack_due)
+        image = b._ack_image
+        self.assertIsNotNone(image)
+        self.assertEqual(b._feedback_next, 1)
         with patch.object(t, '_write') as write:
             b._send_ack(deadline)
         write.assert_called_once_with(b.sock, b.addr, image, deadline)
@@ -783,7 +799,8 @@ class SessionState(unittest.TestCase):
         feed(a, b._feedback.seal(ack))
         self.assertFalse(a._events)
         self.assertFalse(a.pending)
-        cached = a._ack_image
+        self.assertEqual(a._feedback_next, feedback + 1)
+        cached, feedback = a._ack_image, a._feedback_next
         feed(a, old)
         self.assertEqual((a._ack_image, a._feedback_next), (cached, feedback))
         self.assertTrue(a._ack_due)
