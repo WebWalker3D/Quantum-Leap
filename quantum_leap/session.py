@@ -59,6 +59,8 @@ MAX_ATTEMPTS = 6
 SMSS = 1200
 MAX_CWND = 1 << 20
 FEEDBACK_INTERVAL = .001
+CREDIT_STREAM_STEP = STREAM_CREDIT // 8
+CREDIT_CONNECTION_STEP = CONNECTION_CREDIT // 8
 RTO_CLOCK_GRANULARITY = .010
 _WEIGHTS = (0,) * 8 + (1,) * 4 + (2,)
 DIRECT, STREAM_OPEN, STREAM_DATA, STREAM_FIN, STREAM_RESET, CREDIT, CLOSE = range(1, 8)
@@ -102,6 +104,7 @@ class _Stream:
     rx_final: object = None
     rx_reset: object = None
     rx_finished: bool = False
+    rx_advertised: int = 0
 
 
 @dataclass
@@ -227,7 +230,7 @@ class Connection(crypto._Owned):
         self._events = deque()
         self._rx_items = 0
         self._sent_bytes = self._peer_consumed = 0
-        self._received_bytes = self._consumed = 0
+        self._received_bytes = self._consumed = self._advertised = 0
         self._tx_next, self._rx_base = 0, 0
         self._pending, self._repairs = OrderedDict(), OrderedDict()
         self._deadlines = []
@@ -458,8 +461,10 @@ class Connection(crypto._Owned):
             state = self._streams[identifier]
             control = bytes([STREAM_OPEN]) + struct.pack("!QB", identifier, state.priority), ("open", identifier)
         elif self._credits:
-            stream, (connection, consumed) = next(iter(self._credits.items()))
-            control = bytes([CREDIT]) + struct.pack("!QQQ", connection, stream, consumed), ("credit", stream)
+            stream = next(iter(self._credits))
+            consumed = self._streams[stream].rx_consumed if stream else 0
+            control = (bytes([CREDIT]) + struct.pack("!QQQ", self._consumed, stream, consumed),
+                       ("credit", stream, self._consumed, consumed))
         else:
             for identifier, state in self._streams.items():
                 if state.tx_terminal_sent or (state.local and not state.open_acked):
@@ -515,7 +520,10 @@ class Connection(crypto._Owned):
             self._streams[identifier].open_sent = True
             return STREAM_OPEN, identifier
         if kind == "credit":
-            del self._credits[action[1]]
+            _, stream, self._advertised, consumed = action
+            del self._credits[stream]
+            if stream:
+                self._streams[stream].rx_advertised = consumed
             return CREDIT, 0
         if kind in ("fin", "reset"):
             self._streams[action[1]].tx_terminal_sent = True
@@ -820,11 +828,15 @@ class Connection(crypto._Owned):
             if missing < 0 or self._received_bytes + missing > CONNECTION_CREDIT + self._consumed:
                 raise crypto.ProtocolError("RESET exceeds connection credit")
 
-    def _credit(self, identifier):
+    def _credit(self, identifier, *, force=False):
         if self._close_sent or self._close_acked or self._remote_closed:
             return
-        consumed = self._streams[identifier].rx_consumed if identifier else 0
-        self._credits[identifier] = self._consumed, consumed
+        state = self._streams[identifier] if identifier else None
+        if force or (state is not None and state.rx_final is None
+                     and state.rx_consumed - state.rx_advertised >= CREDIT_STREAM_STEP):
+            self._credits[identifier] = None
+        elif not self._credits and self._consumed - self._advertised >= CREDIT_CONNECTION_STEP:
+            self._credits[0] = None
 
     def _finish_receive(self, identifier, state):
         if (state.rx_final is not None and state.rx_prefix == state.rx_final
@@ -883,7 +895,7 @@ class Connection(crypto._Owned):
             self._events = kept
             state.rx_received = state.rx_consumed = state.rx_prefix = state.rx_maximum = final
             state.rx_final, state.rx_reset, state.rx_finished = final, code, True
-            self._credit(identifier)
+            self._credit(identifier, force=True)
             self._events.append(Event("StreamReset", stream=identifier, code=code, offset=final))
         elif kind == CREDIT:
             _, connection, identifier, consumed = frame

@@ -260,7 +260,7 @@ class SessionState(unittest.TestCase):
         frame(a, b, stream_data(1, 3, b'def'))
         frame(a, b, bytes([s.STREAM_RESET])+struct.pack('!QQH', 1, 6, 9))
         self.assertEqual((b._received_bytes, b._consumed, b._rx_items), (6, 6, 0))
-        self.assertEqual(b._credits[1], (6, 6))
+        self.assertEqual(s._decode(b._next_frame()[0]), (s.CREDIT, 6, 1, 6))
         frame(a, b, stream_data(1, 0, b'abc'))
         self.assertEqual((b._received_bytes, b._consumed), (6, 6))
         self.assertEqual([e.kind for e in b._events], ['StreamOpened', 'StreamReset'])
@@ -308,7 +308,15 @@ class SessionState(unittest.TestCase):
         self.assertEqual((b._received_bytes, b._consumed), (3, 0))
         self.assertFalse(b._credits)
         b._event()
-        self.assertEqual(b._credits[0], (3, 0))
+        self.assertFalse(b._credits)
+        frame(a, b, direct(2, b'def'))
+        with patch.object(s, 'CREDIT_CONNECTION_STEP', 6):
+            b._event()
+        plain, action = b._next_frame()
+        self.assertEqual(s._decode(plain), (s.CREDIT, 6, 0, 0))
+        b._commit_frame(action)
+        self.assertFalse(b._credits)
+        a, b = pair()
         a._sent_bytes = 3
         frame(b, a, bytes([s.CREDIT])+struct.pack('!QQQ', 3, 0, 0))
         frame(b, a, bytes([s.CREDIT])+struct.pack('!QQQ', 1, 0, 0))
@@ -666,7 +674,7 @@ class SessionState(unittest.TestCase):
         self.assertIsNone(a._next_frame())
         a._credits[0] = 0, 0
         plain, action = a._next_frame()
-        self.assertEqual((plain[0], action), (s.CREDIT, ('credit', 0)))
+        self.assertEqual((plain[0], action), (s.CREDIT, ('credit', 0, 0, 0)))
 
     def test_expired_write_tick_reschedules_the_exact_sealed_record(self):
         a, _ = pair()
