@@ -54,6 +54,18 @@ const CREDIT: u8 = 6;
 const CLOSE: u8 = 7;
 const ACK: u8 = 128;
 const WEIGHTS: [usize; 13] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2];
+// Local policy, not wire format. Absolute CREDIT updates are coalesced until a
+// reader consumes this much since its last advertisement (SESSION_V6 permits
+// coalescing). A writer always retains at least 7/8 of each fixed window, so a
+// drained reader can never deadlock a blocked writer.
+const CREDIT_STREAM_STEP: u64 = STREAM_CREDIT / 8;
+const CREDIT_CONNECTION_STEP: u64 = CONNECTION_CREDIT / 8;
+// Pacer bucket depth: up to PACING_QUANTUM of the current rate, bounded, never
+// below the original two segments. Waits are floored at 1 ms below, so a
+// two-segment bucket capped an unprompted sender near two records per wake.
+const PACING_QUANTUM: f64 = 0.002;
+const PACING_BURST_MAX: f64 = 64. * SMSS;
+const FLUSH_RECORDS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
@@ -144,6 +156,7 @@ struct Stream {
     rx_final: Option<u64>,
     rx_finished: bool,
     rx_reset: bool,
+    rx_advertised: u64,
 }
 impl Stream {
     fn new(priority: Priority, ready: bool) -> Self {
@@ -164,6 +177,7 @@ impl Stream {
             rx_final: None,
             rx_finished: false,
             rx_reset: false,
+            rx_advertised: 0,
         }
     }
 }
@@ -206,6 +220,7 @@ pub struct Connection<'a> {
     echo_order: VecDeque<[u8; 32]>,
     ack_wire: Option<Vec<u8>>,
     ack_due: bool,
+    ack_stale: bool,
     ack_at: Instant,
     streams: BTreeMap<u64, Stream>,
     next_stream: u64,
@@ -221,6 +236,7 @@ pub struct Connection<'a> {
     peer_consumed: u64,
     rx_app: u64,
     consumed: u64,
+    advertised: u64,
     schedule: usize,
     last_channel: [u64; 3],
     control_burst: usize,
@@ -243,6 +259,7 @@ pub struct Connection<'a> {
     close_sent: bool,
     application_closed: bool,
     failed: bool,
+    flush_more: bool,
     stats: Stats,
 }
 
@@ -427,6 +444,7 @@ impl<'a> Connection<'a> {
             echo_order: VecDeque::new(),
             ack_wire: None,
             ack_due: false,
+            ack_stale: false,
             ack_at: now,
             streams: BTreeMap::new(),
             next_stream: if client { 1 } else { 2 },
@@ -442,6 +460,7 @@ impl<'a> Connection<'a> {
             peer_consumed: 0,
             rx_app: 0,
             consumed: 0,
+            advertised: 0,
             schedule: 0,
             last_channel: [u64::MAX; 3],
             control_burst: 0,
@@ -464,6 +483,7 @@ impl<'a> Connection<'a> {
             close_sent: false,
             application_closed: false,
             failed: false,
+            flush_more: false,
             stats: Stats {
                 handshakes: 1,
                 ..Stats::default()
@@ -627,20 +647,34 @@ impl<'a> Connection<'a> {
     }
     fn refill(&mut self, now: Instant) {
         let rate = self.cwnd / self.srtt.unwrap_or(0.1).max(0.001);
+        let burst = (rate * PACING_QUANTUM).clamp(2. * SMSS, PACING_BURST_MAX);
         self.tokens =
-            (self.tokens + now.duration_since(self.refilled).as_secs_f64() * rate).min(2. * SMSS);
+            (self.tokens + now.duration_since(self.refilled).as_secs_f64() * rate).min(burst);
         self.refilled = now;
     }
-    fn add_credit(&mut self, id: u64) {
+    fn add_credit(&mut self, id: u64, force: bool) {
         if self.application_closed {
             return;
         }
-        let count = if id == 0 {
-            0
+        let (count, stream_due) = if id == 0 {
+            (0, false)
         } else {
-            self.streams[&id].rx_consumed
+            let stream = &self.streams[&id];
+            (
+                stream.rx_consumed,
+                stream.rx_final.is_none()
+                    && stream.rx_consumed - stream.rx_advertised >= CREDIT_STREAM_STEP,
+            )
         };
-        self.credits.insert(id, (self.consumed, count));
+        // Coalesce: one CREDIT per CREDIT_*_STEP consumed bytes instead of one
+        // per delivered event. A finished stream needs only connection credit.
+        if force || stream_due || self.credits.contains_key(&id) {
+            self.credits.insert(id, (self.consumed, count));
+        } else if self.credits.is_empty()
+            && self.consumed - self.advertised >= CREDIT_CONNECTION_STEP
+        {
+            self.credits.insert(0, (self.consumed, 0));
+        }
     }
     fn pop_event(&mut self) -> Option<Event> {
         let event = self.events.pop_front()?;
@@ -648,13 +682,13 @@ impl<'a> Connection<'a> {
             Event::Direct { data, .. } => {
                 self.rx_items -= 1;
                 self.consumed += data.len() as u64;
-                self.add_credit(0);
+                self.add_credit(0, false);
             }
             Event::StreamData { stream, data, .. } => {
                 self.rx_items -= 1;
                 self.consumed += data.len() as u64;
                 self.streams.get_mut(stream).unwrap().rx_consumed += data.len() as u64;
-                self.add_credit(*stream);
+                self.add_credit(*stream, false);
             }
             _ => {}
         }
@@ -754,6 +788,17 @@ impl<'a> Connection<'a> {
         }
         if let Some((&id, &(connection, stream))) = self.credits.first_key_value() {
             self.credits.remove(&id);
+            // Absolute values only grow; advertise the newest consumption.
+            let connection = connection.max(self.consumed);
+            let stream = match self.streams.get_mut(&id) {
+                Some(state) if id != 0 => {
+                    let stream = stream.max(state.rx_consumed);
+                    state.rx_advertised = state.rx_advertised.max(stream);
+                    stream
+                }
+                _ => stream,
+            };
+            self.advertised = self.advertised.max(connection);
             let mut p = frame(CREDIT, connection);
             p.extend_from_slice(&id.to_be_bytes());
             p.extend_from_slice(&stream.to_be_bytes());
@@ -876,6 +921,7 @@ impl<'a> Connection<'a> {
         let now = Instant::now();
         self.refill(now);
         if self.ack_due && now >= self.ack_at {
+            self.seal_ack()?;
             if let Some(wire) = self.ack_wire.clone() {
                 self.remember_sent(&wire);
                 self.socket.send(self.addr, &wire, end)?;
@@ -943,7 +989,8 @@ impl<'a> Connection<'a> {
         if self.rescue.is_some() {
             return Ok(());
         }
-        for _ in 0..2 {
+        self.flush_more = false;
+        for sent_now in 0..FLUSH_RECORDS {
             if end.saturating_duration_since(Instant::now()) < Duration::from_micros(100) {
                 break;
             }
@@ -987,6 +1034,9 @@ impl<'a> Connection<'a> {
             self.stats.sent_bytes = self.tx_app;
             self.socket
                 .send(self.addr, &self.pending[&next].wire, end)?;
+            // Ending only at the per-flush cap means more may be sendable now;
+            // the pump must not sleep out a pacing wake with tokens in hand.
+            self.flush_more = sent_now + 1 == FLUSH_RECORDS;
         }
         Ok(())
     }
@@ -1000,6 +1050,16 @@ impl<'a> Connection<'a> {
         }
     }
     fn snapshot(&mut self) -> io::Result<()> {
+        // Seal lazily when the ACK is transmitted: at most one feedback record
+        // per sent ACK, not one per accepted record that is then overwritten.
+        self.ack_stale = true;
+        self.ack_due = true;
+        Ok(())
+    }
+    fn seal_ack(&mut self) -> io::Result<()> {
+        if !self.ack_stale {
+            return Ok(());
+        }
         let count = self
             .rx_seen
             .last()
@@ -1012,7 +1072,7 @@ impl<'a> Connection<'a> {
             plain[11 + bit / 8] |= 1 << (bit % 8);
         }
         self.ack_wire = Some(self.feedback.as_mut().unwrap().seal(&plain)?);
-        self.ack_due = true;
+        self.ack_stale = false;
         Ok(())
     }
     fn acknowledge(&mut self, plain: &[u8]) -> io::Result<()> {
@@ -1269,7 +1329,7 @@ impl<'a> Connection<'a> {
                         stream: id,
                         code: u16_at(p, 17),
                     });
-                    self.add_credit(id);
+                    self.add_credit(id, true);
                 }
             }
             CREDIT => {
@@ -1455,6 +1515,9 @@ impl<'a> Connection<'a> {
             }
             if let Some((addr, raw)) = self.socket.poll_session(end)? {
                 self.packet(addr, raw, end)?;
+                continue;
+            }
+            if std::mem::take(&mut self.flush_more) {
                 continue;
             }
             let now = Instant::now();
@@ -2064,6 +2127,43 @@ mod tests {
         assert_eq!(right.take(), vec![ack]);
         assert!(b.pop_event().is_none());
         assert_eq!(b.feedback.as_ref().unwrap().next_number(), 1);
+    }
+
+    #[test]
+    fn stream_credit_is_coalesced_until_one_step_is_consumed() {
+        let left = Capture::default();
+        let right = Capture::default();
+        let (mut a, mut b, addr, end) = owners(&left, &right);
+        let stream = a.open_stream(Priority::Bulk).unwrap();
+        flush_queued(&mut a, end);
+        for packet in left.take() {
+            b.packet(addr, packet, end).unwrap();
+        }
+        ack_peer(&mut b, &right, &mut a, addr, end);
+        assert!(matches!(b.pop_event(), Some(Event::StreamOpened { .. })));
+        let step = CREDIT_STREAM_STEP as usize;
+        a.write_stream(stream, &vec![3; step]).unwrap();
+        flush_queued(&mut a, end);
+        for packet in left.take() {
+            b.packet(addr, packet, end).unwrap();
+        }
+        let mut consumed = 0;
+        while let Some(Event::StreamData { data, .. }) = b.pop_event() {
+            consumed += data.len();
+            if consumed < step {
+                assert!(b.credits.is_empty(), "credit before one step was consumed");
+            }
+        }
+        assert_eq!(consumed, step);
+        assert_eq!(b.credits.get(&stream), Some(&(step as u64, step as u64)));
+        let plain = b.choose_frame(true).expect("coalesced CREDIT");
+        assert_eq!(plain[0], CREDIT);
+        assert_eq!(u64_at(&plain, 1), step as u64);
+        assert_eq!(u64_at(&plain, 9), stream);
+        assert_eq!(u64_at(&plain, 17), step as u64);
+        assert_eq!(b.streams[&stream].rx_advertised, step as u64);
+        assert_eq!(b.advertised, step as u64);
+        assert!(b.credits.is_empty());
     }
 
     #[test]
