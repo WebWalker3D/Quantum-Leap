@@ -668,6 +668,20 @@ class SessionState(unittest.TestCase):
         plain, action = a._next_frame()
         self.assertEqual((plain[0], action), (s.CREDIT, ('credit', 0)))
 
+    def test_expired_write_tick_keeps_authenticated_feedback_pending(self):
+        a, b = pair()
+        frame(a, b, direct(1, b'body'))
+        image = b._ack_image
+        deadline = time.monotonic() + 1
+        with patch.object(t, '_write', side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                b._send_ack(deadline)
+        self.assertTrue(b._ack_due)
+        with patch.object(t, '_write') as write:
+            b._send_ack(deadline)
+        write.assert_called_once_with(b.sock, b.addr, image, deadline)
+        self.assertFalse(b._ack_due)
+
     def test_flush_poll_returns_after_authenticated_ack_without_application_event(self):
         a, b = pair()
         a.queue_direct(b'receipt')

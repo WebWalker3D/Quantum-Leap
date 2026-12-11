@@ -933,13 +933,15 @@ class Connection(crypto._Owned):
     def _send_ack(self, end):
         now = time.monotonic()
         if self._ack_due and now >= self._feedback_at:
-            self._feedback_at = now + FEEDBACK_INTERVAL
-            self._ack_due = False
             try:
                 t._write(self.sock, self.addr, self._ack_image, end)
             except OSError as exc:
                 if exc.errno not in t.ASYNC_ROUTE_ERRORS:
                     raise
+            # A scheduling tick can expire inside the write. Leave the
+            # authenticated ACK pending for the next pump in that case.
+            self._feedback_at = now + FEEDBACK_INTERVAL
+            self._ack_due = False
         return self._feedback_at if self._ack_due else math.inf
 
     def _receive(self, packet, end):
