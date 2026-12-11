@@ -236,6 +236,7 @@ class Connection(crypto._Owned):
         self._tx_next, self._rx_base = 0, 0
         self._pending, self._repairs = OrderedDict(), OrderedDict()
         self._deadlines = []
+        self._charged = OrderedDict()
         self._rescue = None
         self._serial, self._evidence = 0, []
         self._oldest_loss_candidate = None
@@ -279,6 +280,7 @@ class Connection(crypto._Owned):
     def _abort(self, error):
         self._failure = error
         self._pending.clear()
+        self._charged.clear()
         self._oldest_loss_candidate = None
         self._deadlines.clear()
         self._repairs.clear()
@@ -603,9 +605,15 @@ class Connection(crypto._Owned):
         if self._rescue is not None or len(self._evidence) < 3:
             return ()
         cutoff = self._evidence[0]
-        return ((number, entry) for number, entry in self._pending.items()
-                if entry.charge and entry.transmission < cutoff
-                and (self._recover_through is None or entry.fast_episode != self._recover_through))
+        return self._charged_before(cutoff)
+
+    def _charged_before(self, cutoff):
+        for number in self._charged:
+            entry = self._pending[number]
+            if entry.transmission >= cutoff:
+                break
+            if self._recover_through is None or entry.fast_episode != self._recover_through:
+                yield number, entry
 
     def _loss_timer(self):
         oldest = self._oldest_loss_candidate
@@ -627,6 +635,7 @@ class Connection(crypto._Owned):
             self._enter_recovery()
             self._flight -= entry.charge
             entry.charge = 0
+            del self._charged[number]
             entry.fast_episode, entry.fast_repair = self._recover_through, True
             # Keep the original deadline while a repair waits for congestion
             # space. RTO remains the bounded escape from a stalled flight.
@@ -645,6 +654,7 @@ class Connection(crypto._Owned):
         self._timeout_events += 1
         self._flight = 0
         self._deadlines.clear()
+        self._charged.clear()
         self._repairs = OrderedDict.fromkeys(self._pending)
         self._rescue = next(iter(self._pending), None)
         for entry in self._pending.values():
@@ -720,15 +730,21 @@ class Connection(crypto._Owned):
         entry.attempts += 1
         entry.last_sent, entry.charge = now, cost
         self._schedule_deadline(sequence, now + self._rto)
+        self._charged[sequence] = None
         self._flight += cost
         self._tokens -= cost
-        return min(self._recovery_timer(), now), True
+        return now, True
 
     def _acknowledge(self, plain):
         base, mask = _decode_ack(plain, self._tx_next)
         now = time.monotonic()
-        newly = [sequence for sequence in self._pending
-                 if sequence < base or (sequence >= base and (mask >> (sequence - base)) & 1)]
+        newly = []
+        limit = base + mask.bit_length()
+        for sequence in self._pending:
+            if sequence >= limit:
+                break
+            if sequence < base or (mask >> (sequence - base)) & 1:
+                newly.append(sequence)
         if not newly:
             return
         # A new ACK can remove a candidate or move the evidence cutoff.
@@ -740,6 +756,7 @@ class Connection(crypto._Owned):
         retarget_rescue = False
         for sequence in newly:
             entry = self._pending.pop(sequence)
+            self._charged.pop(sequence, None)
             self._repairs.pop(sequence, None)
             if sequence == self._rescue:
                 retarget_rescue = entry.charge == 0
@@ -772,6 +789,7 @@ class Connection(crypto._Owned):
         self._fast_loss(now)
         if self._close_acked:
             self._pending.clear()
+            self._charged.clear()
             self._oldest_loss_candidate = None
             self._deadlines.clear()
             self._repairs.clear()
@@ -918,6 +936,7 @@ class Connection(crypto._Owned):
                 # must leave before that event even inside the response interval.
                 self._feedback_at = 0.
                 self._pending.clear()
+                self._charged.clear()
                 self._oldest_loss_candidate = None
                 self._deadlines.clear()
                 self._repairs.clear()
