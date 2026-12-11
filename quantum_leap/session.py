@@ -551,7 +551,9 @@ class Connection(crypto._Owned):
         return self._cwnd / max(.001, self._srtt if self._srtt is not None else .1)
 
     def _refresh(self, now):
-        self._tokens = min(2 * SMSS, self._tokens + max(0., now - self._token_time) * self._rate)
+        rate = self._rate
+        capacity = max(2 * SMSS, min(64 * SMSS, rate * .002))
+        self._tokens = min(capacity, self._tokens + max(0., now - self._token_time) * rate)
         self._token_time = now
 
     def _sample(self, rtt):
