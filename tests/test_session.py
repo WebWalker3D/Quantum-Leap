@@ -532,6 +532,26 @@ class SessionState(unittest.TestCase):
             self.assertFalse(a.stats['recovery_active'])
             self.assertEqual(a._srtt, sample)  # Repaired records are ambiguous.
 
+    def test_cached_fast_loss_timer_updates_when_new_feedback_removes_candidate(self):
+        clock = [10.]
+        with patch.object(s.time, 'monotonic', side_effect=lambda: clock[0]):
+            a, _ = pair()
+            a._cwnd = 12000
+            for _ in range(4):
+                a.queue_direct(b'x')
+                a._tokens = 2400
+                self.assertTrue(a._send_one(20)[1])
+            clock[0] = 10.05
+            a._acknowledge(acknowledgment(0, 0b1110))
+            expected = a._loss_timer()
+            self.assertGreater(expected, clock[0])
+            with patch.object(a, '_loss_candidates', wraps=a._loss_candidates) as scan:
+                a._fast_loss(clock[0])
+                self.assertEqual(a._loss_timer(), expected)
+                scan.assert_not_called()
+            a._acknowledge(acknowledgment(4))
+            self.assertEqual(a._loss_timer(), float('inf'))
+
     def test_duplicate_ack_and_short_reordering_never_create_fast_loss(self):
         clock = [10.]
         with patch.object(s.time, 'monotonic', side_effect=lambda: clock[0]):
