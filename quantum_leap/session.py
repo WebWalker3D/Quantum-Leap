@@ -479,17 +479,20 @@ class Connection(crypto._Owned):
         if control is not None and self._control_burst < 8:
             return control
         application_room = not self._pending or self._tx_next < next(iter(self._pending)) + SPAN - CONTROL_SLOTS
-        for advance in range(len(_WEIGHTS)) if application_room else ():
+        runnable = ([], [], [])
+        if application_room and self._queued_items:
+            available = CONNECTION_CREDIT + self._peer_consumed - self._sent_bytes
+            for priority, queue in enumerate(self._direct):
+                if queue and len(queue[0][1]) <= available:
+                    runnable[priority].append(0)
+            for identifier, state in self._streams.items():
+                if (state.queue and (not state.local or state.open_acked)
+                        and len(state.queue[0]) <= min(available, STREAM_CREDIT + state.tx_consumed - state.tx_dispatched)):
+                    runnable[state.priority].append(identifier)
+        for advance in range(len(_WEIGHTS)) if any(runnable) else ():
             slot = (self._schedule_slot + advance) % len(_WEIGHTS)
             priority = _WEIGHTS[slot]
-            available = CONNECTION_CREDIT + self._peer_consumed - self._sent_bytes
-            channels = []
-            if self._direct[priority] and len(self._direct[priority][0][1]) <= available:
-                channels.append(0)
-            for identifier, state in self._streams.items():
-                if (state.priority == priority and state.queue and (not state.local or state.open_acked)
-                        and len(state.queue[0]) <= min(available, STREAM_CREDIT + state.tx_consumed - state.tx_dispatched)):
-                    channels.append(identifier)
+            channels = runnable[priority]
             if not channels:
                 continue
             after = [identifier for identifier in channels if identifier > self._schedule_channel[priority]]
