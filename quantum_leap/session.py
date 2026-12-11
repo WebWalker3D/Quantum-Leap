@@ -998,6 +998,18 @@ class Connection(crypto._Owned):
         Closed leaves the ACK cache usable until release. Applications may keep
         polling for a bounded linger to answer a peer's final-record retries.
         """
+        return self._poll(deadline, stop_when_flushed=False)
+
+    @crypto._exclusive
+    def poll_until_flushed(self, deadline):
+        """Drive until an event, flushed transport work or the deadline.
+
+        A flush indicates transport progress only. It does not confirm an
+        application result or imply that a peer dispatched a request.
+        """
+        return self._poll(deadline, stop_when_flushed=True)
+
+    def _poll(self, deadline, *, stop_when_flushed):
         self._check_live()
         if type(deadline) not in (float, int) or not math.isfinite(deadline):
             raise ValueError("poll requires a finite absolute monotonic deadline")
@@ -1027,6 +1039,8 @@ class Connection(crypto._Owned):
                 # next poll. Existing events never depend on receiving more IO.
                 if self._events:
                     return self._event()
+                if stop_when_flushed and not self.pending:
+                    return None
                 now = time.monotonic()
                 if now >= deadline:
                     return None
