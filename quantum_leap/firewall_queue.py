@@ -136,6 +136,10 @@ def _attributes(raw):
         if kind in attributes:
             raise ValueError("duplicate Netlink attribute")
         attributes[kind] = raw[offset + ATTRIBUTE.size:offset + length]
+        # Linux nfqnl_build_packet_message appends NFQA_PAYLOAD using
+        # skb_zerocopy: the final attribute need not have trailing padding.
+        if offset + length == len(raw):
+            break
         offset += (length + 3) & ~3
         if offset > len(raw):
             raise ValueError("missing Netlink attribute padding")
@@ -151,6 +155,10 @@ def _messages(raw):
         if length < NL_HEADER.size or length > len(raw) - offset:
             raise ValueError("invalid Netlink message length")
         yield kind, flags, sequence, raw[offset + NL_HEADER.size:offset + length]
+        # Alignment separates messages; it is not required after the last
+        # message. NFQUEUE can end both the payload and message unaligned.
+        if offset + length == len(raw):
+            break
         offset += (length + 3) & ~3
         if offset > len(raw):
             raise ValueError("missing Netlink message padding")

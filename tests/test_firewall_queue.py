@@ -115,6 +115,46 @@ class QueueAdapter(unittest.TestCase):
             self.assertEqual(engine.calls[0][1]["hook"], "input")
             self.assertTrue(sock.closed)
 
+    def test_kernel_final_payload_and_message_need_no_trailing_padding(self):
+        # nfqnl_build_packet_message appends the final NFQA_PAYLOAD through
+        # skb_zerocopy, without NLA_ALIGN/NLMSG_ALIGN padding after its bytes.
+        for remainder in range(4):
+            with self.subTest(remainder=remainder):
+                raw = b"\x45" + b"\0" * (19 + remainder)
+                attributes = attr(1, struct.pack("!IHB", 123, 0x0800, 1))
+                attributes += struct.pack("=HH", 4 + len(raw), 10) + raw
+                incoming = message(q.NFQ_PACKET, struct.pack("!BBH", socket.AF_INET, 0, 4040) + attributes)
+                engine = Engine()
+                owner, sock = self.open_queue(engine)
+                sock.incoming.append((incoming, [], 0, (0, 0)))
+                owner.run(stop=lambda: bool(engine.calls))
+                self.assertEqual(engine.calls[0][0], raw)
+                self.assertEqual(self.verdicts(sock), [(1, 123)])
+
+    def test_batched_messages_keep_alignment_between_entries(self):
+        first = message(q.NL_ERROR, b"abc")
+        final = message(q.NFQ_PACKET, b"final")
+        records = tuple(q._messages(first + b"\0" * (-len(first) % 4) + final))
+        self.assertEqual([record[3] for record in records], [b"abc", b"final"])
+        with self.assertRaises(ValueError):
+            tuple(q._messages(first + final))
+
+    def test_final_unpadded_attribute_preserves_prior_alignment(self):
+        final = struct.pack("=HH", 7, 10) + b"abc"
+        self.assertEqual(q._attributes(attr(1, b"first") + final), {1: b"first", 10: b"abc"})
+        with self.assertRaises(ValueError):
+            q._attributes(struct.pack("=HH", 9, 1) + b"first" + final)
+
+    def test_missing_payload_and_partial_trailing_padding_remain_invalid(self):
+        record = message(q.NFQ_PACKET, b"a")
+        attribute = struct.pack("=HH", 5, 10) + b"a"
+        for raw in (record[:-1], record + b"\0", record + b"\0\0"):
+            with self.assertRaises(ValueError):
+                tuple(q._messages(raw))
+        for raw in (attribute[:-1], attribute + b"\0", attribute + b"\0\0"):
+            with self.assertRaises(ValueError):
+                q._attributes(raw)
+
     def test_engine_exception_cannot_turn_into_accept(self):
         engine = Engine()
         engine.error = RuntimeError("engine bug")
