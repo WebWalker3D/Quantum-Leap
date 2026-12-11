@@ -232,6 +232,7 @@ class Connection(crypto._Owned):
         self._deadlines = []
         self._rescue = None
         self._serial, self._evidence = 0, []
+        self._oldest_loss_candidate = None
         self._recover_through, self._after_timeout = None, False
         self._fast_loss_records = self._fast_retransmissions = 0
         self._timeout_events = self._recovery_events = 0
@@ -272,6 +273,7 @@ class Connection(crypto._Owned):
     def _abort(self, error):
         self._failure = error
         self._pending.clear()
+        self._oldest_loss_candidate = None
         self._deadlines.clear()
         self._repairs.clear()
         self._rescue = self._recover_through = None
@@ -590,13 +592,18 @@ class Connection(crypto._Owned):
                 and (self._recover_through is None or entry.fast_episode != self._recover_through))
 
     def _loss_timer(self):
-        delay = self._loss_delay()
-        return min((entry.last_sent + delay for _, entry in self._loss_candidates()), default=math.inf)
+        oldest = self._oldest_loss_candidate
+        if oldest is None:
+            oldest = min((entry.last_sent for _, entry in self._loss_candidates()), default=math.inf)
+            self._oldest_loss_candidate = oldest
+        return oldest + self._loss_delay() if oldest != math.inf else math.inf
 
     def _recovery_timer(self):
         return min(self._timer(), self._loss_timer())
 
     def _fast_loss(self, now):
+        if now < self._loss_timer():
+            return
         delay = self._loss_delay()
         eligible = [(number, entry) for number, entry in self._loss_candidates()
                     if now >= entry.last_sent + delay]
@@ -610,9 +617,11 @@ class Connection(crypto._Owned):
             self._repairs[number] = None
             self._fast_loss_records += 1
         if eligible:
+            self._oldest_loss_candidate = None
             self._repairs = OrderedDict.fromkeys(sorted(self._repairs))
 
     def _timeout(self):
+        self._oldest_loss_candidate = None
         self._enter_recovery()
         self._cwnd = float(SMSS)
         self._rto = min(4., self._rto * 2)
@@ -700,6 +709,9 @@ class Connection(crypto._Owned):
                  if sequence < base or (sequence >= base and (mask >> (sequence - base)) & 1)]
         if not newly:
             return
+        # A new ACK can remove a candidate or move the evidence cutoff.
+        # Fresh sends and repairs have serials newer than all witnesses.
+        self._oldest_loss_candidate = None
         self._refresh(now)
         growth, sample = 0, None
         recovering = self._recover_through is not None
@@ -738,6 +750,7 @@ class Connection(crypto._Owned):
         self._fast_loss(now)
         if self._close_acked:
             self._pending.clear()
+            self._oldest_loss_candidate = None
             self._deadlines.clear()
             self._repairs.clear()
             self._rescue = None
@@ -879,6 +892,7 @@ class Connection(crypto._Owned):
                 # must leave before that event even inside the response interval.
                 self._feedback_at = 0.
                 self._pending.clear()
+                self._oldest_loss_candidate = None
                 self._deadlines.clear()
                 self._repairs.clear()
                 self._rescue = self._recover_through = None
