@@ -295,7 +295,7 @@ pub fn connect<'a>(
     connect_on(socket, socket.id(), addr, me, peer, end)
 }
 
-fn connect_on<'a>(
+pub(crate) fn connect_on<'a>(
     socket: &'a dyn DatagramIo,
     carrier: u8,
     addr: SocketAddr,
@@ -380,10 +380,23 @@ pub(crate) fn accept_shared<'a>(
     if socket.local_addr()?.ip().is_unspecified() {
         return Err(input("session receiver requires a concrete bind"));
     }
+    accept_on(socket, socket.id(), me, peer, end)
+}
+
+// Internal datagram dispatchers must validate their concrete local endpoint and
+// keep each authenticated association isolated. Public callers retain the
+// exclusive Carrier API above.
+pub(crate) fn accept_on<'a>(
+    socket: &'a dyn DatagramIo,
+    carrier: u8,
+    me: &Identity,
+    peer: &Pin,
+    end: Instant,
+) -> io::Result<Connection<'a>> {
     crypto::distinct(me, peer)?;
     let mut listener = Listener::new(
         socket,
-        socket.id(),
+        carrier,
         me,
         peer,
         random::<32>()?.to_vec(),

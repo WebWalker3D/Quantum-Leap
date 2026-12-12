@@ -6,6 +6,12 @@ persistent application sessions. Experimental software.**
 Move large artifacts securely, resume verified data, and read the parts you need
 before the download finishes.
 
+**QLdns/1 support** supplies shared native resolution framing and validation for
+[QLdns-server](https://github.com/WebWalker3D/QLdns-server) and
+[QLdns-client](https://github.com/WebWalker3D/QLdns-client). These separately installed
+Linux applications let QL-aware software, including Feather, resolve names over
+authenticated QLS6. See the [QLdns protocol and trust model](docs/QLDNS.md).
+
 **6.2.3 adds executable formal analysis and a separate internal construction
 review of the hybrid handshake.** The ProVerif matrix checks 13 scenarios and
 104 expected outcomes, including compromise cases and deliberately broken

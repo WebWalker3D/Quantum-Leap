@@ -18,6 +18,7 @@
 
 [package]
 name = "quantum-leap"
+default-run = "quantum-leap"
 version = "6.2.4"
 edition = "2024"
 publish = false
@@ -28,6 +29,9 @@ description = "Experimental post-quantum sessions and verified progressive artif
 fuzzing = []
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
 aes-gcm = { version = "0.10.3", features = ["zeroize", "std"] }
 aes = { version = "0.8.4", features = ["zeroize"] }
 clap = { version = "4", features = ["derive"] }

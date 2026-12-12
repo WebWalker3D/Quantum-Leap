@@ -27,6 +27,7 @@ pub mod file_v7;
 pub mod files;
 pub mod message;
 pub mod object;
+pub mod qldns;
 pub mod session;
 pub mod shard;
 pub mod transfer_policy;
