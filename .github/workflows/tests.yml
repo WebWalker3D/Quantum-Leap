@@ -289,7 +289,7 @@ jobs:
           git diff --exit-code -- formal/models
 
   release:
-    needs: [reference, rust, formal]
+    needs: [reference, rust, formal, firewall]
     if: >-
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&

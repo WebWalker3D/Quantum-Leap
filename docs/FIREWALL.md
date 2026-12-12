@@ -5,8 +5,8 @@ TCP/UDP connection state, evaluates access policy and returns accept/drop
 decisions. Its existing authenticated QLS6 session engine also enforces peer
 identity and application-traffic policy. Both inputs use `quantum_leap.firewall`.
 
-This is an initial, experimental Linux implementation on the firewall feature
-branch. It is not part of the published 6.2.3 release artifacts.
+This is an initial, experimental Python/Linux implementation included in the
+6.2.5 source tree. It is not included in the 6.2.4 or earlier release artifacts.
 
 ## Where enforcement happens
 

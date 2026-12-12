@@ -1,4 +1,4 @@
-# Quantum Leap 6.2.3
+# Quantum Leap 6.2.5
 
 **Verified progressive artifact delivery, post-quantum connected-host tools and
 persistent application sessions. Experimental software.**
@@ -12,13 +12,15 @@ peer admission and application-frame enforcement in Python QLS6. Linux NFQUEUE
 provides packet delivery; QL makes policy decisions. `qlfw demo` demonstrates the
 engine and encrypted QL sessions without modifying host networking. See the
 [firewall guide](docs/FIREWALL.md) and [example policies](examples/firewall).
-The QLdns and QLFW source features are not in the published 6.2.4 artifacts.
+QLdns and QLFW are included in the 6.2.5 source tree. Both remain experimental.
 
 **QLdns/1 support** supplies shared native resolution framing and validation for
 [QLdns-server](https://github.com/WebWalker3D/QLdns-server) and
 [QLdns-client](https://github.com/WebWalker3D/QLdns-client). These separately installed
 Linux applications let QL-aware software, including Feather, resolve names over
 authenticated QLS6. See the [QLdns protocol and trust model](docs/QLDNS.md).
+
+**6.2.4 reduces session feedback traffic and improves short-deadline recovery** in Rust and Python while preserving the wire format. See the [6.2.4 release notes](docs/releases/v6.2.4.md) and [6.2.5 release notes](docs/releases/v6.2.5.md).
 
 **6.2.3 adds executable formal analysis and a separate internal construction
 review of the hybrid handshake.** The ProVerif matrix checks 13 scenarios and
@@ -86,9 +88,11 @@ authenticated file-profile selection is described below.
 The software release number and the individual protocol names identify different
 layers. Their numbers do not advance together:
 
-| Name | Meaning and status in 6.2.3 |
+| Name | Meaning and status in 6.2.5 |
 |---|---|
-| **6.2.3** | Software release; adds formal-analysis evidence and release gates for the hybrid suite introduced in 6.2.2 |
+| **6.2.5** | Software release; integrates 6.2.4 session improvements, native QLdns and experimental QLFW |
+| **QLDNS/1** | Shared native authenticated name-resolution protocol; resolver and client applications are separate |
+| **QLFW** | Python/Linux packet policy and opt-in authenticated session enforcement |
 | **QLP5** | Existing mutually authenticated handshake and record envelope; still used by current sessions |
 | **QLS6** | Persistent session service, including Direct messages and bidirectional Streams |
 | **QSH6** | In-memory Shard content representation, including bounded reuse and optional RLE1 |

@@ -1,5 +1,18 @@
 # Quantum Leap changes
 
+## 6.2.5 / Native resolution and firewall
+
+- Integrate shared QLDNS/1 native resolution and authenticated reader transport.
+- Add experimental Python/Linux QLFW, including kernel NFQUEUE integration and opt-in native session policy.
+- Retain 6.2.4 recovery and feedback scheduling, and require firewall CI before release publication.
+- See [release notes](docs/releases/v6.2.5.md) for scope and limitations.
+
+## 6.2.4 / Session performance and recovery
+
+- Coalesce absolute stream credit and seal feedback at transmission time.
+- Preserve committed ciphertext across polling deadlines and retry session handshake flights sooner within short operation deadlines.
+- See [release notes](docs/releases/v6.2.4.md).
+
 ## 6.2.3 / Executable handshake assurance — 10 December 2026
 
 - Add 13 ProVerif 2.05 scenarios covering 104 expected secrecy, agreement and
