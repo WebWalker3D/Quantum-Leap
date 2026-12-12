@@ -40,7 +40,8 @@ use zeroize::Zeroizing;
 
 pub type MessageDigest = [u8; 32];
 type Address = SocketAddr;
-const WAITS: [u64; 6] = [1000, 2000, 4000, 4000, 4000, 4000];
+pub(crate) const WAITS: [u64; 6] = [1000, 2000, 4000, 4000, 4000, 4000];
+pub(crate) const SESSION_WAITS: [u64; 6] = [400, 800, 1600, 3200, 4000, 4000];
 const HANDSHAKE_SPACING: Duration = Duration::from_millis(1);
 const HORIZON: Duration = Duration::from_secs(26);
 
@@ -200,6 +201,7 @@ fn server_wake(
         .map_or(retry, |(_, expiry)| retry.min(*expiry))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exchange<T>(
     socket: &dyn DatagramIo,
     addr: Address,
@@ -207,10 +209,11 @@ fn exchange<T>(
     outgoing: &[Vec<u8>],
     end: Instant,
     expected_kind: u8,
+    waits: [u64; 6],
     mut accept: impl FnMut(&[u8], &[u8]) -> io::Result<Option<T>>,
 ) -> io::Result<T> {
     let mut fragments: Option<(Collector, Instant)> = None;
-    for wait in WAITS {
+    for wait in waits {
         remaining(end)?;
         send_flight(socket, addr, outgoing, end)?;
         let until = end.min(Instant::now() + Duration::from_millis(wait));
@@ -312,6 +315,7 @@ pub(crate) fn handshake(
     service: &[u8; 32],
     budget: &mut ProofBudget,
     end: Instant,
+    waits: [u64; 6],
 ) -> io::Result<(Sid, Records)> {
     let sid = random()?;
     let proof: [u8; 40] = exchange(
@@ -326,6 +330,7 @@ pub(crate) fn handshake(
         )],
         end,
         wire::RETRY,
+        waits,
         |body, _| Ok(body.try_into().ok()),
     )?;
     let mut owner =
@@ -338,12 +343,20 @@ pub(crate) fn handshake(
         &offer,
         end,
         wire::SERVER,
+        waits,
         |response, _| budget.verify(response, || owner.authenticate(me, peer, response)),
     )?;
     let packets = wire::flight_for_suite(wire::AUTH, &sid, &[], &auth, socket.suite());
-    let records = exchange(socket, addr, &sid, &packets, end, wire::RECORD, |_, raw| {
-        provisional.confirm(raw)
-    })?;
+    let records = exchange(
+        socket,
+        addr,
+        &sid,
+        &packets,
+        end,
+        wire::RECORD,
+        waits,
+        |_, raw| provisional.confirm(raw),
+    )?;
     Ok((sid, records))
 }
 
@@ -860,7 +873,17 @@ fn send_on(
         let (sid, records) = loop {
             remaining(end)?;
             attempts += 1;
-            match handshake(socket, carrier, addr, me, peer, &service, &mut budget, end) {
+            match handshake(
+                socket,
+                carrier,
+                addr,
+                me,
+                peer,
+                &service,
+                &mut budget,
+                end,
+                WAITS,
+            ) {
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -1474,6 +1497,7 @@ pub fn send_file_request(
                 &service,
                 &mut budget,
                 end,
+                WAITS,
             ) {
                 Err(e)
                     if matches!(

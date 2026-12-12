@@ -6,18 +6,19 @@ persistent application sessions. Experimental software.**
 Move large artifacts securely, resume verified data, and read the parts you need
 before the download finishes.
 
-## Firewall development
-
-This feature branch adds **Quantum Leap Firewall (QLFW)**: Quantum Leap's own
-packet-policy, connection-tracking and accept/drop engine for ordinary IPv4/IPv6
-TCP/UDP, plus verified-peer admission and application-frame enforcement inside
-the Python QLS6 implementation. Linux NFQUEUE delivers packets to QL; QL makes
-the firewall decisions. `qlfw demo` verifies the engine and a real encrypted
-QL session without changing host networking. Start with the
+**Quantum Leap Firewall (QLFW)** provides QL-owned packet policy, connection
+tracking and accept/drop decisions for IPv4/IPv6 TCP/UDP, plus authenticated
+peer admission and application-frame enforcement in Python QLS6. Linux NFQUEUE
+provides packet delivery; QL makes policy decisions. `qlfw demo` demonstrates the
+engine and encrypted QL sessions without modifying host networking. See the
 [firewall guide](docs/FIREWALL.md) and [example policies](examples/firewall).
-This experimental development is not included in the published 6.2.3 artifacts.
+The QLdns and QLFW source features are not in the published 6.2.4 artifacts.
 
-## Current release
+**QLdns/1 support** supplies shared native resolution framing and validation for
+[QLdns-server](https://github.com/WebWalker3D/QLdns-server) and
+[QLdns-client](https://github.com/WebWalker3D/QLdns-client). These separately installed
+Linux applications let QL-aware software, including Feather, resolve names over
+authenticated QLS6. See the [QLdns protocol and trust model](docs/QLDNS.md).
 
 **6.2.3 adds executable formal analysis and a separate internal construction
 review of the hybrid handshake.** The ProVerif matrix checks 13 scenarios and

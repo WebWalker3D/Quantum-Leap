@@ -260,7 +260,7 @@ class SessionState(unittest.TestCase):
         frame(a, b, stream_data(1, 3, b'def'))
         frame(a, b, bytes([s.STREAM_RESET])+struct.pack('!QQH', 1, 6, 9))
         self.assertEqual((b._received_bytes, b._consumed, b._rx_items), (6, 6, 0))
-        self.assertEqual(b._credits[1], (6, 6))
+        self.assertEqual(s._decode(b._next_frame()[0]), (s.CREDIT, 6, 1, 6))
         frame(a, b, stream_data(1, 0, b'abc'))
         self.assertEqual((b._received_bytes, b._consumed), (6, 6))
         self.assertEqual([e.kind for e in b._events], ['StreamOpened', 'StreamReset'])
@@ -297,10 +297,12 @@ class SessionState(unittest.TestCase):
             frame(a, b, direct(1))
             frame(a, b, direct(2))
             delayed = frame(a, b, direct(3))
-            self.assertEqual((b._rx_base, b._feedback_next, b._rx_items), (2, 2, 2))
+            self.assertEqual((b._rx_base, b._rx_items), (2, 2))
+            self.assertEqual(b._snapshot(), acknowledgment(2))
             b._event()
             feed(b, delayed)
-            self.assertEqual((b._rx_base, b._feedback_next, b._rx_items), (3, 3, 2))
+            self.assertEqual((b._rx_base, b._rx_items), (3, 2))
+            self.assertEqual(b._snapshot(), acknowledgment(3))
 
     def test_credit_only_advances_when_events_are_consumed(self):
         a, b = pair()
@@ -308,7 +310,15 @@ class SessionState(unittest.TestCase):
         self.assertEqual((b._received_bytes, b._consumed), (3, 0))
         self.assertFalse(b._credits)
         b._event()
-        self.assertEqual(b._credits[0], (3, 0))
+        self.assertFalse(b._credits)
+        frame(a, b, direct(2, b'def'))
+        with patch.object(s, 'CREDIT_CONNECTION_STEP', 6):
+            b._event()
+        plain, action = b._next_frame()
+        self.assertEqual(s._decode(plain), (s.CREDIT, 6, 0, 0))
+        b._commit_frame(action)
+        self.assertFalse(b._credits)
+        a, b = pair()
         a._sent_bytes = 3
         frame(b, a, bytes([s.CREDIT])+struct.pack('!QQQ', 3, 0, 0))
         frame(b, a, bytes([s.CREDIT])+struct.pack('!QQQ', 1, 0, 0))
@@ -429,6 +439,17 @@ class SessionState(unittest.TestCase):
         self.assertEqual(a._data._Records__failed, before)
         self.assertFalse(a._events)
 
+    def test_ack_seals_only_once_for_multiple_accepted_records(self):
+        a, b = pair()
+        first = frame(a, b, direct(1, b'a'))
+        frame(a, b, direct(2, b'b'))
+        feed(b, first)
+        self.assertEqual(b._feedback_next, 0)
+        self.assertIsNone(b._ack_image)
+        b._send_ack(time.monotonic() + 1)
+        self.assertEqual(b._feedback_next, 1)
+        self.assertEqual(b._ack_plain, acknowledgment(2))
+
     def test_duplicate_ack_is_exact_and_does_not_allocate_new_record(self):
         a, b = pair()
         raw = frame(a, b, direct(1, b'x'))
@@ -441,6 +462,21 @@ class SessionState(unittest.TestCase):
         feed(b, altered)
         self.assertEqual(b._feedback_next, count)
 
+    def test_deadline_index_discards_replaced_and_acknowledged_entries(self):
+        a, _ = pair()
+        a._pending[1] = s._Sent(b'first', s.DIRECT)
+        a._pending[2] = s._Sent(b'second', s.DIRECT)
+        a._schedule_deadline(1, 1.)
+        a._schedule_deadline(2, 2.)
+        a._schedule_deadline(1, 3.)
+        self.assertEqual(a._timer(), 2.)
+        a._pending.pop(2)
+        self.assertEqual(a._timer(), 3.)
+        for deadline in range(4, 300):
+            a._schedule_deadline(1, float(deadline))
+        self.assertLessEqual(len(a._deadlines), 2 * len(a._pending) + 64)
+        self.assertEqual(a._timer(), 299.)
+
     def test_retries_are_identical_and_single_rescue_respects_congestion(self):
         a, _ = pair()
         a.queue_direct(b'first')
@@ -449,7 +485,8 @@ class SessionState(unittest.TestCase):
         end = time.monotonic()+30
         a._send_one(end); a._send_one(end)
         original = a._pending[0].raw
-        for entry in a._pending.values(): entry.deadline = 0
+        for number in a._pending:
+            a._schedule_deadline(number, 0)
         a._tokens = 2*s.SMSS
         a._send_one(end)
         self.assertEqual(a._pending[0].raw, original)
@@ -515,6 +552,26 @@ class SessionState(unittest.TestCase):
             self.assertFalse(a._pending)
             self.assertFalse(a.stats['recovery_active'])
             self.assertEqual(a._srtt, sample)  # Repaired records are ambiguous.
+
+    def test_cached_fast_loss_timer_updates_when_new_feedback_removes_candidate(self):
+        clock = [10.]
+        with patch.object(s.time, 'monotonic', side_effect=lambda: clock[0]):
+            a, _ = pair()
+            a._cwnd = 12000
+            for _ in range(4):
+                a.queue_direct(b'x')
+                a._tokens = 2400
+                self.assertTrue(a._send_one(20)[1])
+            clock[0] = 10.05
+            a._acknowledge(acknowledgment(0, 0b1110))
+            expected = a._loss_timer()
+            self.assertGreater(expected, clock[0])
+            with patch.object(a, '_loss_candidates', wraps=a._loss_candidates) as scan:
+                a._fast_loss(clock[0])
+                self.assertEqual(a._loss_timer(), expected)
+                scan.assert_not_called()
+            a._acknowledge(acknowledgment(4))
+            self.assertEqual(a._loss_timer(), float('inf'))
 
     def test_duplicate_ack_and_short_reordering_never_create_fast_loss(self):
         clock = [10.]
@@ -630,7 +687,57 @@ class SessionState(unittest.TestCase):
         self.assertIsNone(a._next_frame())
         a._credits[0] = 0, 0
         plain, action = a._next_frame()
-        self.assertEqual((plain[0], action), (s.CREDIT, ('credit', 0)))
+        self.assertEqual((plain[0], action), (s.CREDIT, ('credit', 0, 0, 0)))
+
+    def test_expired_write_tick_reschedules_the_exact_sealed_record(self):
+        a, _ = pair()
+        a.queue_direct(b'payload')
+        deadline = time.monotonic() + 1
+        with patch.object(t, '_write', side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                a._send_one(deadline)
+        staged = a._pending[0]
+        self.assertEqual(staged.attempts, 0)
+        self.assertEqual(a._flight, 0)
+        self.assertEqual(a._timer(), float('inf'))
+        self.assertEqual(list(a._repairs), [0])
+        with patch.object(t, '_write') as write:
+            self.assertTrue(a._send_one(deadline)[1])
+        write.assert_called_once_with(a.sock, a.addr, staged.raw, deadline)
+        self.assertEqual(staged.attempts, 1)
+        self.assertEqual(a._tx_next, 1)
+        self.assertEqual(a.stats['retransmissions'], 0)
+        self.assertFalse(a._repairs)
+
+    def test_expired_write_tick_keeps_authenticated_feedback_pending(self):
+        a, b = pair()
+        frame(a, b, direct(1, b'body'))
+        self.assertIsNone(b._ack_image)
+        deadline = time.monotonic() + 1
+        with patch.object(t, '_write', side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                b._send_ack(deadline)
+        self.assertTrue(b._ack_due)
+        image = b._ack_image
+        self.assertIsNotNone(image)
+        self.assertEqual(b._feedback_next, 1)
+        with patch.object(t, '_write') as write:
+            b._send_ack(deadline)
+        write.assert_called_once_with(b.sock, b.addr, image, deadline)
+        self.assertFalse(b._ack_due)
+
+    def test_flush_poll_returns_after_authenticated_ack_without_application_event(self):
+        a, b = pair()
+        a.queue_direct(b'receipt')
+        end = time.monotonic() + 5
+        self.assertTrue(a._send_one(end)[1])
+        raw = b._feedback.seal(acknowledgment(1))
+        kind, sid, body = w.parse(raw)
+        with patch.object(t, 'read_packet', return_value=(a.addr, kind, sid, body, raw)) as read:
+            self.assertIsNone(a.poll_until_flushed(end))
+        read.assert_called_once()
+        self.assertFalse(a.pending)
+        self.assertEqual(a._feedback_next, 0)
 
     def test_poll_tick_preserves_crypto_and_close_ack_precedes_event(self):
         with t.udp() as sock:
@@ -692,7 +799,8 @@ class SessionState(unittest.TestCase):
         feed(a, b._feedback.seal(ack))
         self.assertFalse(a._events)
         self.assertFalse(a.pending)
-        cached = a._ack_image
+        self.assertEqual(a._feedback_next, feedback + 1)
+        cached, feedback = a._ack_image, a._feedback_next
         feed(a, old)
         self.assertEqual((a._ack_image, a._feedback_next), (cached, feedback))
         self.assertTrue(a._ack_due)
@@ -763,6 +871,42 @@ class SessionSocketTests(unittest.TestCase):
         cls.client_key = MLDSA65PrivateKey.generate()
         cls.server_key = MLDSA65PrivateKey.generate()
 
+    def test_hybrid_session_recovers_two_lost_init_fragments_before_deadline(self):
+        class DropInitFragment:
+            def __init__(self, sock):
+                self.sock = sock
+                self.fragment = None
+                self.attempts = 0
+
+            def __getattr__(self, name):
+                return getattr(self.sock, name)
+
+            def sendto(self, raw, addr):
+                kind, _, _ = w.parse(raw, 2)
+                if kind == w.INIT:
+                    if self.fragment is None:
+                        self.fragment = raw
+                    if raw == self.fragment:
+                        self.attempts += 1
+                        if self.attempts <= 2:
+                            return len(raw)
+                return self.sock.sendto(raw, addr)
+
+        with t.udp() as listener, t.udp() as client_socket:
+            listener.bind(("127.0.0.1", 0))
+            sender = DropInitFragment(client_socket)
+
+            def accept():
+                with s.accept(listener, self.server_key, self.client_key.public_key(), 4, suite=2):
+                    return
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                accepted = pool.submit(accept)
+                with s.connect(sender, listener.getsockname(), self.client_key,
+                               self.server_key.public_key(), 3, suite=2):
+                    self.assertEqual(sender.attempts, 3)
+                accepted.result()
+
     def live(self, client_work, server_work, *, ipv6=False, drop_ready=False, faults=False, drop_close_ack=False, drop_sequence=0):
         family, host = (socket.AF_INET6, '::1') if ipv6 else (socket.AF_INET, '127.0.0.1')
         try:
@@ -820,6 +964,17 @@ class SessionSocketTests(unittest.TestCase):
             self.assertGreaterEqual(len(server_sock.close_acks), 2)
             self.assertTrue(all(raw == server_sock.close_acks[0] for raw in server_sock.close_acks))
         return results
+
+    def test_udp_session_lease_grows_buffers_and_restores_settings(self):
+        with t.udp() as sock:
+            sock.bind(('127.0.0.1', 0))
+            options = (socket.SO_RCVBUF, socket.SO_SNDBUF)
+            before = [sock.getsockopt(socket.SOL_SOCKET, opt) for opt in options]
+            lease, _ = s._lease(sock, self.client_key, self.server_key.public_key(), listening=True)
+            with lease:
+                during = [sock.getsockopt(socket.SOL_SOCKET, opt) for opt in options]
+            self.assertTrue(all(new >= old for old, new in zip(before, during)))
+            self.assertEqual([sock.getsockopt(socket.SOL_SOCKET, opt) for opt in options], before)
 
     def test_real_duplex_streams_credit_cancel_and_direct(self):
         for ipv6 in (False, True):
