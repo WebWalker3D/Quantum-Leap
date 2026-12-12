@@ -48,6 +48,7 @@ SMSS = 1200
 MAX_CWND = 1 << 20
 CELL_OVERHEAD = w.HEADER.size + 8 + 16 + 1 + DATA_FIELDS.size
 WAITS = (1., 2., 4., 4., 4., 4.)
+SESSION_WAITS = (.4, .8, 1.6, 3.2, 4., 4.)
 HANDSHAKE_SPACING = .001
 RESPACING = .1
 HORIZON = 26.
@@ -221,9 +222,9 @@ class _FlightTimeout(TimeoutError):
     pass
 
 
-def exchange(sock, addr, sid, outgoing, accept, end, collector=None, *, suite=1):
+def exchange(sock, addr, sid, outgoing, accept, end, collector=None, *, suite=1, waits=None):
     w.validate_suite(suite)
-    for wait in WAITS:
+    for wait in WAITS if waits is None else waits:
         try:
             flight(sock, addr, outgoing, end)
         except TimeoutError as exc:
@@ -296,7 +297,7 @@ class _ProofBudget:
             return None
 
 
-def _handshake(sock, addr, identity, peer, carrier, service, budget, end, *, suite=1):
+def _handshake(sock, addr, identity, peer, carrier, service, budget, end, *, suite=1, waits=None):
     _check_suite(sock, suite)
     sid = os.urandom(16)
     probe = w.packet(w.PROBE, sid, bytes(40), suite)
@@ -305,7 +306,7 @@ def _handshake(sock, addr, identity, peer, carrier, service, budget, end, *, sui
         if kind == w.RETRY and len(body) == 40:
             return body
 
-    cookie_value = exchange(sock, addr, sid, [probe], retry, end, suite=suite)
+    cookie_value = exchange(sock, addr, sid, [probe], retry, end, suite=suite, waits=waits)
     pending = crypto._ClientOffer(identity, peer, sid, cookie_value, carrier, service, suite=suite)
     offer = [w.packet(w.INIT, sid, cookie_value + f, suite) for f in w.fragments(pending.hello)]
     collector = _TimedCollector(w.server_size(suite))
@@ -321,14 +322,14 @@ def _handshake(sock, addr, identity, peer, carrier, service, budget, end, *, sui
                     raise _FlightTimeout("SERVER collector expired during verification")
                 return result
 
-    auth, provisional = exchange(sock, addr, sid, offer, response, end, collector, suite=suite)
+    auth, provisional = exchange(sock, addr, sid, offer, response, end, collector, suite=suite, waits=waits)
     packets = [w.packet(w.AUTH, sid, f, suite) for f in w.fragments(auth)]
 
     def established(kind, _body, raw):
         if kind == w.RECORD:
             return provisional.confirm(raw)
 
-    return sid, exchange(sock, addr, sid, packets, established, end, suite=suite)
+    return sid, exchange(sock, addr, sid, packets, established, end, suite=suite, waits=waits)
 
 
 def _sequence(raw):

@@ -39,7 +39,7 @@ import time
 
 
 class Proxy:
-    def __init__(self, server, ipv6, suite=1):
+    def __init__(self, server, ipv6, suite=1, *, drop_init_twice=False, record_faults=True):
         self.server = server
         self.suite = suite
         self.sock = socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_DGRAM)
@@ -50,6 +50,9 @@ class Proxy:
         self.actions = defaultdict(int)
         self.held = []
         self.base = None
+        self.drop_init_twice = drop_init_twice
+        self.record_faults = record_faults
+        self.init_fragment = None
         self.error = None
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
@@ -85,7 +88,15 @@ class Proxy:
                     destination = self.server
                 if len(packet) > 1200:
                     raise RuntimeError("datagram ceiling exceeded")
-                if len(packet) >= 47 and packet[:7] == b"QLP5\x05" + bytes((self.suite, 6)):
+                if (self.drop_init_twice and not from_server
+                        and packet[:7] == b"QLP5\x05" + bytes((self.suite, 3))):
+                    if self.init_fragment is None:
+                        self.init_fragment = packet
+                    if packet == self.init_fragment and self.actions["dropped_init_fragment"] < 2:
+                        self.actions["dropped_init_fragment"] += 1
+                        continue
+                if (self.record_faults and len(packet) >= 47
+                        and packet[:7] == b"QLP5\x05" + bytes((self.suite, 6))):
                     sid = packet[7:23]
                     sequence = int.from_bytes(packet[23:31], "big")
                     key = (from_server, sid, sequence)
@@ -168,8 +179,10 @@ def exchange(receiver, sender, keys, directory, mode, data, basis, args, label):
                 if match is None:
                     raise RuntimeError(f"cannot parse listener endpoint: {line}")
                 number = int(match[1])
-                if args.faults:
-                    proxy = Proxy((host, number), args.ipv6, getattr(args, "suite", 1))
+                drop_init_twice = getattr(args, "drop_init_twice", False)
+                if args.faults or drop_init_twice:
+                    proxy = Proxy((host, number), args.ipv6, getattr(args, "suite", 1),
+                                  drop_init_twice=drop_init_twice, record_faults=args.faults)
                     number = proxy.port
                 port = ["--port", str(number)]
             started = time.monotonic()
@@ -198,8 +211,10 @@ def exchange(receiver, sender, keys, directory, mode, data, basis, args, label):
             if mode == "shard" and not args.literal and tx["encoded_bytes"] >= len(data)*args.repeat:
                 raise RuntimeError("shifted-content fixture did not save representation bytes")
             observed = dict(proxy.actions) if proxy else {}
-            if proxy and observed.get("dropped_ready") != 1:
+            if args.faults and observed.get("dropped_ready") != 1:
                 raise RuntimeError("bootstrap loss injection was not exercised")
+            if getattr(args, "drop_init_twice", False) and observed.get("dropped_init_fragment") != 2:
+                raise RuntimeError("both INIT fragment drops must be exercised")
             return {"case": label, "logical_bytes": tx["logical_bytes"], "encoded_bytes": tx["encoded_bytes"],
                     "verified": tx["verified"], "handshakes": 1, "elapsed_seconds": round(elapsed, 4),
                     "client_stats": tx["stats"], "server_stats": rx["stats"], "faults": observed}
@@ -222,6 +237,8 @@ def main():
     parser.add_argument("--ipv6", action="store_true")
     parser.add_argument("--ip-protocol", type=int, choices=(253, 254))
     parser.add_argument("--faults", action="store_true")
+    parser.add_argument("--drop-init-twice", action="store_true",
+                        help="drop the same INIT fragment twice")
     parser.add_argument("--wrong-basis", action="store_true")
     parser.add_argument("--wrong-context", action="store_true")
     parser.add_argument("--literal", action="store_true")
@@ -229,7 +246,7 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.repeat <= 128 or not 65536 <= args.size <= 64*1024*1024-64 or not 0 < args.timeout <= 3600:
         parser.error("repeat 1..128, size 65536..67108800, timeout 0..3600 are required")
-    if args.faults and args.ip_protocol:
+    if (args.faults or args.drop_init_twice) and args.ip_protocol:
         parser.error("fault proxy requires UDP")
     if args.wrong_basis and (args.mode != "shard" or args.literal or args.wrong_context):
         parser.error("wrong-basis requires Shard mode without literal or wrong-context")

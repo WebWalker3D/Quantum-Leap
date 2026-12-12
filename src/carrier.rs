@@ -176,6 +176,28 @@ pub fn deadline(seconds: f64) -> io::Result<Instant> {
         .ok_or_else(|| invalid("timeout exceeds supported range"))
 }
 
+/// Requested kernel datagram queue depth per direction. One 1 KB record costs
+/// about 2.3 KB of socket accounting, so the common 208 KiB default holds fewer
+/// records than one 256 KiB stream window and bursts become false loss. The
+/// kernel caps this at net.core.{r,w}mem_max; raise those for full effect.
+pub const SOCKET_BUFFER: usize = 4 << 20;
+
+/// Best effort: grow, never shrink, and never fail the bind over buffer policy.
+fn grow_buffers(socket: &Socket) {
+    if socket
+        .recv_buffer_size()
+        .is_ok_and(|size| size < SOCKET_BUFFER)
+    {
+        let _ = socket.set_recv_buffer_size(SOCKET_BUFFER);
+    }
+    if socket
+        .send_buffer_size()
+        .is_ok_and(|size| size < SOCKET_BUFFER)
+    {
+        let _ = socket.set_send_buffer_size(SOCKET_BUFFER);
+    }
+}
+
 impl Carrier {
     pub fn bind(address: impl Into<SocketAddr>, protocol: Option<u8>) -> io::Result<Self> {
         Self::bind_with_suite(address, protocol, wire::Suite::Legacy)
@@ -229,6 +251,7 @@ impl Carrier {
                 set_ip_mtu_discover(&socket, Ipv4PathMtuDiscovery::DO)?;
             }
         }
+        grow_buffers(&socket);
         socket.bind(&address.into())?;
         Ok(Self {
             socket: socket.into(),
