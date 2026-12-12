@@ -16,6 +16,14 @@ ESTABLISHED is server base-record sequence 0. The client then transmits OPEN at
 client base-record sequence 0. The server accepts a session only on this valid
 authenticated OPEN, and transmits READY at server base-record sequence 1.
 
+For QLS6, the initiator waits 400, 800, 1600, 3200, 4000 and 4000 ms
+after each base handshake flight, with each wait capped by the original
+operation deadline. This lets short-deadline callers retry a lost flight
+twice in 1.2 seconds plus fragment spacing. Retries keep the original
+flight bytes, six-send ceiling, proof budgets, responder spacing and
+admission limits. This is a local timing policy and changes no wire
+encoding or non-session service timing.
+
 ```
 PROFILE = u32(32768) || u32(16384) || u32(1048576)
 CONTEXT = "QLS6" || 0x01 || PROFILE

@@ -26,13 +26,16 @@ its cached ACK. Releasing the carrier ends that recovery opportunity.
 """
 from collections import OrderedDict, deque
 from contextlib import ExitStack
+from heapq import heapify, heappop, heappush
 from dataclasses import dataclass, field
 from enum import IntEnum
 import hashlib
 import hmac
 import math
 import os
+import socket
 import struct
+import sys
 import time
 
 from cryptography.exceptions import InvalidTag
@@ -58,6 +61,9 @@ MAX_ATTEMPTS = 6
 SMSS = 1200
 MAX_CWND = 1 << 20
 FEEDBACK_INTERVAL = .001
+CREDIT_STREAM_STEP = STREAM_CREDIT // 8
+CREDIT_CONNECTION_STEP = CONNECTION_CREDIT // 8
+RTO_CLOCK_GRANULARITY = .010
 _WEIGHTS = (0,) * 8 + (1,) * 4 + (2,)
 DIRECT, STREAM_OPEN, STREAM_DATA, STREAM_FIN, STREAM_RESET, CREDIT, CLOSE = range(1, 8)
 ACK = 0x80
@@ -100,6 +106,7 @@ class _Stream:
     rx_final: object = None
     rx_reset: object = None
     rx_finished: bool = False
+    rx_advertised: int = 0
 
 
 @dataclass
@@ -225,18 +232,21 @@ class Connection(crypto._Owned):
         self._events = deque()
         self._rx_items = 0
         self._sent_bytes = self._peer_consumed = 0
-        self._received_bytes = self._consumed = 0
+        self._received_bytes = self._consumed = self._advertised = 0
         self._tx_next, self._rx_base = 0, 0
         self._pending, self._repairs = OrderedDict(), OrderedDict()
+        self._deadlines = []
+        self._charged = OrderedDict()
         self._rescue = None
         self._serial, self._evidence = 0, []
+        self._oldest_loss_candidate = None
         self._recover_through, self._after_timeout = None, False
         self._fast_loss_records = self._fast_retransmissions = 0
         self._timeout_events = self._recovery_events = 0
         self._rx_seen = set()
         self._received_images, self._echoes = OrderedDict(), OrderedDict()
         self._ack_plain = self._ack_image = None
-        self._ack_due = False
+        self._ack_due = self._ack_stale = False
         self._feedback_next = 0
         self._feedback_at = 0.
         self._schedule_slot = 0
@@ -270,6 +280,9 @@ class Connection(crypto._Owned):
     def _abort(self, error):
         self._failure = error
         self._pending.clear()
+        self._charged.clear()
+        self._oldest_loss_candidate = None
+        self._deadlines.clear()
         self._repairs.clear()
         self._rescue = self._recover_through = None
         self._opens.clear()
@@ -452,8 +465,10 @@ class Connection(crypto._Owned):
             state = self._streams[identifier]
             control = bytes([STREAM_OPEN]) + struct.pack("!QB", identifier, state.priority), ("open", identifier)
         elif self._credits:
-            stream, (connection, consumed) = next(iter(self._credits.items()))
-            control = bytes([CREDIT]) + struct.pack("!QQQ", connection, stream, consumed), ("credit", stream)
+            stream = next(iter(self._credits))
+            consumed = self._streams[stream].rx_consumed if stream else 0
+            control = (bytes([CREDIT]) + struct.pack("!QQQ", self._consumed, stream, consumed),
+                       ("credit", stream, self._consumed, consumed))
         else:
             for identifier, state in self._streams.items():
                 if state.tx_terminal_sent or (state.local and not state.open_acked):
@@ -468,17 +483,20 @@ class Connection(crypto._Owned):
         if control is not None and self._control_burst < 8:
             return control
         application_room = not self._pending or self._tx_next < next(iter(self._pending)) + SPAN - CONTROL_SLOTS
-        for advance in range(len(_WEIGHTS)) if application_room else ():
+        runnable = ([], [], [])
+        if application_room and self._queued_items:
+            available = CONNECTION_CREDIT + self._peer_consumed - self._sent_bytes
+            for priority, queue in enumerate(self._direct):
+                if queue and len(queue[0][1]) <= available:
+                    runnable[priority].append(0)
+            for identifier, state in self._streams.items():
+                if (state.queue and (not state.local or state.open_acked)
+                        and len(state.queue[0]) <= min(available, STREAM_CREDIT + state.tx_consumed - state.tx_dispatched)):
+                    runnable[state.priority].append(identifier)
+        for advance in range(len(_WEIGHTS)) if any(runnable) else ():
             slot = (self._schedule_slot + advance) % len(_WEIGHTS)
             priority = _WEIGHTS[slot]
-            available = CONNECTION_CREDIT + self._peer_consumed - self._sent_bytes
-            channels = []
-            if self._direct[priority] and len(self._direct[priority][0][1]) <= available:
-                channels.append(0)
-            for identifier, state in self._streams.items():
-                if (state.priority == priority and state.queue and (not state.local or state.open_acked)
-                        and len(state.queue[0]) <= min(available, STREAM_CREDIT + state.tx_consumed - state.tx_dispatched)):
-                    channels.append(identifier)
+            channels = runnable[priority]
             if not channels:
                 continue
             after = [identifier for identifier in channels if identifier > self._schedule_channel[priority]]
@@ -509,7 +527,10 @@ class Connection(crypto._Owned):
             self._streams[identifier].open_sent = True
             return STREAM_OPEN, identifier
         if kind == "credit":
-            del self._credits[action[1]]
+            _, stream, self._advertised, consumed = action
+            del self._credits[stream]
+            if stream:
+                self._streams[stream].rx_advertised = consumed
             return CREDIT, 0
         if kind in ("fin", "reset"):
             self._streams[action[1]].tx_terminal_sent = True
@@ -534,7 +555,9 @@ class Connection(crypto._Owned):
         return self._cwnd / max(.001, self._srtt if self._srtt is not None else .1)
 
     def _refresh(self, now):
-        self._tokens = min(2 * SMSS, self._tokens + max(0., now - self._token_time) * self._rate)
+        rate = self._rate
+        capacity = max(2 * SMSS, min(64 * SMSS, rate * .002))
+        self._tokens = min(capacity, self._tokens + max(0., now - self._token_time) * rate)
         self._token_time = now
 
     def _sample(self, rtt):
@@ -546,10 +569,26 @@ class Connection(crypto._Owned):
         else:
             self._rttvar = .75 * self._rttvar + .25 * abs(self._srtt - rtt)
             self._srtt = .875 * self._srtt + .125 * rtt
-        self._rto = max(.2, min(4., self._srtt + max(.001, 4 * self._rttvar)))
+        self._rto = max(.2, min(4., self._srtt + max(RTO_CLOCK_GRANULARITY, 4 * self._rttvar)))
 
     def _timer(self):
-        return min((entry.deadline for entry in self._pending.values()), default=math.inf)
+        while self._deadlines:
+            deadline, sequence = self._deadlines[0]
+            entry = self._pending.get(sequence)
+            if entry is not None and entry.deadline == deadline:
+                return deadline
+            heappop(self._deadlines)
+        return math.inf
+
+    def _schedule_deadline(self, sequence, deadline):
+        self._pending[sequence].deadline = deadline
+        heappush(self._deadlines, (deadline, sequence))
+        # ACKs and fast repairs can leave stale entries behind a live minimum.
+        # Compact periodically to keep the index bounded by the pending window.
+        if len(self._deadlines) > 2 * len(self._pending) + 64:
+            self._deadlines = [(entry.deadline, number) for number, entry in self._pending.items()
+                               if entry.deadline != math.inf]
+            heapify(self._deadlines)
 
     def _enter_recovery(self):
         if self._recover_through is None:
@@ -566,18 +605,29 @@ class Connection(crypto._Owned):
         if self._rescue is not None or len(self._evidence) < 3:
             return ()
         cutoff = self._evidence[0]
-        return ((number, entry) for number, entry in self._pending.items()
-                if entry.charge and entry.transmission < cutoff
-                and (self._recover_through is None or entry.fast_episode != self._recover_through))
+        return self._charged_before(cutoff)
+
+    def _charged_before(self, cutoff):
+        for number in self._charged:
+            entry = self._pending[number]
+            if entry.transmission >= cutoff:
+                break
+            if self._recover_through is None or entry.fast_episode != self._recover_through:
+                yield number, entry
 
     def _loss_timer(self):
-        delay = self._loss_delay()
-        return min((entry.last_sent + delay for _, entry in self._loss_candidates()), default=math.inf)
+        oldest = self._oldest_loss_candidate
+        if oldest is None:
+            oldest = min((entry.last_sent for _, entry in self._loss_candidates()), default=math.inf)
+            self._oldest_loss_candidate = oldest
+        return oldest + self._loss_delay() if oldest != math.inf else math.inf
 
     def _recovery_timer(self):
         return min(self._timer(), self._loss_timer())
 
     def _fast_loss(self, now):
+        if now < self._loss_timer():
+            return
         delay = self._loss_delay()
         eligible = [(number, entry) for number, entry in self._loss_candidates()
                     if now >= entry.last_sent + delay]
@@ -585,21 +635,26 @@ class Connection(crypto._Owned):
             self._enter_recovery()
             self._flight -= entry.charge
             entry.charge = 0
+            del self._charged[number]
             entry.fast_episode, entry.fast_repair = self._recover_through, True
             # Keep the original deadline while a repair waits for congestion
             # space. RTO remains the bounded escape from a stalled flight.
             self._repairs[number] = None
             self._fast_loss_records += 1
         if eligible:
+            self._oldest_loss_candidate = None
             self._repairs = OrderedDict.fromkeys(sorted(self._repairs))
 
     def _timeout(self):
+        self._oldest_loss_candidate = None
         self._enter_recovery()
         self._cwnd = float(SMSS)
         self._rto = min(4., self._rto * 2)
         self._after_timeout = True
         self._timeout_events += 1
         self._flight = 0
+        self._deadlines.clear()
+        self._charged.clear()
         self._repairs = OrderedDict.fromkeys(self._pending)
         self._rescue = next(iter(self._pending), None)
         for entry in self._pending.values():
@@ -655,36 +710,53 @@ class Connection(crypto._Owned):
             entry = _Sent(raw, kind, stream)
             self._pending[sequence] = entry
             self._remember_echo(raw)
-        else:
-            self._retransmissions += 1
-            self._fast_retransmissions += int(entry.fast_repair)
-            self._repairs.pop(sequence, None)
-        self._serial += 1
-        entry.transmission, entry.fast_repair = self._serial, False
-        entry.attempts += 1
-        entry.last_sent, entry.deadline, entry.charge = now, now + self._rto, cost
-        self._flight += cost
-        self._tokens -= cost
         try:
             t._write(self.sock, self.addr, raw, end)
+        except TimeoutError:
+            # Poll ticks are soft. Keep the exact sealed record scheduled for
+            # the next tick, without charging flight or a physical attempt.
+            self._repairs[sequence] = None
+            self._repairs.move_to_end(sequence, last=False)
+            raise
         except OSError as exc:
             if exc.errno not in t.ASYNC_ROUTE_ERRORS:
                 raise
-        return min(self._recovery_timer(), now), True
+        if entry.attempts:
+            self._retransmissions += 1
+            self._fast_retransmissions += int(entry.fast_repair)
+        self._repairs.pop(sequence, None)
+        self._serial += 1
+        entry.transmission, entry.fast_repair = self._serial, False
+        entry.attempts += 1
+        entry.last_sent, entry.charge = now, cost
+        self._schedule_deadline(sequence, now + self._rto)
+        self._charged[sequence] = None
+        self._flight += cost
+        self._tokens -= cost
+        return now, True
 
     def _acknowledge(self, plain):
         base, mask = _decode_ack(plain, self._tx_next)
         now = time.monotonic()
-        newly = [sequence for sequence in self._pending
-                 if sequence < base or (sequence >= base and (mask >> (sequence - base)) & 1)]
+        newly = []
+        limit = base + mask.bit_length()
+        for sequence in self._pending:
+            if sequence >= limit:
+                break
+            if sequence < base or (mask >> (sequence - base)) & 1:
+                newly.append(sequence)
         if not newly:
             return
+        # A new ACK can remove a candidate or move the evidence cutoff.
+        # Fresh sends and repairs have serials newer than all witnesses.
+        self._oldest_loss_candidate = None
         self._refresh(now)
         growth, sample = 0, None
         recovering = self._recover_through is not None
         retarget_rescue = False
         for sequence in newly:
             entry = self._pending.pop(sequence)
+            self._charged.pop(sequence, None)
             self._repairs.pop(sequence, None)
             if sequence == self._rescue:
                 retarget_rescue = entry.charge == 0
@@ -717,6 +789,9 @@ class Connection(crypto._Owned):
         self._fast_loss(now)
         if self._close_acked:
             self._pending.clear()
+            self._charged.clear()
+            self._oldest_loss_candidate = None
+            self._deadlines.clear()
             self._repairs.clear()
             self._rescue = None
             self._recover_through = None
@@ -778,11 +853,15 @@ class Connection(crypto._Owned):
             if missing < 0 or self._received_bytes + missing > CONNECTION_CREDIT + self._consumed:
                 raise crypto.ProtocolError("RESET exceeds connection credit")
 
-    def _credit(self, identifier):
+    def _credit(self, identifier, *, force=False):
         if self._close_sent or self._close_acked or self._remote_closed:
             return
-        consumed = self._streams[identifier].rx_consumed if identifier else 0
-        self._credits[identifier] = self._consumed, consumed
+        state = self._streams[identifier] if identifier else None
+        if force or (state is not None and state.rx_final is None
+                     and state.rx_consumed - state.rx_advertised >= CREDIT_STREAM_STEP):
+            self._credits[identifier] = None
+        elif not self._credits and self._consumed - self._advertised >= CREDIT_CONNECTION_STEP:
+            self._credits[0] = None
 
     def _finish_receive(self, identifier, state):
         if (state.rx_final is not None and state.rx_prefix == state.rx_final
@@ -841,7 +920,7 @@ class Connection(crypto._Owned):
             self._events = kept
             state.rx_received = state.rx_consumed = state.rx_prefix = state.rx_maximum = final
             state.rx_final, state.rx_reset, state.rx_finished = final, code, True
-            self._credit(identifier)
+            self._credit(identifier, force=True)
             self._events.append(Event("StreamReset", stream=identifier, code=code, offset=final))
         elif kind == CREDIT:
             _, connection, identifier, consumed = frame
@@ -857,6 +936,9 @@ class Connection(crypto._Owned):
                 # must leave before that event even inside the response interval.
                 self._feedback_at = 0.
                 self._pending.clear()
+                self._charged.clear()
+                self._oldest_loss_candidate = None
+                self._deadlines.clear()
                 self._repairs.clear()
                 self._rescue = self._recover_through = None
                 self._flight = 0
@@ -878,30 +960,40 @@ class Connection(crypto._Owned):
         return bytes([ACK]) + struct.pack("!QH", self._rx_base, len(bitmap)) + bitmap
 
     def _schedule_ack(self, *, fresh):
+        if fresh:
+            self._ack_stale = True
+        elif not self._ack_stale and self._snapshot() != self._ack_plain:
+            raise crypto.ProtocolError("duplicate changed the ACK state")
+        self._ack_due = True
+
+    def _seal_ack(self):
+        if not self._ack_stale:
+            return
         plain = self._snapshot()
         if plain != self._ack_plain:
-            if not fresh:
-                raise crypto.ProtocolError("duplicate changed the ACK state")
             if self._feedback_next >= RECORD_LIMIT - CLOSE_RESERVE:
                 raise crypto.SecurityLimitError("session feedback record budget exhausted")
-            self._ack_image = self._feedback.seal(plain)
-            if t._sequence(self._ack_image) != self._feedback_next:
+            image = self._feedback.seal(plain)
+            if t._sequence(image) != self._feedback_next:
                 raise crypto.ProtocolError("feedback lane counter diverged")
             self._feedback_next += 1
-            self._ack_plain = plain
-            self._remember_echo(self._ack_image)
-        self._ack_due = True
+            self._ack_image, self._ack_plain = image, plain
+            self._remember_echo(image)
+        self._ack_stale = False
 
     def _send_ack(self, end):
         now = time.monotonic()
         if self._ack_due and now >= self._feedback_at:
-            self._feedback_at = now + FEEDBACK_INTERVAL
-            self._ack_due = False
+            self._seal_ack()
             try:
                 t._write(self.sock, self.addr, self._ack_image, end)
             except OSError as exc:
                 if exc.errno not in t.ASYNC_ROUTE_ERRORS:
                     raise
+            # A scheduling tick can expire inside the write. Leave the
+            # authenticated ACK pending for the next pump in that case.
+            self._feedback_at = now + FEEDBACK_INTERVAL
+            self._ack_due = False
         return self._feedback_at if self._ack_due else math.inf
 
     def _receive(self, packet, end):
@@ -975,6 +1067,18 @@ class Connection(crypto._Owned):
         Closed leaves the ACK cache usable until release. Applications may keep
         polling for a bounded linger to answer a peer's final-record retries.
         """
+        return self._poll(deadline, stop_when_flushed=False)
+
+    @crypto._exclusive
+    def poll_until_flushed(self, deadline):
+        """Drive until an event, flushed transport work or the deadline.
+
+        A flush indicates transport progress only. It does not confirm an
+        application result or imply that a peer dispatched a request.
+        """
+        return self._poll(deadline, stop_when_flushed=True)
+
+    def _poll(self, deadline, *, stop_when_flushed):
         self._check_live()
         if type(deadline) not in (float, int) or not math.isfinite(deadline):
             raise ValueError("poll requires a finite absolute monotonic deadline")
@@ -1004,6 +1108,8 @@ class Connection(crypto._Owned):
                 # next poll. Existing events never depend on receiving more IO.
                 if self._events:
                     return self._event()
+                if stop_when_flushed and not self.pending:
+                    return None
                 now = time.monotonic()
                 if now >= deadline:
                     return None
@@ -1064,11 +1170,35 @@ class _SessionAdmission(t._Admission):
         return addr, sid, lanes, (raw, ready)
 
 
+def _restore_buffer(sock, option, original):
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, option, original)
+    except OSError:
+        pass
+
+
+def _grow_buffers(sock, stack):
+    """Request larger per-socket UDP buffers and restore the caller's settings."""
+    request = 4 << 20
+    scale = 2 if sys.platform.startswith("linux") else 1
+    for option in (socket.SO_RCVBUF, socket.SO_SNDBUF):
+        try:
+            before = sock.getsockopt(socket.SOL_SOCKET, option)
+            if type(before) is not int or before >= scale * request:
+                continue
+            sock.setsockopt(socket.SOL_SOCKET, option, request)
+        except OSError:
+            continue
+        stack.callback(_restore_buffer, sock, option, before // scale)
+
+
 def _lease(sock, identity, peer, *, listening):
     stack = ExitStack()
     try:
         carrier = stack.enter_context(t._lease(sock, lambda: crypto.distinct_pins(identity, peer)))
         carriers.endpoint(sock.getsockname(), t._socket_family(sock), raw=carrier not in (1, 4), bind=not listening)
+        if carrier in (1, 4):
+            _grow_buffers(sock, stack)
         return stack, carrier
     except BaseException:
         stack.close()
@@ -1086,7 +1216,7 @@ def connect(sock, addr, identity, peer, timeout=30, *, suite=1):
         for attempt in range(3):
             try:
                 sid, records = t._handshake(sock, addr, identity, peer, carrier,
-                                          crypto.service_id(SERVICE), budget, end, suite=suite)
+                                          crypto.service_id(SERVICE), budget, end, suite=suite, waits=t.SESSION_WAITS)
                 break
             except t._FlightTimeout:
                 if attempt == 2 or budget.used >= 16 or time.monotonic() >= end:
@@ -1100,7 +1230,7 @@ def connect(sock, addr, identity, peer, timeout=30, *, suite=1):
                     raise crypto.ProtocolError("invalid authenticated session READY")
             records.open(raw, validate=validate)
             return True
-        t.exchange(sock, addr, sid, [opened], ready, end, suite=suite)
+        t.exchange(sock, addr, sid, [opened], ready, end, suite=suite, waits=t.SESSION_WAITS)
         return Connection(sock, addr, sid, records.export_session(), stack)
     except BaseException:
         stack.close()
