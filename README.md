@@ -6,6 +6,14 @@ persistent application sessions. Experimental software.**
 Move large artifacts securely, resume verified data, and read the parts you need
 before the download finishes.
 
+**Quantum Leap Firewall (QLFW)** provides QL-owned packet policy, connection
+tracking and accept/drop decisions for IPv4/IPv6 TCP/UDP, plus authenticated
+peer admission and application-frame enforcement in Python QLS6. Linux NFQUEUE
+provides packet delivery; QL makes policy decisions. `qlfw demo` demonstrates the
+engine and encrypted QL sessions without modifying host networking. See the
+[firewall guide](docs/FIREWALL.md) and [example policies](examples/firewall).
+The QLdns and QLFW source features are not in the published 6.2.4 artifacts.
+
 **QLdns/1 support** supplies shared native resolution framing and validation for
 [QLdns-server](https://github.com/WebWalker3D/QLdns-server) and
 [QLdns-client](https://github.com/WebWalker3D/QLdns-client). These separately installed

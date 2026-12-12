@@ -25,7 +25,7 @@ After Closed, polling the unreleased owner can answer exact CLOSE retries from
 its cached ACK. Releasing the carrier ends that recovery opportunity.
 """
 from collections import OrderedDict, deque
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, nullcontext
 from heapq import heapify, heappop, heappush
 from dataclasses import dataclass, field
 from enum import IntEnum
@@ -211,7 +211,8 @@ def _decode_ack(plain, dispatched):
 class Connection(crypto._Owned):
     """Single-thread/process owner of a persistent authenticated connection."""
 
-    def __init__(self, sock, addr, base_sid, lanes, stack=None, *, server=False, opening=None):
+    def __init__(self, sock, addr, base_sid, lanes, stack=None, *, server=False, opening=None,
+                 guard=None):
         super().__init__()
         self.sock, self.addr, self._base_sid = sock, addr, base_sid
         self._data, self._feedback = lanes
@@ -221,6 +222,7 @@ class Connection(crypto._Owned):
         self._data_sid = _lane_sid(base_sid, b"QLS6/data", self.__suite)
         self._feedback_sid = _lane_sid(base_sid, b"QLS6/feedback", self.__suite)
         self._stack, self._released, self._failure = stack, False, None
+        self._guard = guard
         self._server, self._opening = bool(server), opening
         self._ready_next = 0.
         self._streams = {}
@@ -267,6 +269,38 @@ class Connection(crypto._Owned):
             raise RuntimeError("session carrier lease is released")
         if self._failure is not None:
             raise RuntimeError("session is closed after failure") from self._failure
+        if self._guard is not None:
+            try:
+                self._guard.check_active()
+            except Exception as exc:
+                self._abort(exc)
+                raise
+
+    def _firewall_frame(self, kind, size=0, *, outbound=False):
+        """A policy denial is terminal; silently dropping stream bytes is unsafe."""
+        if self._guard is not None:
+            try:
+                self._guard.check_frame(kind, size, outbound=outbound)
+            except Exception as exc:
+                self._abort(exc)
+                raise
+
+    @contextmanager
+    def _firewall_boundary(self):
+        """Commit one send/delivery atomically with firewall policy replacement."""
+        with ExitStack() as stack:
+            if self._guard is not None:
+                try:
+                    stack.enter_context(self._guard.decision_boundary())
+                except Exception as exc:
+                    self._abort(exc)
+                    raise
+            yield
+
+    def _release_guard(self):
+        if self._guard is not None:
+            guard, self._guard = self._guard, None
+            guard.close()
 
     def _check_application(self):
         self._check_live()
@@ -299,6 +333,7 @@ class Connection(crypto._Owned):
         self._release()
 
     def _release(self):
+        self._release_guard()
         if not self._released:
             self._released = True
             if self._stack is not None:
@@ -380,6 +415,7 @@ class Connection(crypto._Owned):
         self._reserve(len(data), 1)
         if self._next_direct > MAX_OFFSET:
             raise crypto.SecurityLimitError("Direct ID space exhausted")
+        self._firewall_frame("direct", len(data), outbound=True)
         identifier = self._next_direct
         self._next_direct += 1
         self._direct[priority].append((identifier, data))
@@ -393,6 +429,7 @@ class Connection(crypto._Owned):
         priority = _priority(priority)
         if sum(state.local for state in self._streams.values()) >= MAX_STREAMS:
             raise BufferError("session lifetime stream limit reached")
+        self._firewall_frame("stream_open", outbound=True)
         identifier = self._next_stream
         self._next_stream += 2
         self._streams[identifier] = _Stream(priority, True)
@@ -417,6 +454,7 @@ class Connection(crypto._Owned):
         queued = sum(map(len, state.queue))
         if len(data) > MAX_OFFSET - state.tx_dispatched - queued:
             raise ValueError("stream offset limit exceeded")
+        self._firewall_frame("stream_data", len(data), outbound=True)
         state.queue.extend(data[start:start + MAX_PAYLOAD] for start in range(0, len(data), MAX_PAYLOAD))
         self._queued_bytes += len(data)
         self._queued_items += count
@@ -711,7 +749,8 @@ class Connection(crypto._Owned):
             self._pending[sequence] = entry
             self._remember_echo(raw)
         try:
-            t._write(self.sock, self.addr, raw, end)
+            with self._firewall_boundary():
+                t._write(self.sock, self.addr, raw, end)
         except TimeoutError:
             # Poll ticks are soft. Keep the exact sealed record scheduled for
             # the next tick, without charging flight or a physical attempt.
@@ -986,7 +1025,8 @@ class Connection(crypto._Owned):
         if self._ack_due and now >= self._feedback_at:
             self._seal_ack()
             try:
-                t._write(self.sock, self.addr, self._ack_image, end)
+                with self._firewall_boundary():
+                    t._write(self.sock, self.addr, self._ack_image, end)
             except OSError as exc:
                 if exc.errno not in t.ASYNC_ROUTE_ERRORS:
                     raise
@@ -1004,7 +1044,8 @@ class Connection(crypto._Owned):
             opened, ready = self._opening
             if hmac.compare_digest(raw, opened) and time.monotonic() >= self._ready_next:
                 self._ready_next = time.monotonic() + t.RESPACING
-                t._write(self.sock, self.addr, ready, end)
+                with self._firewall_boundary():
+                    t._write(self.sock, self.addr, ready, end)
             return
         if sid not in (self._data_sid, self._feedback_sid):
             return
@@ -1035,6 +1076,12 @@ class Connection(crypto._Owned):
             nonlocal frame
             frame = _decode(clear)
             self._validate_frame(frame)
+            if frame[0] == DIRECT:
+                self._firewall_frame("direct", len(frame[3]))
+            elif frame[0] == STREAM_OPEN:
+                self._firewall_frame("stream_open")
+            elif frame[0] == STREAM_DATA:
+                self._firewall_frame("stream_data", len(frame[3]))
         try:
             self._data.open(raw, validate=validate)
         except (ValueError, InvalidTag, _Backpressure):
@@ -1051,14 +1098,19 @@ class Connection(crypto._Owned):
         self._schedule_ack(fresh=True)
 
     def _event(self):
-        event = self._events.popleft()
-        if event.kind in ("Direct", "StreamData"):
-            self._rx_items -= 1
-            self._consumed += len(event.data)
-            if event.kind == "StreamData":
-                self._streams[event.stream].rx_consumed += len(event.data)
-            self._credit(event.stream)
-        return event
+        with self._firewall_boundary():
+            event = self._events.popleft()
+            if event.kind in ("Direct", "StreamData"):
+                self._rx_items -= 1
+                self._consumed += len(event.data)
+                if event.kind == "StreamData":
+                    self._streams[event.stream].rx_consumed += len(event.data)
+                self._credit(event.stream)
+            elif event.kind == "Closed":
+                # Keep revocation effective while earlier admitted application
+                # events await delivery. The ACK cache can outlive the guard.
+                self._release_guard()
+            return event
 
     @crypto._exclusive
     def poll(self, deadline):
@@ -1087,6 +1139,9 @@ class Connection(crypto._Owned):
         try:
             due_polls = 2
             while time.monotonic() < deadline:
+                # A policy replacement also stops already queued output during
+                # a long pump call, before another physical dispatch.
+                self._check_live()
                 due = time.monotonic() >= self._recovery_timer()
                 if not due:
                     due_polls = 2
@@ -1141,6 +1196,21 @@ class Connection(crypto._Owned):
 class _SessionAdmission(t._Admission):
     """Reuse bounded V5 authentication, selecting only authenticated V6 OPEN."""
 
+    def __init__(self, *args, firewall=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.firewall = firewall
+        self._selected_guard = None
+
+    def take_guard(self):
+        """Transfer the selected session's guard to its Connection owner."""
+        guard, self._selected_guard = self._selected_guard, None
+        return guard
+
+    def close(self):
+        guard = self.take_guard()
+        if guard is not None:
+            guard.close()
+
     def packet(self, sock, packet, now, end):
         addr, kind, sid, _, raw = packet
         try:
@@ -1162,12 +1232,36 @@ class _SessionAdmission(t._Admission):
         except (crypto.ProtocolError, crypto.SecurityLimitError):
             del self.contexts[addr, sid]
             return None
-        t.remaining(end)
-        ready = ctx.records.seal(READY)
-        lanes = ctx.records.export_session()
-        del self.contexts[addr, sid]
-        t._write(sock, addr, ready, end)
-        return addr, sid, lanes, (raw, ready)
+        guard = None
+        try:
+            t.remaining(end)
+            if self.firewall is not None:
+                # This pin is proven by AUTH and OPEN; wire headers never supply
+                # a trusted peer identity to the firewall.
+                fingerprint = hashlib.sha256(self.peer.public_bytes_raw()).hexdigest()
+                try:
+                    guard = self.firewall.open_session(fingerprint, addr, "inbound", self.suite)
+                except PermissionError:
+                    del self.contexts[addr, sid]
+                    return None
+            with ExitStack() as boundary:
+                if guard is not None:
+                    try:
+                        boundary.enter_context(guard.decision_boundary())
+                    except PermissionError:
+                        del self.contexts[addr, sid]
+                        return None
+                ready = ctx.records.seal(READY)
+                lanes = ctx.records.export_session()
+                del self.contexts[addr, sid]
+                t._write(sock, addr, ready, end)
+                if self._selected_guard is not None:
+                    raise RuntimeError("selected firewall guard was not transferred")
+                self._selected_guard, guard = guard, None
+                return addr, sid, lanes, (raw, ready)
+        finally:
+            if guard is not None:
+                guard.close()
 
 
 def _restore_buffer(sock, option, original):
@@ -1205,11 +1299,12 @@ def _lease(sock, identity, peer, *, listening):
         raise
 
 
-def connect(sock, addr, identity, peer, timeout=30, *, suite=1):
+def connect(sock, addr, identity, peer, timeout=30, *, suite=1, firewall=None):
     """Authenticate one pinned peer and return a leased persistent Connection."""
     t._check_suite(sock, suite)
     end = t.deadline(timeout)
     stack, carrier = _lease(sock, identity, peer, listening=False)
+    guard = None
     try:
         addr = carriers.endpoint(addr, t._socket_family(sock), raw=carrier not in (1, 4))
         budget = t._ProofBudget()
@@ -1231,20 +1326,27 @@ def connect(sock, addr, identity, peer, timeout=30, *, suite=1):
             records.open(raw, validate=validate)
             return True
         t.exchange(sock, addr, sid, [opened], ready, end, suite=suite, waits=t.SESSION_WAITS)
-        return Connection(sock, addr, sid, records.export_session(), stack)
+        if firewall is not None:
+            fingerprint = hashlib.sha256(peer.public_bytes_raw()).hexdigest()
+            guard = firewall.open_session(fingerprint, addr, "outbound", suite)
+        with guard.decision_boundary() if guard is not None else nullcontext():
+            return Connection(sock, addr, sid, records.export_session(), stack, guard=guard)
     except BaseException:
+        if guard is not None:
+            guard.close()
         stack.close()
         raise
 
 
-def accept(sock, identity, peer, timeout=30, *, suite=1):
+def accept(sock, identity, peer, timeout=30, *, suite=1, firewall=None):
     """Accept one authenticated OPEN using bounded cookie and proof admission."""
     t._check_suite(sock, suite)
     end = t.deadline(timeout)
     stack, carrier = _lease(sock, identity, peer, listening=True)
+    table, guard = None, None
     try:
         table = _SessionAdmission(identity, peer, os.urandom(32), carrier, time.monotonic(),
-                                  crypto.service_id(SERVICE), suite=suite)
+                                  crypto.service_id(SERVICE), suite=suite, firewall=firewall)
         while True:
             wake = table.expire(time.monotonic(), end)
             try:
@@ -1263,7 +1365,13 @@ def accept(sock, identity, peer, timeout=30, *, suite=1):
             selected = table.packet(sock, packet, now, end)
             if selected is not None:
                 addr, sid, lanes, opening = selected
-                return Connection(sock, addr, sid, lanes, stack, server=True, opening=opening)
+                guard = table.take_guard()
+                return Connection(sock, addr, sid, lanes, stack, server=True, opening=opening, guard=guard)
     except BaseException:
+        if guard is not None:
+            guard.close()
         stack.close()
         raise
+    finally:
+        if table is not None:
+            table.close()

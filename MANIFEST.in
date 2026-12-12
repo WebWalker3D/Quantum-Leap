@@ -27,6 +27,8 @@ include tools/file_v7_interop.py tools/check_file7_vectors.py
 include tools/check_hybrid_vectors.py tools/hybrid_no_downgrade.py
 include tools/benchmark_hybrid.py
 include examples/hybrid_fixture.rs
+recursive-include examples/firewall *.json
+include tools/firewall_netns_test.py
 recursive-include tests *.py *.json *.tsv
 
 recursive-include docs *.md *.json *.txt *.bin *.py

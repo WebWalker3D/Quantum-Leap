@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "default": "drop",
+  "rules": [
+    {"name": "ql-carrier-in", "action": "accept", "protocol": "udp", "hook": "input", "source": "192.0.2.10/32", "destination_ports": [49400]},
+    {"name": "ql-carrier-out", "action": "accept", "protocol": "udp", "hook": "output", "destination": "192.0.2.10/32", "source_ports": [49400]}
+  ],
+  "ql": {
+    "default": "drop",
+    "peers": [
+      {
+        "name": "replace-with-your-peer",
+        "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+        "directions": ["inbound"],
+        "suites": [2],
+        "networks": ["192.0.2.10/32"],
+        "modes": ["direct", "stream"],
+        "max_session_bytes": 16777216,
+        "max_streams": 16
+      }
+    ]
+  }
+}

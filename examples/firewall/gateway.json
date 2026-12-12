@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "default": "drop",
+  "rules": [
+    {
+      "name": "lan-web",
+      "action": "accept",
+      "protocol": "tcp",
+      "hook": "forward",
+      "source": [
+        "192.168.10.0/24",
+        "fd10::/64"
+      ],
+      "destination_ports": [
+        80,
+        443
+      ],
+      "in_interface": "lan0",
+      "out_interface": "wan0"
+    },
+    {
+      "name": "lan-dns",
+      "action": "accept",
+      "protocol": "udp",
+      "hook": "forward",
+      "source": [
+        "192.168.10.0/24",
+        "fd10::/64"
+      ],
+      "destination_ports": [
+        53
+      ],
+      "in_interface": "lan0",
+      "out_interface": "wan0"
+    },
+    {
+      "name": "lan-dns-tcp",
+      "action": "accept",
+      "protocol": "tcp",
+      "hook": "forward",
+      "source": [
+        "192.168.10.0/24",
+        "fd10::/64"
+      ],
+      "destination_ports": [
+        53
+      ],
+      "in_interface": "lan0",
+      "out_interface": "wan0"
+    },
+    {
+      "name": "lan-time",
+      "action": "accept",
+      "protocol": "udp",
+      "hook": "forward",
+      "source": [
+        "192.168.10.0/24",
+        "fd10::/64"
+      ],
+      "destination_ports": [
+        123
+      ],
+      "in_interface": "lan0",
+      "out_interface": "wan0"
+    },
+    {
+      "name": "ipv4-control",
+      "action": "accept",
+      "protocol": "icmp",
+      "hook": "forward",
+      "icmp_types": [
+        0,
+        3,
+        8,
+        11,
+        12
+      ]
+    },
+    {
+      "name": "ipv6-control",
+      "action": "accept",
+      "protocol": "icmpv6",
+      "hook": "forward",
+      "icmp_types": [
+        1,
+        2,
+        3,
+        4,
+        128,
+        129
+      ]
+    }
+  ],
+  "limits": {
+    "max_flows": 16384,
+    "max_sessions": 64
+  },
+  "ql": {
+    "default": "drop",
+    "peers": []
+  }
+}
